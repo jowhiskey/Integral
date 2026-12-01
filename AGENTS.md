@@ -27,6 +27,3 @@ src/editor/     # DOM layer: MathML rendering, caret overlay, click placement, k
 
 ## CI
 `.github/workflows/ci.yml`, PR-triggered plus a nightly scheduled run of `develop` (nothing runs on pushes or doc commits). Node 22; pnpm via the `packageManager` pin; `pnpm install --frozen-lockfile` → `pnpm test` → `pnpm build`. "Green" for trunk work is the local suite (`pnpm test` + `pnpm build`), agent-verified, gating the `develop` push; the nightly run verifies after the fact. For feature-branch work the local suite is the in-session gate; PRs get the real run — check it at PR time. A red run for environmental reasons is a workflow fix on the same branch. Host applications exercise Integral through their own CI in addition.
-
-## Where the deep context lives
-The AST spec and the interaction contract that used to live in `docs/context/` now live in the project knowledge base; the global `~/.vibe` AGENTS.md routes there. `RULES.md` stays the in-repo live rule file for editing behavior.
