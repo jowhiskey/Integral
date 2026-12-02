@@ -3,6 +3,14 @@
 ## What this is
 **Integral** — a standalone, isomorphic WYSIWYG math editor package: direct AST manipulation, MathML Core rendering, math.js conversion, engineering features (units, constants, variable picker). Open source, MIT, will be published to npm once stable. Consumed by host applications as a package (pnpm `link:` to the sibling checkout pre-npm) — never vendored.
 
+## Knowledge + session rules — pointer (UNCONDITIONAL)
+
+All owner-agent session rules and the project knowledge live in Capacities — one carrier, available on every surface (VS Code, CLI, cloud sandbox, Work):
+
+- Read **Workflow v2 — coding sessions (Capacities era)** — object `da126380-c559-4e67-9dc1-d421f6b3a87c`, space `83516909-438f-459d-af98-3f663dd3b6fc` — at session start, before Checkpoint 0, together with the Next-up task and its linked spec objects (entry point: the Project hub page in the same space).
+- The Checkpoint-0 plan lists it under the consulted specs.
+- If the read fails: stop and report. Never start an ungrounded session.
+
 ## Layout
 ```
 src/ast/        # node classes, JSON envelope (versioned, additive-only), toMathNode fold, vocabulary
