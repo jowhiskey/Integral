@@ -63,6 +63,12 @@ export interface ControllerRejection {
   readonly token: TypedToken | undefined;
 }
 
+/** The host-facing selection handle: the engine's caret value itself — plain,
+ *  serializable data (JSON-round-trippable; no UIDs, no DOM). Read it with
+ *  `getSelectionState()`, restore it with `setSelectionState()` or
+ *  `reset(envelope, selection)`. */
+export type SelectionState = Caret;
+
 export interface EditorControllerOptions {
   /** Initial formula envelope (validated through fromJSON); omitted = empty formula. */
   readonly envelope?: unknown;
@@ -282,11 +288,23 @@ export class EditorController {
    * dead-key, the armed D5 highlight, the vertical memory, the last action
    * kind, the last rejection — is discarded with the session it belonged to.
    * Omitted envelope = the empty formula, mirroring mount.
+   *
+   * An optional `selection` (a SelectionState previously read through
+   * getSelectionState) places the reseeded document's caret at exactly that
+   * position instead of the mount-equivalent initial caret. It is validated
+   * against the NEW document before any live state is touched — the same
+   * validate-first philosophy as the envelope gate: a selection that does
+   * not resolve there throws the typed EngineError('caret-invalid') and the
+   * live content is left untouched. Omitted selection = the mount-equivalent
+   * initial caret.
    */
-  reset(envelope?: unknown): void {
+  reset(envelope?: unknown, selection?: SelectionState): void {
     // Validate FIRST through the existing versioned path: a rejected envelope
     // throws here and this.state is never touched.
-    const next = initSession(envelope, this.state.vocabulary);
+    let next = initSession(envelope, this.state.vocabulary);
+    if (selection !== undefined) {
+      next = { ...next, caret: this.checkedSelection(selection, toJSON(next.root)) };
+    }
     this.pendingDeadPow = false;
     this.takeHighlight();
     this.vmem = new Map();
@@ -438,6 +456,41 @@ export class EditorController {
     this.lastAction = 'other'; // a click closes the open typing run (U1)
     // clicks write no memory entries (and V2 never clears anything)
     this.setCaretState(caret);
+  }
+
+  /**
+   * The current selection as host-facing data: a JSON-round-trip snapshot of
+   * the live caret, decoupled from the session — later movement does not
+   * mutate a snapshot already taken.
+   */
+  getSelectionState(): SelectionState {
+    return JSON.parse(JSON.stringify(this.state.caret)) as SelectionState;
+  }
+
+  /**
+   * Restore a selection previously read with getSelectionState(): pure caret
+   * placement through the click path — validated against the live tree,
+   * never a log entry. A selection that does not resolve in the current tree
+   * (or is not a caret value at all) throws the typed
+   * EngineError('caret-invalid') and the live state is left untouched.
+   */
+  setSelectionState(selection: SelectionState): void {
+    this.placeCaret(this.checkedSelection(selection, toJSON(this.state.root)));
+  }
+
+  /** Snapshot + validate a host-supplied selection against `env`: the JSON
+   *  round-trip decouples the stored caret from the caller's object;
+   *  anything that is not a caret resolving in `env` throws the typed
+   *  EngineError('caret-invalid'). */
+  private checkedSelection(selection: SelectionState, env: Envelope): Caret {
+    if (typeof selection !== 'object' || selection === null) {
+      throw new EngineError('caret-invalid', `selection is not a caret value (${JSON.stringify(selection)})`);
+    }
+    const candidate = JSON.parse(JSON.stringify(selection)) as Caret;
+    if (!caretResolvesIn(env, candidate)) {
+      throw new EngineError('caret-invalid', `selection does not resolve in this tree (${JSON.stringify(selection)})`);
+    }
+    return candidate;
   }
 
   /**
