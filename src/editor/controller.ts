@@ -19,6 +19,7 @@ import { ValidationError } from '../ast/validation.js';
 import {
   applyOp,
   applyOps,
+  birthsImplicitPair,
   caretResolvesIn,
   decideBackspace,
   decideDelete,
@@ -35,7 +36,6 @@ import {
   typeToken,
   undo,
   unitSetOf,
-  unitUndo,
   type Caret,
   type EditingState,
   type NavDir,
@@ -250,21 +250,23 @@ export class EditorController {
     this.commitState(applyOp(this.state, op));
   }
 
-  /** Step the history back one unit and rebuild — with the unit check FIRST
-   *  (U6, OA-undo-units, 2026-12-05): when the caret sits in a unit operation
-   *  (a settled unit's label, or an as-typed convertible [num, sym] run),
-   *  the undo deletes the unit wholesale — the value stays — via the
-   *  engine's `unitUndo`; that deletion takes no log entry, so the walkback
-   *  continues from the pre-unit log. Otherwise the ordinary op-log walkback
-   *  pops one unit (an empty-log walkback is a defined no-op). The keyboard's
-   *  Ctrl+Z path flows through here too, unguarded. onUndoExhausted fires on
-   *  EVERY undo that leaves the log empty — including an already-empty log
-   *  (amended U5) — after the commit, so the callback sees the post-undo
-   *  state. An undo that changes nothing commits nothing. */
+  /** Step the history back one unit and rebuild — a pure op-log walkback
+   *  (OA-undo-units, 2026-12-05): no caret-based unit check, no settle, no
+   *  unlogged edit. The unit granularity lives IN the log: a value–symbol
+   *  pair's halves are separate undo units (the pair birth splits the
+   *  typing run — `birthsImplicitPair`), and a settle while the run is open
+   *  joins the run's unit, so undoing a unit operation removes the unit /
+   *  symbol run wholesale and keeps the value, and redo replays it with its
+   *  unit-ness intact. An empty-log walkback is a defined no-op. The
+   *  keyboard's Ctrl+Z path flows through here too, unguarded.
+   *  onUndoExhausted fires on EVERY undo that leaves the log empty —
+   *  including an already-empty log (amended U5) — after the commit, so the
+   *  callback sees the post-undo state. An undo that changes nothing
+   *  commits nothing. */
   undo(): void {
     this.lastAction = 'other'; // history keys are non-typing actions (U1)
     this.takeHighlight(); // any input that is not the confirming BS clears it (D5)
-    const next = this.tryEngine(() => unitUndo(this.state)) ?? undo(this.state);
+    const next = undo(this.state);
     if (next !== this.state) this.commitState(next);
     if (next.log.length === 0) this.onUndoExhausted?.();
   }
@@ -339,16 +341,19 @@ export class EditorController {
    * Settle every convertible unit run (S-051 C): the leave events are
    * controller-side — any non-letter key press, arrow (all movement keys),
    * any click (its target caret set first, so the mapping carries it), and
-   * blur. One converted run = one logged op (undo restores the symbol run);
-   * nothing convertible = no state change at all. Letters never fire it
-   * (they extend the run), and neither do the undo/redo keys — history
-   * commands are not content keys, and a settle landing with them would
-   * clobber the redo list for a no-op keystroke.
+   * blur. One converted run = one logged place op; nothing convertible = no
+   * state change at all. Letters never fire it (they extend the run), and
+   * neither do the undo/redo keys — history commands are not content keys,
+   * and a settle landing with them would clobber the redo list for a no-op
+   * keystroke. While the typing run is still open (last action typing) the
+   * conversion op JOINS the run's undo unit (OA-undo-units, 2026-12-05) —
+   * undo then walks back to before the run (the bare value) and redo
+   * replays typing + conversion, so the unit itself is redoable.
    */
   private settle(triggerCaret?: Caret): boolean {
     const base: EditingState =
       triggerCaret === undefined ? this.state : { ...this.state, caret: triggerCaret };
-    const next = settleUnits(base);
+    const next = settleUnits(base, { extendOpenUnit: this.lastAction === 'typing' });
     if (next === base) return false;
     this.lastAction = 'other'; // the settle is a non-typing edit — it closes the run (U1)
     this.commitState(next);
@@ -706,7 +711,7 @@ export class EditorController {
         return; // unhandled keys pass through untouched
       case 'undo':
         event.preventDefault();
-        this.undo(); // unguarded (amended U5/U6): an empty-log undo still fires the unit check + the exhaustion signal
+        this.undo(); // unguarded (amended U5): an empty-log undo still fires the exhaustion signal
         return;
       case 'redo':
         event.preventDefault();
@@ -805,7 +810,10 @@ export class EditorController {
    *  reported, still a no-op on the tree. */
   private typeKey(token: TypedToken): void {
     const typingClass = isTypingToken(token);
-    const coalesce = typingClass && this.lastAction === 'typing';
+    // OA-undo-units (2026-12-05): a pair birth (a letter into a number, a
+    // digit at a symbol's start) is a run BOUNDARY — the symbol run becomes
+    // its own undo unit, so Ctrl+Z removes it wholesale and keeps the value.
+    const coalesce = typingClass && this.lastAction === 'typing' && !birthsImplicitPair(this.state, token);
     const logLen = this.state.log.length;
     this.lastRejection = null;
     let next: EditingState;

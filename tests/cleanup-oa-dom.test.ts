@@ -271,12 +271,12 @@ describe('cleanup — OA-undo-burst (ruled 2026-11-10): every operator press is 
     expect(walk[3]).toBe(j([null, { kind: 'empty' }])); // the a run undone
   });
 
-  it('`50mm` + `+` keeps the [4,1,1] trace (the settle unit + the operator unit) — OA-undo-burst re-pin', () => {
+  it('`50mm` + `+` keeps the [2,3,1] trace (the pair-birth split + the settle joined into the mm run + the operator unit) — OA-undo-burst re-pin', () => {
     const f = fixture({ v: 1, root: null }, {});
     f.container.focus();
     for (const ch of ['5', '0', 'm', 'm']) press(f.container, ch);
     press(f.container, '+');
-    expect(f.controller.getState().log.map((e) => e.ops.length)).toEqual([4, 1, 1]); // [50mm run], [settle], [+]
+    expect(f.controller.getState().log.map((e) => e.ops.length)).toEqual([2, 3, 1]); // [50 run], [mm run + settle], [+]
     expect(j(f.controller.getEnvelope().root)).toBe(
       j({ type: 'op', op: 'add', args: [{ type: 'unit', value: num(50), unit: 'mm' }, null] }),
     );

@@ -205,15 +205,15 @@ describe('session 5 — U1: run closers + a plain typing-run undo/redo walk', ()
     expect(controller.getState().redo.length).toBe(0);
   });
 
-  it('the S-051 settle on a leaving key is its own unit and closes the run: `50mm` + `+`', () => {
+  it('the S-051 settle on a leaving key joins the open run (U1/U6): `50mm` + `+`', () => {
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
     for (const ch of ['5', '0', 'm', 'm']) press(container, ch);
-    expect(controller.getState().log.length).toBe(1); // the run
-    expect(controller.getState().log[0].ops.length).toBe(4);
-    press(container, '+'); // settle converts 50mm → unit (own unit), then + types into a new run
+    expect(controller.getState().log.length).toBe(2); // U1 pair-birth break: [50 run], [mm run]
+    expect(controller.getState().log.map((e) => e.ops.length)).toEqual([2, 2]);
+    press(container, '+'); // settle converts 50mm → unit, joining the open mm run; + starts a new unit
     expect(controller.getState().log.length).toBe(3);
-    expect(controller.getState().log.map((e) => e.ops.length)).toEqual([4, 1, 1]);
+    expect(controller.getState().log.map((e) => e.ops.length)).toEqual([2, 3, 1]);
     expect(j(controller.getEnvelope().root)).toBe(
       j({ type: 'op', op: 'add', args: [{ type: 'unit', value: num(50), unit: 'mm' }, null] }),
     );

@@ -1766,6 +1766,38 @@ export function insertSubscript(state: EditingState): EditingState {
 }
 // ——— The typing surface ———
 
+/** Whether typing `token` at the current caret BIRTHS a glyph-less implicit
+ *  pair — the num↔sym juxtaposition `juxtaposeToken` answers with an
+ *  implicit row: a letter into a number (S-032's juxtaposed symbol at the
+ *  edges, S-031's three-cell split inside), or a digit at a symbol's start
+ *  (or against an armed boundary). The controller uses this as a typing-run
+ *  BOUNDARY (OA-undo-units, 2026-12-05): the pair's halves are separate
+ *  undo units, so undo removes the symbol run wholesale and keeps the value,
+ *  and redo replays the run — no caret-based special case needed. A letter
+ *  into a unit's VALUE is not a birth (OA-unit-single-seam: it grows the
+ *  label); digit-glue into a symbol name is not a birth either. Pure. */
+export function birthsImplicitPair(state: EditingState, token: TypedToken): boolean {
+  if (token.t !== 'leaf') return false;
+  const env = envelopeOf(state);
+  if (!caretResolvesIn(env, state.caret)) return false;
+  const station0 = stationOf(env, state.caret);
+  const station = station0.kind === 'tok' ? (legalSeamRedirect(env, station0) ?? station0) : station0;
+  if (station.kind !== 'tok') return false;
+  if (token.node.type === 'sym') {
+    if (station.node.type !== 'num') return false;
+    const ref = station.ref;
+    if (ref.at === 'slot' && ref.slot === 'value') {
+      const owner = nodeAt(env, ref.path);
+      if (owner !== null && owner.type === 'unit') return false; // grows the unit label instead
+    }
+    return true;
+  }
+  if (token.node.type === 'num') {
+    return station.node.type === 'sym' && (station.offset === 0 || state.caret.boundary === true);
+  }
+  return false;
+}
+
 /** Type one token into the session (the T1–T6 rules + amendments). Pure:
  *  returns the next state. Rejected keys are silent no-ops (the standing
  *  rejection pattern): the same state object comes back, nothing is logged.

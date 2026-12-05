@@ -17,23 +17,28 @@
 // `mm`, never a shorter suffix) becomes unit{value: num, unit: sym.name}.
 // Unknown runs and every other layout stay exactly as typed (the legal
 // fallback); a settle never matches prefix-blind or partial runs.
+//
+// Undo discipline (OA-undo-units, 2026-12-05): a settle is one place op.
+// By default it is its OWN log entry (undo restores the symbol run and its
+// caret byte-exactly, S-083); with `extendOpenUnit` (the controller passes
+// it while the typing run is still open) the op JOINS the run's undo unit —
+// undo then walks back to before the run (the bare value) and redo replays
+// typing + conversion, so the unit-ness itself is redoable.
 
 import type { Envelope, NodeJson } from '../ast/json.js';
 import {
   caretResolvesIn,
-  isTokenNode,
   nodeAt,
   refOfPath,
   rowArgs,
   slotValue,
   slotsOf,
-  tokenText,
   type Caret,
   type Path,
 } from './caret.js';
 import { exitStation } from './nav.js';
-import { isImplicitRow, replacePosOfRef, withRefSet } from './internal.js';
-import { applyOp, envelopeOf, type EditingState, type PlaceOp } from './ops.js';
+import { isImplicitRow, withRefSet } from './internal.js';
+import { applyOp, envelopeOf, type EditingState } from './ops.js';
 import { unitSetOf } from './policy.js';
 
 /** The first convertible pair of the envelope, in pre-order: an implicit
@@ -102,79 +107,19 @@ function mappedCaret(caret: Caret, pairPath: Path, runLen: number, after: Envelo
   return caretResolvesIn(after, caret) ? caret : outsideCaret(after, pairPath, 'right');
 }
 
-/** The convertible implicit pair AT `path` — an implicit multiply row of
- *  exactly [num, sym-known] — as its value/run halves. Null otherwise. */
-function pairAt(env: Envelope, path: Path, units: ReadonlySet<string>): { value: NodeJson; run: string } | null {
-  const node = nodeAt(env, path);
-  if (node === null || !isImplicitRow(node)) return null;
-  const args = rowArgs(node);
-  if (args.length !== 2) return null;
-  const [a, b] = args as readonly (NodeJson | null)[];
-  if (a !== null && b !== null && a.type === 'num' && b.type === 'sym' && units.has((b as { name: string }).name)) {
-    return { value: a, run: (b as { name: string }).name };
-  }
-  return null;
-}
-
-/**
- * The undo-time unit check (U6, OA-undo-units, 2026-12-05): when the caret
- * sits IN a unit operation, undo deletes the UNIT wholesale — never the
- * whole pair. "In a unit operation" means: a token caret on a settled
- * unit's label, a token caret in the run cell of an as-typed convertible
- * `[num, sym]` pair, or a row caret on such a pair at seam index >= 1.
- * The op replaces the unit/pair with its bare VALUE (one place op, caret at
- * the value's end). That deletion IS the undo step: it takes NO log entry
- * (the walkback continues from the pre-unit log — the next undo pops the
- * typing run, not a re-created unit), and like any tree change it clears
- * the redo list (U3). Returns null when no unit operation holds at the
- * caret (unknown run, caret in the value, caret outside the pair) — the
- * caller then does the normal op-log walkback. Pure; may throw EngineError
- * from the reducer on a bad position (the caller falls back to walkback).
- */
-export function unitUndo(state: EditingState): EditingState | null {
-  const env = envelopeOf(state);
-  const units = unitSetOf(state);
-  const caret = state.caret;
-  let target: Path | null = null;
-  let replacement: NodeJson | null = null;
-  if (caret.kind === 'token') {
-    const node = nodeAt(env, caret.path);
-    if (node !== null && node.type === 'unit') {
-      const value = slotValue(node, 'value');
-      if (value === null) return null;
-      target = caret.path;
-      replacement = value;
-    } else if (caret.path.length > 0 && caret.path[caret.path.length - 1] === 1) {
-      const pair = pairAt(env, caret.path.slice(0, -1), units);
-      if (pair !== null) {
-        target = caret.path.slice(0, -1);
-        replacement = pair.value;
-      }
-    }
-  } else if (caret.kind === 'row' && caret.index >= 1) {
-    const pair = pairAt(env, caret.path, units);
-    if (pair !== null) {
-      target = caret.path;
-      replacement = pair.value;
-    }
-  }
-  if (target === null || replacement === null) return null;
-  const to: Caret = isTokenNode(replacement)
-    ? { kind: 'token', path: target, index: tokenText(replacement).length }
-    : { kind: 'node', path: target };
-  const op: PlaceOp = { op: 'place', node: replacement, at: replacePosOfRef(refOfPath(target)), to };
-  const applied = applyOp(state, op);
-  return { ...applied, log: state.log };
-}
-
 /**
  * Settle every convertible unit run in the state (S-051 conversion on
  * leave). Pure: returns the next state — the SAME object when nothing is
  * convertible (no op, no log growth, no caret change). Every conversion is
- * one place op (one log entry); the caret maps onto the unit per the
- * position it addressed in the run.
+ * one place op; the caret maps onto the unit per the position it addressed
+ * in the run. `opts.extendOpenUnit` (OA-undo-units, 2026-12-05): when true
+ * and the log is non-empty, each conversion op JOINS the last log entry
+ * instead of appending its own — the controller sets it while the typing
+ * run is open, so undo walks back to before the run (the bare value) and
+ * redo replays the conversion (the unit), keeping unit undo fully
+ * redoable. Default: one log entry per conversion (S-083).
  */
-export function settleUnits(state: EditingState): EditingState {
+export function settleUnits(state: EditingState, opts: { readonly extendOpenUnit?: boolean } = {}): EditingState {
   const units = unitSetOf(state);
   for (;;) {
     const env = envelopeOf(state);
@@ -198,6 +143,6 @@ export function settleUnits(state: EditingState): EditingState {
           ? { at: 'replaceSlot', path: ref.path, slot: ref.slot }
           : { at: 'replaceCell', path: ref.path, index: ref.index },
       to: mappedCaret(state.caret, pairPath, (run as { name: string }).name.length, after),
-    });
+    }, { extendOpenUnit: opts.extendOpenUnit === true });
   }
 }
