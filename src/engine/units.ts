@@ -21,17 +21,19 @@
 import type { Envelope, NodeJson } from '../ast/json.js';
 import {
   caretResolvesIn,
+  isTokenNode,
   nodeAt,
   refOfPath,
   rowArgs,
   slotValue,
   slotsOf,
+  tokenText,
   type Caret,
   type Path,
 } from './caret.js';
 import { exitStation } from './nav.js';
-import { isImplicitRow, withRefSet } from './internal.js';
-import { applyOp, envelopeOf, type EditingState } from './ops.js';
+import { isImplicitRow, replacePosOfRef, withRefSet } from './internal.js';
+import { applyOp, envelopeOf, type EditingState, type PlaceOp } from './ops.js';
 import { unitSetOf } from './policy.js';
 
 /** The first convertible pair of the envelope, in pre-order: an implicit
@@ -98,6 +100,71 @@ function mappedCaret(caret: Caret, pairPath: Path, runLen: number, after: Envelo
     return outsideCaret(after, pairPath, 'left');
   }
   return caretResolvesIn(after, caret) ? caret : outsideCaret(after, pairPath, 'right');
+}
+
+/** The convertible implicit pair AT `path` — an implicit multiply row of
+ *  exactly [num, sym-known] — as its value/run halves. Null otherwise. */
+function pairAt(env: Envelope, path: Path, units: ReadonlySet<string>): { value: NodeJson; run: string } | null {
+  const node = nodeAt(env, path);
+  if (node === null || !isImplicitRow(node)) return null;
+  const args = rowArgs(node);
+  if (args.length !== 2) return null;
+  const [a, b] = args as readonly (NodeJson | null)[];
+  if (a !== null && b !== null && a.type === 'num' && b.type === 'sym' && units.has((b as { name: string }).name)) {
+    return { value: a, run: (b as { name: string }).name };
+  }
+  return null;
+}
+
+/**
+ * The undo-time unit check (U6, OA-undo-units, 2026-12-05): when the caret
+ * sits IN a unit operation, undo deletes the UNIT wholesale — never the
+ * whole pair. "In a unit operation" means: a token caret on a settled
+ * unit's label, a token caret in the run cell of an as-typed convertible
+ * `[num, sym]` pair, or a row caret on such a pair at seam index >= 1.
+ * The op replaces the unit/pair with its bare VALUE (one place op, caret at
+ * the value's end). That deletion IS the undo step: it takes NO log entry
+ * (the walkback continues from the pre-unit log — the next undo pops the
+ * typing run, not a re-created unit), and like any tree change it clears
+ * the redo list (U3). Returns null when no unit operation holds at the
+ * caret (unknown run, caret in the value, caret outside the pair) — the
+ * caller then does the normal op-log walkback. Pure; may throw EngineError
+ * from the reducer on a bad position (the caller falls back to walkback).
+ */
+export function unitUndo(state: EditingState): EditingState | null {
+  const env = envelopeOf(state);
+  const units = unitSetOf(state);
+  const caret = state.caret;
+  let target: Path | null = null;
+  let replacement: NodeJson | null = null;
+  if (caret.kind === 'token') {
+    const node = nodeAt(env, caret.path);
+    if (node !== null && node.type === 'unit') {
+      const value = slotValue(node, 'value');
+      if (value === null) return null;
+      target = caret.path;
+      replacement = value;
+    } else if (caret.path.length > 0 && caret.path[caret.path.length - 1] === 1) {
+      const pair = pairAt(env, caret.path.slice(0, -1), units);
+      if (pair !== null) {
+        target = caret.path.slice(0, -1);
+        replacement = pair.value;
+      }
+    }
+  } else if (caret.kind === 'row' && caret.index >= 1) {
+    const pair = pairAt(env, caret.path, units);
+    if (pair !== null) {
+      target = caret.path;
+      replacement = pair.value;
+    }
+  }
+  if (target === null || replacement === null) return null;
+  const to: Caret = isTokenNode(replacement)
+    ? { kind: 'token', path: target, index: tokenText(replacement).length }
+    : { kind: 'node', path: target };
+  const op: PlaceOp = { op: 'place', node: replacement, at: replacePosOfRef(refOfPath(target)), to };
+  const applied = applyOp(state, op);
+  return { ...applied, log: state.log };
 }
 
 /**

@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 // Undo-exhaustion signal (EditorControllerOptions.onUndoExhausted): fires
-// exactly when an undo takes the internal op log from non-empty to empty —
-// the moment the editor has nothing left of its own to walk back. Pinned
-// edges: not at mount with an already-empty stack, not on an empty-log
-// no-op undo, not on a non-emptying undo, not on reset (a reseed clears the
-// log without undoing), re-fires after a redo/undo cycle re-empties it, and
-// the keyboard Ctrl+Z path flows through the same undo().
+// after EVERY undo that leaves the internal op log empty — the moment the
+// editor has nothing left of its own to walk back. Amended U5 (2026-12-05,
+// OA-undo-units): the signal also fires on a no-op undo of an ALREADY-empty
+// log, so a reseeded session's first Ctrl+Z still reaches the outer layer.
+// Pinned edges: not at mount with an already-empty stack, fires on every
+// empty-log undo (incl. no-ops), not on a non-emptying undo, not on reset
+// (a reseed clears the log without undoing), re-fires after a redo/undo
+// cycle re-empties it, and the keyboard Ctrl+Z path flows through the same
+// unguarded undo().
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -61,13 +64,13 @@ describe('onUndoExhausted: the emptying edge', () => {
     expect(onUndoExhausted).not.toHaveBeenCalled();
   });
 
-  it('does not fire on an empty-log no-op undo', () => {
+  it('fires on an empty-log no-op undo too (amended U5: the outer ledger engages even when the internal history is already spent)', () => {
     const onUndoExhausted = vi.fn();
     const { controller } = make({ onUndoExhausted });
-    controller.undo(); // defined no-op on the empty log
+    controller.undo(); // defined no-op on the empty log — but the signal still fires
     controller.undo();
     expect(controller.getState().log.length).toBe(0);
-    expect(onUndoExhausted).not.toHaveBeenCalled();
+    expect(onUndoExhausted).toHaveBeenCalledTimes(2);
   });
 
   it('does not fire on a non-emptying undo — only the emptying step signals', () => {
@@ -105,7 +108,7 @@ describe('onUndoExhausted: the emptying edge', () => {
     expect(onUndoExhausted).not.toHaveBeenCalled();
   });
 
-  it('fires through the keyboard path too (focused Ctrl+Z), and not on the guarded empty-log Ctrl+Z', () => {
+  it('fires through the keyboard path too (focused Ctrl+Z), and again on the unguarded empty-log Ctrl+Z', () => {
     const onUndoExhausted = vi.fn();
     const { controller, container } = make({ onUndoExhausted });
     container.focus();
@@ -114,8 +117,9 @@ describe('onUndoExhausted: the emptying edge', () => {
     press(container, 'z', { ctrl: true }); // Ctrl+Z -> undo() -> 1 -> 0
     expect(onUndoExhausted).toHaveBeenCalledTimes(1);
     expect(controller.getState().log.length).toBe(0);
-    press(container, 'z', { ctrl: true }); // empty log: the handler guards — no undo, no signal
-    expect(onUndoExhausted).toHaveBeenCalledTimes(1);
+    press(container, 'z', { ctrl: true }); // empty log: the handler no longer guards — the signal fires again
+    expect(onUndoExhausted).toHaveBeenCalledTimes(2);
+    expect(controller.getState().log.length).toBe(0);
   });
 
   it('fires after the commit — the callback observes the post-undo state (empty log)', () => {

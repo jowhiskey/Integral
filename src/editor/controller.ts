@@ -35,6 +35,7 @@ import {
   typeToken,
   undo,
   unitSetOf,
+  unitUndo,
   type Caret,
   type EditingState,
   type NavDir,
@@ -78,11 +79,13 @@ export interface EditorControllerOptions {
   readonly onStateChange?: (state: EditingState) => void;
   /** Fired on caret placement (clicks); ops report through onStateChange. */
   readonly onCaretChange?: (caret: Caret) => void;
-  /** Fired when an undo empties the internal op log — the editor's own
-   *  history is spent and any further walk-back belongs to the outer layer.
-   *  Fires exactly on the undo that takes the log from non-empty to empty:
-   *  not at mount, not on a no-op undo of an already-empty log, and it
-   *  re-fires whenever a later undo re-empties the log. */
+  /** Fired after every undo that leaves the internal op log EMPTY — the
+   *  editor's own history is spent and any further walk-back belongs to the
+   *  outer layer. Fires on the undo that takes the log from non-empty to
+   *  empty AND on a no-op undo of an already-empty log (amended U5,
+   *  2026-12-05: a reseeded session's first Ctrl+Z must still reach the
+   *  outer layer) — not at mount, not on a non-emptying undo, not on reset;
+   *  re-fires whenever a later undo leaves the log empty again. */
   readonly onUndoExhausted?: () => void;
 }
 
@@ -247,17 +250,23 @@ export class EditorController {
     this.commitState(applyOp(this.state, op));
   }
 
-  /** Step the op log back one entry and rebuild. An undo that takes the log
-   *  from non-empty to EMPTY fires onUndoExhausted (after the commit) — the
-   *  editor's own history is spent; the keyboard's Ctrl+Z path flows through
-   *  here too. An empty-log undo is a defined no-op and fires nothing. */
+  /** Step the history back one unit and rebuild — with the unit check FIRST
+   *  (U6, OA-undo-units, 2026-12-05): when the caret sits in a unit operation
+   *  (a settled unit's label, or an as-typed convertible [num, sym] run),
+   *  the undo deletes the unit wholesale — the value stays — via the
+   *  engine's `unitUndo`; that deletion takes no log entry, so the walkback
+   *  continues from the pre-unit log. Otherwise the ordinary op-log walkback
+   *  pops one unit (an empty-log walkback is a defined no-op). The keyboard's
+   *  Ctrl+Z path flows through here too, unguarded. onUndoExhausted fires on
+   *  EVERY undo that leaves the log empty — including an already-empty log
+   *  (amended U5) — after the commit, so the callback sees the post-undo
+   *  state. An undo that changes nothing commits nothing. */
   undo(): void {
     this.lastAction = 'other'; // history keys are non-typing actions (U1)
     this.takeHighlight(); // any input that is not the confirming BS clears it (D5)
-    const logLenBefore = this.state.log.length;
-    const next = undo(this.state);
-    this.commitState(next);
-    if (logLenBefore > 0 && next.log.length === 0) this.onUndoExhausted?.();
+    const next = this.tryEngine(() => unitUndo(this.state)) ?? undo(this.state);
+    if (next !== this.state) this.commitState(next);
+    if (next.log.length === 0) this.onUndoExhausted?.();
   }
 
   /** Step the redo list forward one entry and rebuild. */
@@ -347,9 +356,13 @@ export class EditorController {
   }
 
   /** Whether the pressed key LEAVES a unit run (S-051's "any non-letter
-   *  key"): every key except KEYMAP letters and the undo/redo history
-   *  commands. */
+   *  key"): every key except KEYMAP letters, the undo/redo history
+   *  commands, and the BARE MODIFIER keys — a lone Control/Shift/Alt/Meta
+   *  keydown is not a content key and never settles the run (OA-undo-units,
+   *  2026-12-05: the Ctrl of a Ctrl+Z must not convert the run before the
+   *  undo fires). */
   private readonly keyLeavesRun = (event: KeyboardEvent): boolean => {
+    if (event.key === 'Control' || event.key === 'Shift' || event.key === 'Alt' || event.key === 'Meta') return false;
     if (event.ctrlKey || event.metaKey) {
       const k = event.key.toLowerCase();
       return k !== 'z' && k !== 'y';
@@ -693,7 +706,7 @@ export class EditorController {
         return; // unhandled keys pass through untouched
       case 'undo':
         event.preventDefault();
-        if (this.state.log.length > 0) this.undo();
+        this.undo(); // unguarded (amended U5/U6): an empty-log undo still fires the unit check + the exhaustion signal
         return;
       case 'redo':
         event.preventDefault();

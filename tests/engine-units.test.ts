@@ -16,6 +16,7 @@ import {
   settleUnits,
   typeToken,
   undo,
+  unitUndo,
   type Caret,
   type EditingState,
   type TypedToken,
@@ -24,9 +25,10 @@ import {
 const num = (value: number): NodeJson => ({ type: 'num', value });
 const sym = (name: string): NodeJson => ({ type: 'sym', name });
 const imp = (...args: (NodeJson | null)[]): NodeJson => ({ type: 'op', op: 'multiply', args, implicit: true });
-const unitn = (value: NodeJson, u: string): NodeJson => ({ type: 'unit', value, unit: u });
+const unitn = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
 const add = (...args: (NodeJson | null)[]): NodeJson => ({ type: 'op', op: 'add', args });
 const fracc = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'frac', num: n, den: d });
+const asg = (lhs: NodeJson | null, rhs: NodeJson | null): NodeJson => ({ type: 'assign', lhs, rhs });
 
 const d = (str: string): TypedToken => ({ t: 'leaf', node: { type: 'num', value: Number(str) } });
 const s = (ch: string): TypedToken => ({ t: 'leaf', node: { type: 'sym', name: ch } });
@@ -293,5 +295,66 @@ describe('integration — the leave chain through the controller-shaped flow', (
       ...initSession({ v: 1, root: imp(num(1), sym('fqt')) }, vocab),
     };
     expectTree(settleUnits(convertible), unitn(num(1), 'fqt'));
+  });
+});
+
+describe('U6 — unitUndo: the undo-time unit check (OA-undo-units, 2026-12-05)', () => {
+  it('a caret in an as-typed convertible run: the unit is deleted wholesale, the value stays — no log entry, redo cleared', () => {
+    const typed = typedRun(); // `50mm` pair, caret token [1] @2, one typing unit
+    const next = unitUndo(typed);
+    expect(next).not.toBeNull();
+    expectTree(next as EditingState, num(50));
+    expect((next as EditingState).caret).toEqual({ kind: 'token', path: [], index: 2 });
+    expect((next as EditingState).log).toBe(typed.log); // the deletion is the undo step itself — no new entry
+    expect((next as EditingState).redo).toEqual([]); // U3: a tree change clears redo
+    expectLegal(next as EditingState);
+    // the walkback continues from the pre-unit log: undo pops the last
+    // typing op (engine-level entries are per-token; coalescing is U1
+    // controller-side) — `50m`, not a re-created unit
+    const walked = undo(next as EditingState);
+    expectTree(walked, imp(num(50), sym('m')));
+    expect(walked.log.length).toBe(typed.log.length - 1);
+  });
+
+  it('a caret on a settled unit label deletes the unit wholesale (root and nested slot alike)', () => {
+    const settled = settleUnits(typedRun()); // unit 50mm, caret token [] @2, log 2
+    const next = unitUndo(settled) as EditingState;
+    expectTree(next, num(50));
+    expect(next.caret).toEqual({ kind: 'token', path: [], index: 2 });
+    expect(next.log.length).toBe(settled.log.length); // no new entry
+    // rec-mxaiewgi-0 shape: a seeded settled assign, caret in the rhs label, EMPTY log
+    const seeded = at(asg(add(unitn(num(50), 'mm'), unitn(num(60), 'mm')), unitn(num(20), 'cm')), {
+      kind: 'token',
+      path: ['rhs'],
+      index: 2,
+    });
+    const u = unitUndo(seeded) as EditingState;
+    expectTree(u, asg(add(unitn(num(50), 'mm'), unitn(num(60), 'mm')), num(20)));
+    expect(u.caret).toEqual({ kind: 'token', path: ['rhs'], index: 2 });
+    expect(u.log).toEqual([]); // still empty — the exhaustion signal is the controller's call
+    expectLegal(u);
+  });
+
+  it('the pair seams fire too: row caret on the pair at index >= 1; the value cell and index 0 do not', () => {
+    const pair = imp(num(50), sym('mm'));
+    const seamAfter = unitUndo(at(pair, { kind: 'row', path: [], index: 2 })) as EditingState;
+    expectTree(seamAfter, num(50));
+    const seamMid = unitUndo(at(pair, { kind: 'row', path: [], index: 1 })) as EditingState;
+    expectTree(seamMid, num(50));
+    expect(unitUndo(at(pair, { kind: 'row', path: [], index: 0 }))).toBeNull(); // before the pair: not a unit op
+    expect(unitUndo(at(pair, { kind: 'token', path: [0], index: 1 }))).toBeNull(); // inside the value: not a unit op
+    expect(unitUndo(at(pair, { kind: 'node', path: [] }))).toBeNull(); // a bare node caret: not in the label
+  });
+
+  it('no unit fits: an unknown run, a non-pair tree, an empty formula — null (the caller walks the log back)', () => {
+    let state = initSession();
+    for (const t of [d('5'), d('0'), s('x'), s('y')] as TypedToken[]) state = typeToken(state, t);
+    expectTree(state, imp(num(50), sym('xy')));
+    expect(unitUndo(state)).toBeNull(); // `xy` is not a unit — the letters stay a symbol
+    expect(unitUndo(at(add(num(1), sym('mm')), { kind: 'row', path: [], index: 2 }))).toBeNull(); // no implicit pair
+    expect(unitUndo(initSession())).toBeNull(); // empty formula
+    // a custom vocabulary rules the check too: `mm` is not a unit of this session
+    const vocab = { constants: [], units: ['fqt'], functions: [] };
+    expect(unitUndo({ ...at(imp(num(1), sym('mm')), { kind: 'token', path: [1], index: 2 }), vocabulary: vocab })).toBeNull();
   });
 });

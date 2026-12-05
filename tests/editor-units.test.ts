@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { stubRects } from './editor-support.js';
 import { envelopeOf, type Caret } from '../src/engine/index.js';
-import { EditorController } from '../src/editor/controller.js';
+import { EditorController, type EditorControllerOptions } from '../src/editor/controller.js';
 import { attachImeLogger, type ImeLogLine } from '../demo/ime-logger.js';
 
 afterEach(() => vi.restoreAllMocks());
@@ -19,12 +19,12 @@ const num = (value: number) => ({ type: 'num', value }) as const;
 const sym = (name: string) => ({ type: 'sym', name }) as const;
 const j = (x: unknown): string => JSON.stringify(x);
 
-function make(envelope: unknown): { controller: EditorController; container: HTMLDivElement } {
+function make(envelope: unknown, options: Omit<EditorControllerOptions, 'envelope'> = {}): { controller: EditorController; container: HTMLDivElement } {
   const container = document.createElement('div');
   container.id = 'kb';
   document.body.appendChild(container);
   stubRects({ kb: { left: 0, top: 0, width: 300, height: 40 } });
-  const controller = new EditorController(container, { envelope });
+  const controller = new EditorController(container, { envelope, ...options });
   return { controller, container };
 }
 
@@ -79,7 +79,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'unit', value: num(50), unit: 'mm' }));
   });
 
-  it('undo/redo keys do NOT fire the settle (history commands are not content keys)', () => {
+  it('undo/redo keys do NOT fire the settle (history commands are not content keys); mid-run Ctrl+Z deletes the unit wholesale, keeping the value (U6)', () => {
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
     typeRun(container);
@@ -88,27 +88,106 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     expect(logBefore).toBe(1);
     const ctrlZ = new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true });
     container.dispatchEvent(ctrlZ);
-    // no settle op fired: the undo removed the whole run — no extra entry first,
-    // and the pre-run state is the EMPTY formula (not a unit node)
-    expect(controller.getState().log.length).toBe(logBefore - 1);
+    // no settle op fired; the unit check ran instead: the run `mm` is a known
+    // unit, so the undo deletes the unit wholesale — the value 50 stays
+    const state = controller.getState();
+    expect(j(envelopeOf(state).root)).toBe(j(num(50)));
+    expect(state.caret).toEqual({ kind: 'token', path: [], index: 2 } satisfies Caret);
+    expect(state.log.length).toBe(logBefore); // the wholesale deletion is the undo step — no new log entry
+    // the walkback continues from the pre-unit log: the next Ctrl+Z pops the typing run
+    container.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
     expect(j(envelopeOf(controller.getState()).root)).toBe('null');
-    // redo brings the run back as the ordinary symbol pair — still no conversion
+    expect(controller.getState().log.length).toBe(0);
+    // redo replays the popped run — back to the as-typed pair, still no conversion
     container.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, cancelable: true }));
     expect(j(envelopeOf(controller.getState()).root)).toBe(
       j({ type: 'op', op: 'multiply', args: [num(50), sym('mm')], implicit: true }),
     );
   });
 
-  it('Ctrl+Z after a settle restores the symbol run (the conversion is one undo step)', () => {
+  it('Ctrl+Z with the caret on a settled unit deletes the unit wholesale (the value stays); the next Ctrl+Z walks the log back to the pair (U6)', () => {
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
     typeRun(container);
-    press(container, 'ArrowRight');
+    press(container, 'ArrowRight'); // the settle: one logged entry
     expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'unit', value: num(50), unit: 'mm' }));
+    const logBefore = controller.getState().log.length;
+    container.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+    // the unit check fires first: the caret is on the unit label → delete the unit wholesale
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(num(50)));
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [], index: 2 } satisfies Caret);
+    expect(controller.getState().log.length).toBe(logBefore); // the deletion took no log entry
+    // no unit at the caret now → the normal walkback: the settle entry pops → the symbol run
     container.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
     expect(j(envelopeOf(controller.getState()).root)).toBe(
       j({ type: 'op', op: 'multiply', args: [num(50), sym('mm')], implicit: true }),
     );
+    expect(controller.getState().log.length).toBe(logBefore - 1);
+  });
+
+  it('a bare modifier key does NOT leave the run (no settle on a lone Control press — rec-mxaikeka-0)', () => {
+    const { controller, container } = make({ v: 1, root: null });
+    container.focus();
+    typeRun(container);
+    const logBefore = controller.getState().log.length;
+    container.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Control', code: 'ControlLeft', ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+    // the run is still the ordinary pair — no settle entry landed
+    expect(j(envelopeOf(controller.getState()).root)).toBe(
+      j({ type: 'op', op: 'multiply', args: [num(50), sym('mm')], implicit: true }),
+    );
+    expect(controller.getState().log.length).toBe(logBefore);
+    // so the following Ctrl+Z is the FIRST undo: unit wholesale → `50`
+    container.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(num(50)));
+    expect(controller.getState().log.length).toBe(logBefore);
+  });
+
+  it('a non-unit run: undo is the normal walkback (the letters stay a symbol — no wholesale deletion)', () => {
+    const { controller, container } = make({ v: 1, root: null });
+    container.focus();
+    for (const ch of ['5', '0', 'x', 'y']) press(container, ch);
+    expect(j(envelopeOf(controller.getState()).root)).toBe(
+      j({ type: 'op', op: 'multiply', args: [num(50), sym('xy')], implicit: true }),
+    );
+    container.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+    // `xy` is not a unit → the walkback pops the whole coalesced typing run
+    expect(j(envelopeOf(controller.getState()).root)).toBe('null');
+    expect(controller.getState().log.length).toBe(0);
+  });
+
+  it('rec-mxaiewgi-0 replay: a reseeded settled session (empty log), caret in the rhs unit label — Ctrl+Z deletes the rhs unit wholesale and fires the exhaustion signal', () => {
+    const onUndoExhausted = vi.fn();
+    const seed = {
+      v: 1,
+      root: {
+        type: 'assign',
+        lhs: {
+          type: 'op',
+          op: 'add',
+          args: [
+            { type: 'unit', value: num(50), unit: 'mm' },
+            { type: 'unit', value: num(60), unit: 'mm' },
+          ],
+        },
+        rhs: { type: 'unit', value: num(20), unit: 'cm' },
+      },
+    };
+    const { controller, container } = make(seed, { onUndoExhausted });
+    container.focus();
+    controller.placeCaret({ kind: 'token', path: ['rhs'], index: 2 }); // the demo's resumed caret; unlogged
+    expect(controller.getState().log.length).toBe(0); // the reseeded session's empty log
+    container.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+    // the unit check fires: the rhs unit is deleted wholesale — `20cm` → `20`
+    const root = envelopeOf(controller.getState()).root as { rhs: unknown };
+    expect(j(root.rhs)).toBe(j(num(20)));
+    expect(controller.getState().log.length).toBe(0); // still empty
+    expect(onUndoExhausted).toHaveBeenCalledTimes(1); // amended U5: the outer ledger engages
+    // the next Ctrl+Z: no unit at the caret → walkback no-op on the empty log → signal again
+    container.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(onUndoExhausted).toHaveBeenCalledTimes(2);
+    expect(j((envelopeOf(controller.getState()).root as { rhs: unknown }).rhs)).toBe(j(num(20)));
   });
 });
 
