@@ -51,3 +51,16 @@ export interface Envelope {
   v: 1;
   root: NodeJson | null;
 }
+
+/**
+ * True for the entirely-empty formula envelope `{ v: 1, root: null }` — the
+ * canonical empty state a session commits for a cleared formula. Exported so
+ * hosts canonicalize at their own storage seams without hand-matching the
+ * envelope shape: the shape knowledge lives here, next to the contract.
+ * Accepts unknown (JSON-boundary input) and narrows to Envelope.
+ */
+export function isEmptyEnvelope(value: unknown): value is Envelope {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Partial<Envelope>;
+  return candidate.v === 1 && candidate.root === null;
+}

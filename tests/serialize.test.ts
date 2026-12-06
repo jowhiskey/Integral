@@ -12,6 +12,7 @@ import {
   SymbolNode,
   UnitNode,
   fromJSON,
+  isEmptyEnvelope,
   isEvaluable,
   toJSON,
   type StaticVocabulary,
@@ -167,5 +168,20 @@ describe('fromJSON unit-field validation (vocabulary membership)', () => {
     const ast = fromJSON(unitEnvelope('widget'), custom);
     expect(ast).toEqual(new UnitNode(new NumberNode(50), 'widget'));
     expect(() => fromJSON(unitEnvelope('widget'))).toThrow(/not a unit in the vocabulary/);
+  });
+});
+
+describe('isEmptyEnvelope: the canonical empty formula', () => {
+  it('matches only the v1 empty envelope, from JSON-boundary input', () => {
+    expect(isEmptyEnvelope({ v: 1, root: null })).toBe(true);
+    expect(isEmptyEnvelope(toJSON(fromJSON({ v: 1, root: null })))).toBe(true);
+    // Narrows for TS but rejects every non-empty / wrong-version / non-object form.
+    expect(isEmptyEnvelope(null)).toBe(false);
+    expect(isEmptyEnvelope(undefined)).toBe(false);
+    expect(isEmptyEnvelope({ v: 1, root: { type: 'num', value: 2 } })).toBe(false);
+    expect(isEmptyEnvelope({ v: 2, root: null })).toBe(false);
+    expect(isEmptyEnvelope({ root: null })).toBe(false);
+    expect(isEmptyEnvelope('null')).toBe(false);
+    expect(isEmptyEnvelope(42)).toBe(false);
   });
 });
