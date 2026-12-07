@@ -106,3 +106,12 @@ describe('EditorController: full rebuild per tree change', () => {
     expect(container.contains(rendered.math)).toBe(true);
   });
 });
+
+describe('EditorController: container setup', () => {
+  it('normalizes position, keeps a 24px min-height line box, and sets tabindex', () => {
+    const { container } = make({ v: 1, root: null });
+    expect(container.style.position).toBe('relative');
+    expect(container.style.minHeight).toBe('24px'); // cell-size standard: empty editor keeps one 24px line
+    expect(container.getAttribute('tabindex')).toBe('0');
+  });
+});

@@ -177,6 +177,8 @@ export class EditorController {
     if (getComputedStyle(container).position === 'static') {
       container.style.position = 'relative';
     }
+    // 24px line-box floor: the container keeps one line of height even when empty.
+    container.style.minHeight = '24px';
     if (!container.hasAttribute('tabindex')) container.setAttribute('tabindex', '0');
     this.caretDiv = doc.createElement('div');
     this.caretDiv.className = 'integral-caret';
