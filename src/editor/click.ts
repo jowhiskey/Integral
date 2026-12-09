@@ -306,7 +306,17 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
         const before = edgeStation(env, leftPath, 'right') ?? entryStation(env, leftPath, 'right', registry);
         caret = firstResolving(env, [before, { kind: 'row', path: hit.path, index: hit.index }]) ?? fallback;
       } else {
-        caret = { kind: 'row', path: hit.path, index: hit.index };
+        // 2026-12-08 dogfood cluster (rec-mxf2rocm-4): the behind-the-glyph
+        // gap paints at the separator's right edge — the right cell's own
+        // left-entry spot when that cell is a token (the seam's twin), so the
+        // click resolves straight to the token's offset 0 (as the seamGap
+        // branch already does); other right cells keep the raw row seam.
+        const row = nodeAt(env, hit.path);
+        const args = row !== null && isRowNode(row) ? rowArgs(row) : [];
+        const right = hit.index < args.length ? args[hit.index] : null;
+        caret = right !== null && isTokenNode(right)
+          ? { kind: 'token', path: [...hit.path, hit.index], index: 0 }
+          : { kind: 'row', path: hit.path, index: hit.index };
       }
       break;
     }

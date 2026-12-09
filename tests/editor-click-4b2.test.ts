@@ -212,11 +212,11 @@ describe('4b-2 — C1: nearest-edge on the final inventory', () => {
 
   it('operator-glyph element clicks land in the shared gap stations flanking them (N2 corollary, S-053) — the seams are click-reachable', () => {
     const f = midFrac();
-    clickF(f.sep(0), 0.5); // the first `+`
+    clickF(f.sep(0), 0.5); // the first `+` (right cell = the fraction, a container) → the raw seam stands
     expect(f.controller.getState().caret).toEqual(row(1));
     expect(caretResolvesIn(MID_FRAC as unknown as Envelope, f.controller.getState().caret)).toBe(true); // same state inventory as arrows/typing (OA-visual-trumps)
-    clickF(f.sep(1), 0.5); // the second `+`
-    expect(f.controller.getState().caret).toEqual(row(2));
+    clickF(f.sep(1), 0.5); // the second `+` (right cell = y, a token) → the seam's twin collapses to y's offset 0 (rec-mxf2rocm-4, 2026-12-08)
+    expect(f.controller.getState().caret).toEqual({ kind: 'token', path: [2], index: 0 });
     expect(caretResolvesIn(MID_FRAC as unknown as Envelope, f.controller.getState().caret)).toBe(true);
   });
 

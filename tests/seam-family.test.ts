@@ -29,6 +29,7 @@ import {
   type Caret,
   type EditingState,
   type NavDir,
+  type TypedToken,
 } from '../src/engine/index.js';
 
 const j = (x: unknown): string => JSON.stringify(x);
@@ -462,5 +463,158 @@ describe('dogfood cluster 2026-11-11: seam landings + walk twins (rec- ids cited
     st = typeToken(at(imp(sym('a'), sym('b')), tok([0], 1)), { t: 'pow' });
     expect(j(envelopeOf(st).root)).toBe(j({ type: 'pow', base: sym('a'), exp: sym('b') }));
     expect(st.caret).toEqual(tok(['base'], 1));
+  });
+});
+
+// ——— dogfood cluster 2026-12-08 (`integral-testlog-cluster-2026-12-08T19-19-13-700Z.json`,
+// 6 recordings): caret-walk rest stations — the exit-side seams/flanks and the
+// seam-twin landings. rec- ids cited at the pins. ———
+
+describe('dogfood cluster 2026-12-08: walk rest stations + seam-twin landings (rec- ids cited)', () => {
+  const powN = (b: NodeJson, e: NodeJson): NodeJson => ({ type: 'pow', base: b, exp: e });
+  const subN = (base: string, s: string): NodeJson => ({ type: 'sub', base, sub: s });
+  const nodeSide = (path: (number | string)[], side: 'left' | 'right'): Caret => ({ kind: 'node', path: path as never, side });
+  // the shared AST of rec-mxf2eltd-0 / -q1pe-3 / -rocm-4 / -tdf6-6:
+  // ( −b + √( b² + −(4·(a·c)) ) ) / (2·a)
+  const BIG = (): NodeJson =>
+    frac(
+      group(
+        op(
+          'add',
+          op('unaryMinus', sym('b')),
+          rootN(
+            op(
+              'add',
+              powN(sym('b'), num(2)),
+              op('unaryMinus', op('multiply', num(4), op('multiply', sym('a'), sym('c')))),
+            ),
+          ),
+        ),
+      ),
+      op('multiply', num(2), sym('a')),
+    );
+
+  it('rec-mxf2gtmc-1: ← out of a pending cell rests at the left container neighbor’s right flank first (the separator glyph stands between)', () => {
+    const env = envRoot(op('add', subN('x', 'entry'), null)); // `x_entry + _`
+    expect(envMoved(env.root, rowc([], 1), 'left')).toEqual(nodeSide([0], 'right')); // was: tok([0], 5, 'sub') — the dive
+    expect(envMoved(env.root, nodeSide([0], 'right'), 'left')).toEqual({ kind: 'token', path: [0], index: 5, label: 'sub' });
+  });
+
+  it('rec-mxf2eltd-0: ← out of an explicit unary op row rests at the exit-side seam (the separator glyph zone) before diving', () => {
+    const env = envRoot(BIG());
+    const start = rowc(['num', 'child', 1, 'radicand', 1], 0);
+    const seam1 = envMoved(env.root, start, 'left');
+    expect(seam1).toEqual(rowc(['num', 'child', 1, 'radicand'], 1)); // was: the pow flank — the +/− seam was skipped
+    // 2026-12-09 re-pin (rec-mxfvb413-0): ← from that seam rests at the pow's
+    // right flank first (the entry-side mirror of the climb's exit-side rest);
+    // the S-094 dive to the exponent end stands one press later.
+    expect(envMoved(env.root, seam1!, 'left')).toEqual(nodeSide(['num', 'child', 1, 'radicand', 0], 'right'));
+    expect(envMoved(env.root, nodeSide(['num', 'child', 1, 'radicand', 0], 'right'), 'left')).toEqual(
+      tok(['num', 'child', 1, 'radicand', 0, 'exp'], 1),
+    );
+    // the pow’s right flank stays reachable from the pow’s interior side
+    expect(envMoved(env.root, tok(['num', 'child', 1, 'radicand', 0, 'exp'], 1), 'right')).toEqual(
+      nodeSide(['num', 'child', 1, 'radicand', 0], 'right'),
+    );
+  });
+
+  it('rec-mxf2q1pe-3: ← out of a non-root row border past an explicit unary op cell rests at the row’s own border seam', () => {
+    const env = envRoot(BIG());
+    const start = rowc(['num', 'child', 0], 0);
+    const seam0 = envMoved(env.root, start, 'left');
+    expect(seam0).toEqual(rowc(['num', 'child'], 0)); // was: node(["num"], side left) — the seam between ( and − was skipped
+    expect(envMoved(env.root, seam0!, 'left')).toEqual(nodeSide(['num'], 'left'));
+  });
+
+  it('rec-mxf2tdf6-6: → out of a non-root row border with a structure border cell rests at that cell’s flank (the after-root/before-`)` spot)', () => {
+    const env = envRoot(BIG());
+    const start = tok(['num', 'child', 1, 'radicand', 1, 0, 1, 1], 1); // c’s end
+    const flank = envMoved(env.root, start, 'right');
+    expect(flank).toEqual(nodeSide(['num', 'child', 1], 'right')); // was: node(["num"], side right) — skipped past the `)`
+    expect(envMoved(env.root, flank!, 'right')).toEqual(nodeSide(['num'], 'right'));
+  });
+
+  it('rec-mxf2lmxk-2: an operator at an implicit pair’s seam wraps and lands at the right segment’s left entry — the next → moves visibly (no seam-twin no-op)', () => {
+    const times: TypedToken = { t: 'operator', fn: 'multiply' };
+    const st = typeToken(at(imp(num(1), num(2)), tok([1], 0)), times);
+    expect(j(envelopeOf(st).root)).toBe(j(op('multiply', num(1), num(2)))); // implicit → explicit wrap
+    expect(st.caret).toEqual(tok([1], 0)); // was: row [] @1 (the seam twin of token [1] @0)
+    expect(envMoved(envelopeOf(st).root, st.caret, 'right')).toEqual(tok([1], 1));
+  });
+
+  it('rec-mxf2rocm-4: a separator’s behind-the-glyph click with a token right cell resolves to that token’s offset 0 (the seam twin)', () => {
+    const env = envRoot(BIG());
+    const hit: ClickHit = { kind: 'separator', path: ['num', 'child', 1, 'radicand', 1, 0, 1], index: 1, fraction: 0.75 };
+    const c = caretFromHit(env, hit);
+    expect(c).toEqual(tok(['num', 'child', 1, 'radicand', 1, 0, 1, 1], 0)); // was: the raw row seam
+    expect(envMoved(env.root, c, 'right')).toEqual(tok(['num', 'child', 1, 'radicand', 1, 0, 1, 1], 1)); // one visible move
+  });
+});
+
+// ——— live-check follow-ups 2026-12-09 (`rec-mxfvb413-0.testlog.json` + two prose
+// reports from the demo live check on the 2026-12-08 cluster): the ENTRY-side
+// mirrors of the exit-side rests — a boundary's distinct spot is now rested at
+// in BOTH walk directions. ———
+
+describe('live-check 2026-12-09: entry-side rest stations (rec-mxfvb413-0)', () => {
+  const nodeSide = (path: (number | string)[], side: 'left' | 'right'): Caret => ({ kind: 'node', path: path as never, side });
+  // the same quadratic formula as the 2026-12-08 cluster:
+  // ( −b + √( b² + −(4·(a·c)) ) ) / (2·a)
+  const BIG = (): NodeJson =>
+    frac(
+      group(
+        op(
+          'add',
+          op('unaryMinus', sym('b')),
+          rootN(
+            op(
+              'add',
+              { type: 'pow', base: sym('b'), exp: num(2) } as NodeJson,
+              op('unaryMinus', op('multiply', num(4), op('multiply', sym('a'), sym('c')))),
+            ),
+          ),
+        ),
+      ),
+      op('multiply', num(2), sym('a')),
+    );
+
+  it('rec-mxfvb413-0: the radicand seam’s left walk rests at the pow’s right flank before the exponent — the exact mirror of the recorded rightward walk', () => {
+    const env = envRoot(BIG());
+    const exp0 = tok(['num', 'child', 1, 'radicand', 0, 'exp'], 0);
+    const exp1 = tok(['num', 'child', 1, 'radicand', 0, 'exp'], 1);
+    const powFlank = nodeSide(['num', 'child', 1, 'radicand', 0], 'right');
+    const seam1 = rowc(['num', 'child', 1, 'radicand'], 1);
+    // recorded rightward (testlog seq 0–3): exp@0 → exp@1 → pow flank → seam
+    expect(envMoved(env.root, exp0, 'right')).toEqual(exp1);
+    expect(envMoved(env.root, exp1, 'right')).toEqual(powFlank);
+    expect(envMoved(env.root, powFlank, 'right')).toEqual(seam1);
+    // the leftward mirror (testlog seq 3–5 must walk back through the flank,
+    // not skip it straight into the exponent): seam → pow flank → exp@1 → exp@0
+    expect(envMoved(env.root, seam1, 'left')).toEqual(powFlank);
+    expect(envMoved(env.root, powFlank, 'left')).toEqual(exp1);
+    expect(envMoved(env.root, exp1, 'left')).toEqual(exp0);
+  });
+
+  it('2026-12-09 prose (unary skip, → direction): entering the paren row from the left rests at the lead-glyph seam between `(` and `−` before diving to b', () => {
+    const env = envRoot(BIG());
+    const seam0 = rowc(['num', 'child'], 0);
+    expect(envMoved(env.root, nodeSide([], 'left'), 'right')).toEqual(seam0); // was: tok b@0 — the `(|-b` spot was skipped
+    expect(envMoved(env.root, nodeSide(['num'], 'left'), 'right')).toEqual(seam0);
+    expect(envMoved(env.root, seam0, 'right')).toEqual(tok(['num', 'child', 0, 0], 0)); // then the dive into the unary content
+  });
+
+  it('2026-12-09 prose (resting position, ← direction): entering the paren row from after-`)` rests at the root’s right flank (between root and `)`) before diving into the radicand', () => {
+    const env = envRoot(BIG());
+    const rootFlank = nodeSide(['num', 'child', 1], 'right');
+    expect(envMoved(env.root, nodeSide(['num'], 'right'), 'left')).toEqual(rootFlank); // was: the radicand end dive — the root/`) ` spot was skipped
+    expect(envMoved(env.root, nodeSide([], 'right'), 'left')).toEqual(rootFlank);
+    expect(envMoved(env.root, rootFlank, 'left')).toEqual(tok(['num', 'child', 1, 'radicand', 1, 0, 1, 1], 1)); // then into the radicand end
+  });
+
+  it('2026-12-09: entering the radicand from the root’s left flank rests at the pow’s left flank before the base (the bench border rule)', () => {
+    const env = envRoot(BIG());
+    const powFlankL = nodeSide(['num', 'child', 1, 'radicand', 0], 'left');
+    expect(envMoved(env.root, nodeSide(['num', 'child', 1], 'left'), 'right')).toEqual(powFlankL); // was: base@0 — the pow flank was skipped
+    expect(envMoved(env.root, powFlankL, 'right')).toEqual(tok(['num', 'child', 1, 'radicand', 0, 'base'], 0));
   });
 });

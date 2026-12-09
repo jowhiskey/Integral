@@ -137,7 +137,9 @@ describe('T1 — literal operator insertion (glyphs appear at the caret, nothing
   it('before an existing operator: S-006 `a|*b` + `−` → a−|*b (the glyph inserts before the ×)', () => {
     const state = typeToken(at(op('multiply', sym('a'), sym('b')), rowc([], 1)), minus);
     expectTree(state, op('subtract', sym('a'), op('multiply', null, sym('b'))));
-    expect(state.caret).toEqual(rowc([], 1));
+    // 2026-12-08 (rec-mxf2lmxk-2): the caret lands at the right segment's left-entry station
+    // (here its pending cell) — the raw outer seam paints at that same spot (twin)
+    expect(state.caret).toEqual(rowc([1], 0));
     legal(state);
     // continued typing lands in the relocated glyph's pending cell:
     // `2` completes a − 2×b (the math reading of the flat a−2×b text).

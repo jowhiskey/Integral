@@ -128,7 +128,12 @@ describe('4a — N5: the ruled horizontal entries/exits (S-042/S-043/S-094/S-095
     const frac = seed({ type: 'op', op: 'add', args: [sym('x'), { type: 'frac', num: num(12), den: num(3) }] });
     expect(moved(withCaret(frac, seam([], 2)), 'left')).toEqual(tok([1, 'num'], 2));
     const pow = seed({ type: 'op', op: 'add', args: [{ type: 'pow', base: sym('a'), exp: sym('n') }, sym('y')] });
-    expect(moved(withCaret(pow, seam([], 1)), 'left')).toEqual(tok([0, 'exp'], 1)); // the seam right after the power
+    // 2026-12-09 re-pin (rec-mxfvb413-0): ← from the seam right after the power
+    // rests at the power's right flank first (the separator glyph zone is a
+    // distinct spot); the S-094 letter — the power takes the exponent end —
+    // stands one press later.
+    expect(moved(withCaret(pow, seam([], 1)), 'left')).toEqual(node([0], 'right'));
+    expect(moved(withCaret(pow, node([0], 'right')), 'left')).toEqual(tok([0, 'exp'], 1));
   });
 
   it('S-095: ← at the denominator start exits to the fraction flank; the re-entry pins stand (4b-1 re-pin, OA-flank-stations)', () => {

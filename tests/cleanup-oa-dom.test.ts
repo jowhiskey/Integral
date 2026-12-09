@@ -111,10 +111,11 @@ describe('cleanup — OA-glyph-click-halves (ruled 2026-11-10): left half of an 
     expect(caretFromHit(env, { kind: 'separator', path: [], index: 1, fraction: 0.2 })).toEqual(tok([0], 1));
     // the second glyph’s left half: before it is the FRACTION’s right flank (a mid-row structure edge)
     expect(caretFromHit(env, { kind: 'separator', path: [], index: 2, fraction: 0.2 })).toEqual(node([1], 'right'));
-    expect(caretFromHit(env, { kind: 'separator', path: [], index: 2, fraction: 0.8 })).toEqual(row(2));
-    // the unary lead glyph (index 0) has no left cell: always the seam
+    // 2026-12-08 (rec-mxf2rocm-4): a token right cell collapses the behind-the-glyph gap to that token's offset 0 (the seam twin)
+    expect(caretFromHit(env, { kind: 'separator', path: [], index: 2, fraction: 0.8 })).toEqual(tok([2], 0));
+    // the unary lead glyph (index 0) has no left cell; its right cell is a token → the same twin collapse
     const unEnv: Envelope = { v: 1, root: { type: 'op', op: 'unaryMinus', args: [sym('x')] } };
-    expect(caretFromHit(unEnv, { kind: 'separator', path: [], index: 0, fraction: 0.1 })).toEqual(row(0));
+    expect(caretFromHit(unEnv, { kind: 'separator', path: [], index: 0, fraction: 0.1 })).toEqual(tok([0], 0));
   });
 
   it('the before-glyph positions are existing restable+insertable states (no new caret kind)', () => {

@@ -53,6 +53,18 @@ const OP_DISPLAY: Readonly<Record<string, string>> = {
 /** Thin space between a unit's value and its symbol (~0.167em). */
 const UNIT_SPACE_WIDTH = '0.1667em';
 
+/** OA-root-trailing-gap (owner live request 2026-12-09): a small trailing
+ *  margin on the root's own element (msqrt/mroot) so the after-root station
+ *  (painted at extent.right + AFTER_STRUCTURE_SHIFT_PX) has its own visible
+ *  space instead of overlapping the following glyph (e.g. a group's close
+ *  paren) — inside-root vs after-root becomes a horizontal difference, not
+ *  just a height one. A MARGIN, not an <mspace> sibling: getBoundingClientRect
+ *  excludes margins, so the root's extent — and every caret anchor derived
+ *  from it — stays pixel-identical; and the parity pin (tags+text, attributes
+ *  ignored) is untouched, so the AST toMathML string contract does not move.
+ *  Editor styling only — no engine state change. */
+export const ROOT_TRAILING_GAP = 'margin-right:0.35em';
+
 /** OA-seam-family (2) seam marker (styling-level): the classed mspace between
  * two adjacent cells of an implicit-multiply row whose pair is ILLEGAL (not
  * implicitPairLegal — num-num S-098, sym-before-X, fn/unit-before-X). The
@@ -423,10 +435,12 @@ export function buildMathML(root: MathNode | null, doc: Document): RenderedMath 
         // the complete v1 square root.
         if (root.index === null && !root.mroot) {
           const msqrt = el('msqrt');
+          msqrt.setAttribute('style', ROOT_TRAILING_GAP);
           msqrt.appendChild(slotChild(path, 'radicand', root.radicand));
           return own(path, [msqrt], msqrt);
         }
         const mroot = el('mroot');
+        mroot.setAttribute('style', ROOT_TRAILING_GAP);
         mroot.appendChild(slotChild(path, 'radicand', root.radicand));
         mroot.appendChild(slotChild(path, 'index', root.index));
         return own(path, [mroot], mroot);

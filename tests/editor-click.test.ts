@@ -88,12 +88,12 @@ describe('click mapping: args row (a+b+c)', () => {
     expect(f.controller.getState().caret).toEqual({ kind: 'token', path: [2], index: 1 });
   });
 
-  it('separator glyph click → the seam it sits on', () => {
+  it('separator glyph click → the gap station it sits on (a token right cell collapses to its offset 0 — the seam twin, rec-mxf2rocm-4)', () => {
     const f = mk();
-    click(f.sep(0), 12);
-    expect(f.controller.getState().caret).toEqual(row(1));
+    click(f.sep(0), 12); // zero-width stub → fraction 0.5 → the behind-the-glyph gap
+    expect(f.controller.getState().caret).toEqual({ kind: 'token', path: [1], index: 0 }); // 2026-12-08: the seam paints at the glyph's right edge = b's offset 0 (twin) — collapse
     click(f.sep(1), 27);
-    expect(f.controller.getState().caret).toEqual(row(2));
+    expect(f.controller.getState().caret).toEqual({ kind: 'token', path: [2], index: 0 });
   });
 
   it('row container click → nearest end (dive into the flow end); fraction 0.5 goes right', () => {
@@ -226,8 +226,10 @@ describe('caretFromHit + hitFromMouseEvent: the pure resolver and the event adap
   const env: Envelope = { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b')] } };
 
   it('caretFromHit: separator / placeholder / none / leaf-root / unresolvable hits', () => {
-    // OA-glyph-click-halves (2026-11-10): the hit carries the click fraction; the right half (>= 0.5) keeps the shared gap
-    expect(caretFromHit(env, { kind: 'separator', path: [], index: 1, fraction: 0.5 })).toEqual(row(1));
+    // OA-glyph-click-halves (2026-11-10): the hit carries the click fraction; the right half (>= 0.5) keeps the shared gap —
+    // 2026-12-08 (rec-mxf2rocm-4): when the right cell is a token the gap paints at that token's offset 0 (twin), so the
+    // right half resolves straight to it
+    expect(caretFromHit(env, { kind: 'separator', path: [], index: 1, fraction: 0.5 })).toEqual({ kind: 'token', path: [1], index: 0 });
 
     const slotCaret: Caret = { kind: 'slot', path: [], slot: 'num' };
     expect(

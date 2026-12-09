@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { fromJSON, toMathML } from '../src/ast/index.js';
-import { buildMathML, caretKey, pathKey } from '../src/editor/mathml-dom.js';
+import { buildMathML, caretKey, pathKey, ROOT_TRAILING_GAP } from '../src/editor/mathml-dom.js';
 import { countNodes, shape } from './editor-support.js';
 
 const num = (value: number) => ({ type: 'num', value }) as const;
@@ -198,6 +198,26 @@ describe('editor renderer: per-type pinned structure', () => {
     expect(shape(built('root').math)).toBe('<math><msqrt><mn>#16</mn></msqrt></math>');
     expect(shape(built('rootIndex').math)).toBe('<math><mroot><mi>#x</mi><mn>#3</mn></mroot></math>');
     expect(shape(built('rootNull').math)).toBe('<math><msqrt><mi>#□</mi></msqrt></math>');
+  });
+
+  it('OA-root-trailing-gap: msqrt/mroot carry the trailing margin; the extent stays the element itself', () => {
+    // A margin (not an mspace sibling): getBoundingClientRect excludes it, so
+    // the root's extent — and every caret anchor derived from it (the
+    // after-root station at extent.right + 2px) — is pixel-identical; the
+    // gap only gives that station visible room before the next glyph.
+    for (const name of ['root', 'rootIndex', 'mrootNullIndex', 'plainRootNullIndex']) {
+      const r = built(name);
+      const rootEl = r.elementByPath.get(pathKey([]))!;
+      expect(rootEl.getAttribute('style'), name).toBe(ROOT_TRAILING_GAP);
+      const ext = r.extents.get(pathKey([]))!;
+      expect(ext.first, name).toBe(rootEl);
+      expect(ext.last, name).toBe(rootEl);
+    }
+    // Row-cell context too (allTypes: fn arg 0 → add row arg 1).
+    const nested = built('allTypes');
+    const nestedRoot = nested.elementByPath.get(pathKey([0, 1]))!;
+    expect(nestedRoot.localName).toBe('mroot');
+    expect(nestedRoot.getAttribute('style')).toBe(ROOT_TRAILING_GAP);
   });
 
   it('unit → value + thin mspace + upright mathvariant="normal" mi; empty unit → no mspace', () => {

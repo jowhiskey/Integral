@@ -198,7 +198,8 @@ describe('typing', () => {
     expect(j(controller.getEnvelope().root)).toBe(
       j({ type: 'op', op: 'multiply', args: [sym('a'), { type: 'op', op: 'add', args: [null, sym('b')] }] }),
     );
-    expect(j(controller.getState().caret)).toBe(j(row([], 1))); // directly after the new glyph
+    // 2026-12-08 (rec-mxf2lmxk-2): the right segment's left-entry station (its pending cell) — the raw outer seam is that spot's twin
+    expect(j(controller.getState().caret)).toBe(j(row([1], 0)));
   });
 
   it('a letter at a row seam glues into the right token (N2/T3): one op, caret inside the glued token', () => {

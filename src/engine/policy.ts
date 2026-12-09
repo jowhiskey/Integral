@@ -1056,7 +1056,13 @@ function wrapAtSeam(ctx: Ctx, station: SeamStation, fn: OperatorFn): EditingStat
   const rightSeg = rowImplicit(row)
     ? rightCells.length === 1 ? rightCells[0] : rowClone(row, rightCells)
     : opRow((row as { op: string }).op as OperatorFn, [null, ...rightCells]);
-  return place(ctx, opRow(fn, [leftSeg, rightSeg]), rowAt, { kind: 'row', path: rowPath, index: 1 });
+  const newRow = opRow(fn, [leftSeg, rightSeg]);
+  // 2026-12-08 dogfood cluster (rec-mxf2lmxk-2): the caret lands at the RIGHT
+  // segment's left-entry station (OA-token-end) — the raw row seam paints at
+  // that same spot (the seam IS the entry's twin), so the next arrow key
+  // would be a mechanical no-op.
+  const to = entryStation(withRefSet(ctx.env, rowRef, newRow), [...rowPath, 1], 'left') ?? { kind: 'row', path: rowPath, index: 1 };
+  return place(ctx, newRow, rowAt, to);
 }
 
 // ——— Group open: T5 paren-conversion, else T6 group creation ———

@@ -23,6 +23,7 @@
 //   start/end of the region it flowed out of instead of the move dying.
 
 import type { Envelope, NodeJson } from '../ast/json.js';
+import { UNARY_OPS } from '../ast/nodes.js';
 import {
   hasSlot,
   isRowNode,
@@ -392,6 +393,13 @@ function textLikeEnd(node: NodeJson): boolean {
   return node.type === 'num' || node.type === 'sym' || node.type === 'sub';
 }
 
+/** An explicit (glyph-rendering) unary op row: its lead glyph stands at the
+ *  row's LEFT border, so the border/exit-side seam of the parent row is a
+ *  distinct visual spot from the row's content edge (2026-12-08 cluster). */
+function isExplicitUnaryOp(node: NodeJson): boolean {
+  return node.type === 'op' && !isImplicitRow(node) && UNARY_OPS.has((node as { op: string }).op);
+}
+
 /**
  * The station reached entering the node at `path` from the given side: the
  * leftmost/rightmost rest position of its content.
@@ -445,9 +453,24 @@ function bench(env: Envelope, path: Path, side: Side, registry: NavRegistry): Ca
       const args = rowArgs(node);
       if (args.length === 0) return { kind: 'row', path, index: 0 };
       const i = side === 'left' ? 0 : args.length - 1;
+      if (args[i] === null) return { kind: 'row', path, index: i };
+      // 2026-12-09 live-check follow-ups (rec-mxfvb413-0 family): entering a
+      // NON-ROOT row from its BORDER rests at the border cell's entry-side
+      // station when it is a distinct visual spot from the dive target — an
+      // explicit unary op's lead-glyph seam on the left border (the border
+      // seam paints at the row edge, the dive lands past the glyph), a
+      // flankable structure's flank on either border (the flank paints past
+      // the extent edge, the border seam ON it) — the entry-side mirror of
+      // the climb's non-root border rests. The ROOT row keeps the plain dive:
+      // its borders are governed by the rowEndStation collapse. Text-like
+      // border cells keep the dive everywhere: their in-token edge IS the
+      // border spot.
+      const borderCell = args[i] as NodeJson;
+      if (path.length > 0 && side === 'left' && isExplicitUnaryOp(borderCell)) return { kind: 'row', path, index: 0 };
+      if (path.length > 0 && isFlankable(borderCell)) return { kind: 'node', path: [...path, i], side };
       // the crossing into a structure cell honors its enterRight interface
       // (S-094 — a fraction's horizontal right boundary is its numerator)
-      return args[i] === null ? { kind: 'row', path, index: i } : enterFromSide(env, [...path, i], side, registry);
+      return enterFromSide(env, [...path, i], side, registry);
     }
   }
 }
@@ -612,7 +635,7 @@ export function entryStation(
  *  climb one level up; exhausting the spine at a bare non-row root rests
  *  at the whole-structure border station (the additive node `side` field,
  *  4a) — the document edge returns null (the N3 no-op). */
-function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry): Caret | null {
+function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, origin?: Caret): Caret | null {
   if (path.length === 0) {
     // The spine exhausted AT the bare non-row root: `side` border stations
     // (owner ruling 2026-11-09 — "add the two positions"). Root rows and
@@ -636,7 +659,7 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry): C
   if (dir === 'up' || dir === 'down') {
     const to = typeof step === 'string' ? edgeTo(profile, owner, step, dir) : null;
     return to === null
-      ? climb(env, ownerPath, dir, registry)
+      ? climb(env, ownerPath, dir, registry, origin)
       : arriveAtSlot(env, owner, ownerPath, to, dir, registry);
   }
 
@@ -661,6 +684,24 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry): C
         const side: Side = dir === 'right' ? 'right' : 'left';
         return rowEndStation(env, ownerPath, side, registry);
       }
+      // 2026-12-08 dogfood cluster (rec-mxf2q1pe-3 / rec-mxf2tdf6-6): a
+      // non-root row's OWN border is a rest station when the border cell is a
+      // whole structure (its flank station — the raw border seam would paint
+      // on the content end's spot, the twin) or, moving left out of an
+      // explicit unary op row, that row's lead glyph stands between the
+      // border seam and the content, so the seam itself is the distinct spot.
+      // Text-like border cells keep the climb: their border seam IS the
+      // in-token edge (a twin — resting there would paint in place).
+      const border = args[step];
+      if (border !== null && (dir === 'left' || dir === 'right')) {
+        if (isFlankable(border)) {
+          const borderFlank: Caret = { kind: 'node', path: [...ownerPath, step], side: dir };
+          if (origin === undefined || !sameCaret(origin, borderFlank)) return borderFlank;
+        } else if (dir === 'left' && isExplicitUnaryOp(border)) {
+          const borderSeam: Caret = { kind: 'row', path: ownerPath, index: 0 };
+          if (origin === undefined || !sameCaret(origin, borderSeam)) return borderSeam;
+        }
+      }
       // 4b-1 (OA-fence-flank): leaving an FN row horizontally crosses its
       // closing fence — the whole-cell flank (the post-`)` station) rests
       // there first when the fn sits mid-row; a plain op row has no flank,
@@ -669,7 +710,7 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry): C
         const flank = containerExitFlank(env, owner, ownerPath, dir);
         if (flank !== null) return flank;
       }
-      return climb(env, ownerPath, dir, registry);
+      return climb(env, ownerPath, dir, registry, origin);
     }
     if (args[next] === null) return { kind: 'row', path: ownerPath, index: next };
     // OA-seam-family (1): crossing a LEGAL implicit pair's gap rests at the
@@ -698,6 +739,19 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry): C
         if (!isTokenNode(args[step] as NodeJson)) return { kind: 'row', path: ownerPath, index: step };
         if (legal) return legalGapLeftEntry(env, ownerPath, step, registry);
       }
+    }
+    // 2026-12-08 dogfood cluster (rec-mxf2eltd-0): crossing out of a nested
+    // row cell across a separator glyph — when the exited cell (moving left)
+    // or the entered cell (moving right) is an explicit unary op row, its
+    // lead glyph stands between the exit-side seam and the row content, so
+    // the seam is a distinct rest spot: rest there before the neighbor's
+    // flank/dive. Other cells keep the direct crossing: their seam IS the
+    // adjacent cell's edge station (a twin).
+    if (dir === 'left' && args[step] !== null && isExplicitUnaryOp(args[step] as NodeJson)) {
+      return { kind: 'row', path: ownerPath, index: step };
+    }
+    if (dir === 'right' && isExplicitUnaryOp(args[next] as NodeJson)) {
+      return { kind: 'row', path: ownerPath, index: next };
     }
     // 4b-1 OA-flank-stations: crossing the separator glyph INTO a whole
     // container cell rests at its flank — the station directly against the
@@ -730,9 +784,9 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry): C
       const flank = containerExitFlank(env, owner, ownerPath, dir);
       if (flank !== null) return flank;
     }
-    return climb(env, ownerPath, dir, registry);
+    return climb(env, ownerPath, dir, registry, origin);
   }
-  return climb(env, ownerPath, dir, registry);
+  return climb(env, ownerPath, dir, registry, origin);
 }
 
 // ——— The resolver ———
@@ -799,7 +853,7 @@ function rowStep(
   if (row === null || !isRowNode(row)) return null;
   const args = rowArgs(row);
   if (dir === 'right') {
-    if (caret.index >= args.length) return climb(env, caret.path, dir, registry);
+    if (caret.index >= args.length) return climb(env, caret.path, dir, registry, caret);
     if (args[caret.index] !== null) {
       // OA-seam-family twin (dogfood rec-mwcmu8sa-8): in an implicit pair gap
       // the row seam IS the right token cell's offset 0 — one press skips it.
@@ -818,12 +872,13 @@ function rowStep(
     // The caret sits IN the empty cell at its index: moving right leaves
     // it for the next cell (or the next gap, or the row's right exit).
     const next = caret.index + 1;
-    if (next >= args.length) return climb(env, caret.path, dir, registry);
-    return args[next] === null
-      ? { kind: 'row', path: caret.path, index: next }
-      : bench(env, [...caret.path, next], 'left', registry);
+    if (next >= args.length) return climb(env, caret.path, dir, registry, caret);
+    if (args[next] === null) return { kind: 'row', path: caret.path, index: next };
+    const flankN = cellFlank(env, [...caret.path, next], 'left');
+    if (flankN !== null) return flankN;
+    return bench(env, [...caret.path, next], 'left', registry);
   }
-  if (caret.index <= 0) return climb(env, caret.path, dir, registry);
+  if (caret.index <= 0) return climb(env, caret.path, dir, registry, caret);
   const prev = caret.index - 1;
   if (args[prev] === null) return { kind: 'row', path: caret.path, index: prev };
   // OA-seam-family twin (dogfood rec-mwcmzfd6-b): at an implicit row's END the
@@ -840,6 +895,29 @@ function rowStep(
   // number's last interior offset (the left end is the seam's twin).
   if (caret.index < args.length && isImplicitRow(row) && args[caret.index] !== null && pairLegalJson(args[prev] as NodeJson, args[caret.index] as NodeJson)) {
     return legalGapLeftEntry(env, caret.path, caret.index, registry);
+  }
+  // 2026-12-08 dogfood cluster (rec-mxf2gtmc-1): ← out of a PENDING cell
+  // (the caret sits in the empty cell at its index) rests at the left
+  // neighbor's right flank when a separator glyph stands there and the
+  // neighbor is a whole container — the same 4b-1 OA-flank-stations rule the
+  // climb applies. From a seam with a FILLED right cell the walk keeps the
+  // direct dive (S-094: the seam is the right cell's entry twin), and tokens
+  // keep the dive too (their in-token end IS the seam's spot).
+  if (caret.index < args.length && args[caret.index] === null) {
+    const flankL = cellFlank(env, [...caret.path, prev], 'right');
+    if (flankL !== null) return flankL;
+  }
+  // 2026-12-09 live-check follow-ups (rec-mxfvb413-0): ← from a seam into a
+  // FILLED left neighbor rests at that cell's right flank when the boundary is
+  // a distinct spot — a separator glyph on its right (mid-row), or the cell
+  // is a structure at the row's end (the end seam paints ON its extent edge,
+  // the flank just past it). The entry-side mirror of the climb's exit-side
+  // rests; the → direction keeps the S-094 dive (the seam is the RIGHT cell's
+  // entry twin, so → from a seam never rests on the entered cell's flank).
+  const flankR = cellFlank(env, [...caret.path, prev], 'right');
+  if (flankR !== null) return flankR;
+  if (caret.path.length > 0 && caret.index >= args.length && isFlankable(args[prev] as NodeJson)) {
+    return { kind: 'node', path: [...caret.path, prev], side: 'right' };
   }
   return enterFromSide(env, [...caret.path, prev], 'right', registry);
 }
@@ -871,22 +949,22 @@ export function resolveMove(
         // continues to the neighbor cell. Vertical keys climb the
         // container's cell position (the parent's geography), never the
         // flank's horizontal rules.
-        if (dir === 'up' || dir === 'down') return climb(env, caret.path, dir, registry);
+        if (dir === 'up' || dir === 'down') return climb(env, caret.path, dir, registry, caret);
         if (caret.side === 'right') {
           if (dir === 'left') return enterFromSide(env, caret.path, 'right', registry);
-          return caret.path.length === 0 ? null : climb(env, caret.path, 'right', registry);
+          return caret.path.length === 0 ? null : climb(env, caret.path, 'right', registry, caret);
         }
         if (dir === 'right') return bench(env, caret.path, 'left', registry);
-        return caret.path.length === 0 ? null : climb(env, caret.path, 'left', registry);
+        return caret.path.length === 0 ? null : climb(env, caret.path, 'left', registry, caret);
       }
       const profile = profileFor(registry, node);
       if (dir === 'left' || dir === 'right') {
-        if (profile.children === 'leaf') return climb(env, caret.path, dir, registry);
+        if (profile.children === 'leaf') return climb(env, caret.path, dir, registry, caret);
         return dir === 'right'
           ? bench(env, caret.path, 'left', registry)
           : enterFromSide(env, caret.path, 'right', registry);
       }
-      return climb(env, caret.path, dir, registry);
+      return climb(env, caret.path, dir, registry, caret);
     }
 
     case 'slot': {
@@ -902,13 +980,13 @@ export function resolveMove(
       // the direction up THROUGH the slot (the container's own exit rules
       // apply: exiting a structure horizontally rests at its flank before
       // the neighbor cell rides on).
-      return climb(env, [...caret.path, caret.slot], dir, registry);
+      return climb(env, [...caret.path, caret.slot], dir, registry, caret);
     }
 
     case 'row': {
       const row = nodeAt(env, caret.path);
       if (row === null || !isRowNode(row)) return null;
-      if (dir === 'up' || dir === 'down') return climb(env, caret.path, dir, registry);
+      if (dir === 'up' || dir === 'down') return climb(env, caret.path, dir, registry, caret);
       return rowStep(env, caret, dir, registry);
     }
 
@@ -936,7 +1014,7 @@ export function resolveMove(
           // climb out (OA-flank-stations).
           const baseFlank = cellFlank(env, caret.path, 'left');
           if (baseFlank !== null) return baseFlank;
-          return climb(env, caret.path, 'left', registry);
+          return climb(env, caret.path, 'left', registry, caret);
         }
         if (dir === 'right') {
           if (caret.index < len) return { kind: 'token', path: caret.path, index: caret.index + 1, label };
@@ -958,9 +1036,9 @@ export function resolveMove(
               return { kind: 'row', path: subRef.path, index: subRef.index + 1 };
             }
           }
-          return climb(env, caret.path, 'right', registry);
+          return climb(env, caret.path, 'right', registry, caret);
         }
-        return climb(env, caret.path, dir, registry);
+        return climb(env, caret.path, dir, registry, caret);
       }
       // Inside a num, sym, or unit-label token (rework 2a: symbols join
       // numbers — N1; rework 2b-2: unit labels — S-104; every other leaf
@@ -1043,14 +1121,14 @@ export function resolveMove(
           const into = bench(env, [...caret.path, 'value'], 'right', registry);
           if (into !== null) return into;
         }
-        return climb(env, caret.path, 'left', registry);
+        return climb(env, caret.path, 'left', registry, caret);
       }
       if (dir === 'right') {
         return caret.index < len
           ? { kind: 'token', path: caret.path, index: caret.index + 1 }
-          : climb(env, caret.path, 'right', registry);
+          : climb(env, caret.path, 'right', registry, caret);
       }
-      return climb(env, caret.path, dir, registry);
+      return climb(env, caret.path, dir, registry, caret);
     }
   }
 }
