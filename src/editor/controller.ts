@@ -581,11 +581,18 @@ export class EditorController {
    *  unit conversions (S-051's blur-leave lands before the host takes the
    *  envelope), close any open typing run (U1) — and return the committed
    *  envelope (what the host persists). Idempotent; fires onStateChange only
-   *  when the settle changes the state. */
+   *  when the settle changes the state.
+   *
+   *  The settle fires only when this session has logged edits since it was
+   *  opened/reseeded (`log` non-empty): a reseeded envelope — e.g. the host
+   *  undo walk-back landing a pre-settle pair — is committed VERBATIM.
+   *  Re-settling it would convert the pair back into a unit, log a fresh op,
+   *  and clobber the walked-back state, wedging the host walk at the unit
+   *  (offsheet regression 2026-12-11). */
   commit(): Envelope {
     this.pendingDeadPow = false;
     this.takeHighlight(); // blur is not the confirming BS (D5)
-    this.settle(); // S-051: blur leaves the run — the conversion lands first
+    if (this.state.log.length > 0) this.settle(); // S-051: blur leaves a TYPED run — the conversion lands first
     this.lastAction = 'other'; // blur closes the run (U1)
     return envelopeOf(this.state);
   }

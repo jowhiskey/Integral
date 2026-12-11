@@ -256,6 +256,36 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     expect(onUndoExhausted).toHaveBeenCalledTimes(2);
     expect(j(envelopeOf(controller.getState()).root)).toBe(before);
   });
+
+  it('regression 2026-12-11 (offsheet undo wedges at a unit): commit() on a reseeded session with an empty log commits the seed VERBATIM — a walked-back pair is not re-settled', () => {
+    const pairRoot = {
+      type: 'op',
+      op: 'multiply',
+      args: [num(50), sym('mm')],
+      implicit: true,
+    };
+    const { controller, container } = make({ v: 1, root: null });
+    container.focus();
+    typeRun(container);
+    press(container, 'ArrowRight'); // the settle: 50mm -> unit, joined into the run's unit
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'unit', value: num(50), unit: 'mm' }));
+    // the host undo walk-back lands the pre-settle pair and reseeds the session
+    controller.reset({ v: 1, root: pairRoot });
+    expect(controller.getState().log.length).toBe(0);
+    // the cross-over/blur commit must not re-settle the pair into a unit and log it
+    const committed = controller.commit();
+    expect(j(committed.root)).toBe(j(pairRoot));
+    expect(controller.getState().log.length).toBe(0);
+  });
+
+  it('commit() after real typing still settles the open run (K2/K3 blur-commit unchanged)', () => {
+    const { controller, container } = make({ v: 1, root: null });
+    container.focus();
+    typeRun(container); // run open, two undo units, no settle yet
+    const committed = controller.commit();
+    expect(j(committed.root)).toBe(j({ type: 'unit', value: num(50), unit: 'mm' }));
+    expect(controller.getState().log.length).toBe(2); // the settle joined the run's unit
+  });
 });
 
 describe('controller — T9 vocabulary methods (the palette/suggestion surface)', () => {
