@@ -9,7 +9,17 @@
 
 import { describe, expect, it } from 'vitest';
 import { parse } from 'mathjs';
-import { fromJSON, isEvaluable, toJSON, toMathML, type Envelope, type NodeJson } from '../src/ast/index.js';
+import {
+  AssignNode,
+  fromJSON,
+  isEvaluable,
+  NumberNode,
+  SubscriptNode,
+  toJSON,
+  toMathML,
+  type Envelope,
+  type NodeJson,
+} from '../src/ast/index.js';
 import {
   applyOp,
   backspace,
@@ -36,6 +46,7 @@ const group = (child: NodeJson | null): NodeJson => ({ type: 'group', parens: 'a
 const frac = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'frac', num: n, den: d });
 const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
 const asg = (lhs: NodeJson | null, rhs: NodeJson | null): NodeJson => ({ type: 'assign', lhs, rhs });
+const sub = (base: string, s: string): NodeJson => ({ type: 'sub', base, sub: s });
 
 const EQ: TypedToken = { t: 'assign' };
 const s = (ch: string): TypedToken => ({ t: 'leaf', node: { type: 'sym', name: ch } });
@@ -271,6 +282,72 @@ describe('A5/A6 — assignment-ness re-derives continuously with the LHS content
     // RHS must be evaluable too
     expect(rootIsEvaluable(asg(sym('x'), null))).toBe(false);
     expect(rootIsEvaluable(asg(sym('x'), add(num(5), num(3))))).toBe(true);
+  });
+});
+
+// ——— OA-sub-lhs: one label-legal SubscriptNode LHS is a live assignment (rule-4 projection identity) ———
+
+describe('OA-sub-lhs — the LHS may be one SubscriptNode; it names the block base_sub', () => {
+  it('a complete sub LHS is evaluable at the root; the state flips live with its parts and the rhs', () => {
+    expect(rootIsEvaluable(asg(sub('x', 'max'), num(5)))).toBe(true);
+    expect(rootIsEvaluable(asg(sub('x', ''), num(5)))).toBe(false); // empty sub part: incomplete
+    expect(rootIsEvaluable(asg(sub('', 'max'), num(5)))).toBe(false); // empty base part
+    expect(rootIsEvaluable(asg(sub('x', 'max'), null))).toBe(false); // rhs must be evaluable
+    expect(rootIsEvaluable(asg(sub('x', 'max'), add(num(5), null)))).toBe(false);
+  });
+
+  it('a hostile-label sub LHS is rejected at fromJSON — and refused by the gate even when constructed directly', () => {
+    expect(() => fromJSON({ v: 1, root: asg(sub('a+b', 'c'), num(5)) })).toThrow(/label part/);
+    expect(() => fromJSON({ v: 1, root: asg(sub('x', 'a b'), num(5)) })).toThrow(/label part/);
+    expect(isEvaluable(new AssignNode(new SubscriptNode('a+b', 'c'), new NumberNode(5)))).toBe(false);
+    expect(isEvaluable(new AssignNode(new SubscriptNode('x', 'a b'), new NumberNode(5)))).toBe(false);
+  });
+
+  it('still root-only: a sub-LHS assign nested in a slot refuses the gate', () => {
+    expect(rootIsEvaluable(frac(asg(sub('x', 'max'), num(1)), num(2)))).toBe(false);
+    expect(rootIsEvaluable(add(asg(sub('x', 'max'), num(1)), num(2)))).toBe(false);
+  });
+
+  it('the other LHS shapes stay declined next to the accepted sub (storable, render, persist)', () => {
+    const shapes: [string, NodeJson][] = [
+      ['empty', null],
+      ['number', num(5)],
+      ['multi-node row', add(sym('a'), sym('b'))],
+      ['group', group(sym('a'))],
+      ['structure', frac(num(1), num(2))],
+      ['unit', unit(num(5), 'm')],
+      ['empty-name symbol', sym('')],
+      ['empty-part sub', sub('x', '')],
+    ];
+    for (const [label, lhs] of shapes) {
+      const root = asg(lhs, num(3));
+      expect(() => fromJSON({ v: 1, root })).not.toThrow();
+      expect(rootIsEvaluable(root), label).toBe(false);
+      expect(toMathML(fromJSON({ v: 1, root }))).toContain('=');
+    }
+  });
+
+  it('projection: AssignmentNode(SymbolNode x_max, …) — standalone parity with the typed `x_max = 5 + 3`', () => {
+    const root = fromJSON({ v: 1, root: asg(sub('x', 'max'), add(num(5), num(3))) })!;
+    const mn = root.toMathNode();
+    expect(mn.type).toBe('AssignmentNode');
+    expect(mn.toString()).toBe(parse('x_max = 5 + 3').toString());
+    const scope: Record<string, unknown> = {};
+    // @ts-expect-error mathjs Node.evaluate takes a scope
+    expect(mn.evaluate(scope)).toBe(8);
+    expect(scope.x_max).toBe(8); // one name channel: the sub LHS defines x_max
+    // declined sub shapes refuse the projection too
+    expect(() => fromJSON({ v: 1, root: asg(sub('x', ''), num(3)) })!.toMathNode()).toThrow(/declined/);
+    expect(() => fromJSON({ v: 1, root: asg(num(5), num(3)) })!.toMathNode()).toThrow(/declined/);
+  });
+
+  it('renders inline: the sub LHS renders its msub, the `=` glyph stays (byte-parallel)', () => {
+    expect(toMathML(fromJSON({ v: 1, root: asg(sub('x', 'max'), num(5)) }))).toBe(
+      '<math><mrow><msub><mi>x</mi><mi>max</mi></msub><mo>=</mo><mn>5</mn></mrow></math>',
+    );
+    expect(toMathML(fromJSON({ v: 1, root: asg(sub('x', ''), null) }))).toBe(
+      '<math><mrow><msub><mi>x</mi><mi>□</mi></msub><mo>=</mo><mi>□</mi></mrow></math>',
+    );
   });
 });
 

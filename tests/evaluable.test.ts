@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AssignNode,
   FractionNode,
   FunctionNode,
   GroupNode,
@@ -41,6 +42,8 @@ describe('isEvaluable — all slots filled, no dangling operators', () => {
         'composite 2 * (50 mm)',
         new OperatorNode('multiply', [new NumberNode(2), new GroupNode(new UnitNode(new NumberNode(50), 'mm'))]),
       ],
+      ['assign, bare sym lhs', new AssignNode(new SymbolNode('x'), new NumberNode(5))],
+      ['assign, sub lhs (OA-sub-lhs)', new AssignNode(new SubscriptNode('x', 'max'), new NumberNode(5))],
     ];
     for (const [label, ast] of evaluable) {
       expect(isEvaluable(ast), label).toBe(true);
@@ -67,6 +70,12 @@ describe('isEvaluable — all slots filled, no dangling operators', () => {
       ['empty unit name', new UnitNode(new NumberNode(5), '')],
       ['unit with empty value', new UnitNode(null, 'mm')],
       ['nested incomplete', new OperatorNode('add', [new NumberNode(1), new FractionNode(null, null)])],
+      ['assign, number lhs', new AssignNode(new NumberNode(5), new NumberNode(3))],
+      ['assign, empty-name sym lhs', new AssignNode(new SymbolNode(''), new NumberNode(3))],
+      ['assign, empty-part sub lhs', new AssignNode(new SubscriptNode('x', ''), new NumberNode(3))],
+      ['assign, hostile-label sub lhs', new AssignNode(new SubscriptNode('a+b', 'c'), new NumberNode(3))],
+      ['assign, incomplete rhs', new AssignNode(new SymbolNode('x'), null)],
+      ['assign nested in a slot (root-only)', new OperatorNode('add', [new AssignNode(new SubscriptNode('x', 'max'), new NumberNode(1)), new NumberNode(2)])],
     ];
     for (const [label, ast] of notEvaluable) {
       expect(isEvaluable(ast), label).toBe(false);

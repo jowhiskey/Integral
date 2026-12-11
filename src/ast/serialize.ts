@@ -21,6 +21,8 @@ import {
   OperatorNode,
   PowerNode,
   RootNode,
+  SUB_BASE_PATTERN,
+  SUB_LABEL_PATTERN,
   SubscriptNode,
   SymbolNode,
   UNARY_OPS,
@@ -397,16 +399,9 @@ function validateFencePairs(root: unknown): void {
   }
 }
 
-// Subscript name identity is the projected SymbolNode name `base + '_' + sub`.
-// The projection is injective (distinct stored trees, distinct names) and
-// display-stable (the name re-parses as one symbol) only if neither part can
-// contain the separator `_` or any character that breaks the flat symbol
-// channel. The base must additionally start with a letter — a name like
-// `2x_max` would tokenize as a product. Empty parts stay legal (incomplete
-// tree).
-const SUB_BASE_PATTERN = /^\p{L}[\p{L}\p{N}]*$/u;
-const SUB_LABEL_PATTERN = /^[\p{L}\p{N}]+$/u;
-
+// The label-shape guards live in nodes.ts (SUB_BASE_PATTERN/SUB_LABEL_PATTERN,
+// shared with the assign-LHS gate via assignLhsName). Empty parts stay legal
+// here (incomplete tree).
 function requireSubLabel(value: string, path: string, pattern: RegExp): void {
   if (value !== '' && !pattern.test(value)) {
     throw new ValidationError(`fromJSON: ${path} is not a legal subscript label part (got ${JSON.stringify(value)})`);

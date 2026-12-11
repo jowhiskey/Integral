@@ -25,6 +25,7 @@ import {
   SymbolNode,
   UNARY_OPS,
   UnitNode,
+  assignLhsName,
   implicitPairLegal,
   projectsUnaryRow,
 } from './nodes.js';
@@ -108,21 +109,17 @@ function isEvaluableAt(node: MathNode | null, atRoot: boolean): boolean {
     case 'unit':
       return (node as UnitNode).unit !== '' && isEvaluableAt((node as UnitNode).value, false);
     case 'assign': {
-      // A5/A6: assignment-ness is an EVAL STATE at the ROOT only — an assign
-      // nested in a slot (seedable via fromJSON) refuses here. At the root:
-      // the lhs exactly one bare SymbolNode with a non-empty name + the rhs
-      // evaluable. Every other lhs shape (empty, number, multi-node row,
-      // group, structure, unit) is DECLINED evaluation — storable, renders,
-      // the node persists (no structural dissolve); the state flips live with
-      // the lhs content, like unit-ness flips with the letter run.
+      // A5/A6 (amended OA-sub-lhs): assignment-ness is an EVAL STATE at the
+      // ROOT only — an assign nested in a slot (seedable via fromJSON)
+      // refuses here. At the root: the lhs one bare SymbolNode with a
+      // non-empty name OR one label-legal SubscriptNode (assignLhsName), +
+      // the rhs evaluable. Every other lhs shape (empty, number, multi-node
+      // row, group, structure, unit) is DECLINED evaluation — storable,
+      // renders, the node persists (no structural dissolve); the state flips
+      // live with the lhs content, like unit-ness flips with the letter run.
       if (!atRoot) return false;
       const assign = node as AssignNode;
-      return (
-        assign.lhs !== null &&
-        assign.lhs.type === 'sym' &&
-        (assign.lhs as SymbolNode).name !== '' &&
-        isEvaluableAt(assign.rhs, false)
-      );
+      return assignLhsName(assign.lhs) !== null && isEvaluableAt(assign.rhs, false);
     }
   }
 }

@@ -510,11 +510,25 @@ export class RootNode extends MathNode {
   }
 }
 
+// Subscript name identity is the projected SymbolNode name `base + '_' + sub`.
+// The projection is injective (distinct stored trees, distinct names) and
+// display-stable (the name re-parses as one symbol) only if neither part can
+// contain the separator `_` or any character that breaks the flat symbol
+// channel. The base must additionally start with a letter — a name like
+// `2x_max` would tokenize as a product. Empty parts stay legal (incomplete
+// tree); fromJSON enforces these patterns at the boundary (serialize.ts).
+export const SUB_BASE_PATTERN = /^\p{L}[\p{L}\p{N}]*$/u;
+export const SUB_LABEL_PATTERN = /^[\p{L}\p{N}]+$/u;
+
 /** Label mode only in v1: base and sub are plain strings; projects to a flat SymbolNode (e.g. x_max). */
 export class SubscriptNode extends MathNode {
   readonly type = 'sub' as const;
   constructor(readonly base: string, readonly sub: string) {
     super();
+  }
+  /** Rule-4 projection identity: the flat SymbolNode name this subscript projects to. */
+  get projectedName(): string {
+    return `${this.base}_${this.sub}`;
   }
   toJSON(): NodeJson {
     return { type: 'sub', base: this.base, sub: this.sub };
@@ -522,7 +536,7 @@ export class SubscriptNode extends MathNode {
   toMathNode(): MathJsNode {
     if (this.base === '' || this.sub === '') throw incomplete('subscript label is empty');
     // Flat SymbolNode — name identity: two symbols are the same name iff these are equal.
-    return new MathSymbolNode(`${this.base}_${this.sub}`);
+    return new MathSymbolNode(this.projectedName);
   }
   protected mathmlContent(): string {
     // Label mode: both parts are strings. An empty SCRIPT carries the
@@ -532,6 +546,30 @@ export class SubscriptNode extends MathNode {
     // its typing and the sub dies as soon as its script fills.
     return `<msub><mi>${escapeMathml(this.base)}</mi><mi>${this.sub === '' ? '□' : escapeMathml(this.sub)}</mi></msub>`;
   }
+}
+
+/**
+ * The assign-LHS name channel (A5, amended OA-sub-lhs): one bare SymbolNode
+ * with a non-empty name, OR one SubscriptNode in label mode with non-empty
+ * base/sub under the `_`-free identifier-shape guard above — returning the
+ * projected name `base_sub` (structural rule 4: sub(x, max) ≡ SymbolNode
+ * x_max, one name, one identity). Every other LHS shape returns null
+ * (declined evaluation). Shared by the eval gate (evaluable.ts) and the
+ * projection (AssignNode.toMathNode).
+ */
+export function assignLhsName(node: MathNode | null): string | null {
+  if (node === null) return null;
+  if (node.type === 'sym') {
+    const name = (node as SymbolNode).name;
+    return name !== '' ? name : null;
+  }
+  if (node.type === 'sub') {
+    const sub = node as SubscriptNode;
+    if (sub.base !== '' && sub.sub !== '' && SUB_BASE_PATTERN.test(sub.base) && SUB_LABEL_PATTERN.test(sub.sub)) {
+      return sub.projectedName;
+    }
+  }
+  return null;
 }
 
 // ——— Movable close-fence tokens (session 1, additive) ———
@@ -596,9 +634,10 @@ export class UnitNode extends MathNode {
  * the JSON envelope stays v1). The lhs and rhs slots each hold ANY single
  * expression node or null (an empty slot renders □). Assignment-ness is an
  * EVAL STATE, not a structure flip: isEvaluable reads it live (the assign at
- * the ROOT + the lhs exactly one bare SymbolNode with a non-empty name + the
- * rhs evaluable); every other lhs shape (empty, number, multi-node row,
- * group, structure, unit) is DECLINED evaluation — storable, renders, the
+ * the ROOT + the lhs one bare SymbolNode with a non-empty name OR one
+ * label-legal SubscriptNode (OA-sub-lhs) + the rhs evaluable); every other
+ * lhs shape (empty, number, multi-node row, group, structure, unit) is
+ * DECLINED evaluation — storable, renders, the
  * node persists, no structural dissolve. fromJSON validates shape only, never
  * identifier validity. Definition vs. reference stays positional (lhs vs.
  * anywhere else) — the same SymbolNode class, no new symbol semantics.
@@ -616,10 +655,13 @@ export class AssignNode extends MathNode {
     // shape; the declined shapes refuse here too (same pattern as the
     // implicit-row refusal: a host skipping the gate cannot evaluate them).
     if (this.lhs === null || this.rhs === null) throw incomplete('assign slot is empty');
-    if (this.lhs.type !== 'sym' || (this.lhs as SymbolNode).name === '') {
-      throw incomplete('assign lhs is not a bare symbol (declined evaluation)');
+    const lhsName = assignLhsName(this.lhs);
+    if (lhsName === null) {
+      throw incomplete('assign lhs is not a bare symbol or label subscript (declined evaluation)');
     }
-    return new MathAssignmentNode(new MathSymbolNode((this.lhs as SymbolNode).name), this.rhs.toMathNode());
+    // OA-sub-lhs: a subscript LHS projects to its flat name (rule 4) — one
+    // AssignmentNode either way.
+    return new MathAssignmentNode(new MathSymbolNode(lhsName), this.rhs.toMathNode());
   }
   protected mathmlContent(): string {
     // Inline `lhs = rhs` row; an empty slot renders the standing □ (T7 split

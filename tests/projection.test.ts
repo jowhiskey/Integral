@@ -64,6 +64,34 @@ describe('structural precedence survives the fold', () => {
   });
 });
 
+describe('assign projection: a subscript LHS folds to the same AssignmentNode as the typed name (rule 4)', () => {
+  const subLhsAssign = {
+    v: 1 as const,
+    root: {
+      type: 'assign' as const,
+      lhs: { type: 'sub' as const, base: 'x', sub: 'max' },
+      rhs: { type: 'op' as const, op: 'add', args: [{ type: 'num' as const, value: 5 }, { type: 'num' as const, value: 3 }] },
+    },
+  };
+
+  it('sub(x, max) = 5 + 3 folds identically to mathjs parsing "x_max = 5 + 3" — one name, one identity', () => {
+    const ast = fromJSON(subLhsAssign)!;
+    expectFoldMatchesOracle(ast, 'x_max = 5 + 3');
+    expect(ast.toMathNode().toString()).toBe(parse('x_max = 5 + 3').toString());
+    const scope: Record<string, unknown> = {};
+    // @ts-expect-error mathjs Node.evaluate takes a scope
+    ast.toMathNode().evaluate(scope);
+    expect(scope.x_max).toBe(8);
+  });
+
+  it('declined LHS shapes still refuse the projection (num lhs, empty-part sub lhs)', () => {
+    const numLhs = { v: 1 as const, root: { type: 'assign' as const, lhs: { type: 'num' as const, value: 5 }, rhs: { type: 'num' as const, value: 3 } } };
+    expect(() => fromJSON(numLhs)!.toMathNode()).toThrow(/declined/);
+    const emptySub = { v: 1 as const, root: { type: 'assign' as const, lhs: { type: 'sub' as const, base: 'x', sub: '' }, rhs: { type: 'num' as const, value: 3 } } };
+    expect(() => fromJSON(emptySub)!.toMathNode()).toThrow(/declined/);
+  });
+});
+
 describe('subscript projection stays inside the symbol channel', () => {
   it('a hostile base label is rejected at the boundary, not smuggled into display', () => {
     // sub('a+b', 'c') projected to SymbolNode('a+b_c'), whose display
