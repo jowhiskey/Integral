@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 // Suggestion band + box (T9 keyboard path, ruled 2026-12-12; amended fixing
-// round 3): prefix extraction, candidate matching, the three-stage confirm
+// rounds 3–4): prefix extraction, candidate matching, the three-stage confirm
 // (single match → Tab inserts directly; multiple → Tab opens the box, ↑↓
-// navigate, Tab inserts, Esc dismisses; ENTER IGNORES the band and commits),
+// navigate, Tab/Enter insert, Esc dismisses; with only the BAND open, Enter
+// ignores it and commits; box-row hover preselects only on actual mouse
+// movement — a still mouse lets the keyboard win),
 // the key guard atop handleKeydown, one-op inserts, and the valueless-unit pin.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -213,17 +215,65 @@ describe('EditorController: band trigger + three-stage confirm', () => {
     });
   });
 
-  it('fixing round 3: Enter with the band open IGNORES it — ordinary commit+blur, no confirm; the band dies with the commit', () => {
+  it('fixing round 3+4: Enter with only the BAND open (box closed) IGNORES it — ordinary commit+blur, no confirm; the band dies with the commit', () => {
     const { controller, container, band } = make({ v: 1, root: null }, { contextual: { names: ['mmyVariable'] } });
     press(container, 'm');
     press(container, 'm');
     expect(controller.suggestionOpen()).toBe(true);
+    expect(controller.suggestionBoxOpen()).toBe(false); // band only
     const ev = press(container, 'Enter');
     expect(ev.defaultPrevented).toBe(true); // consumed by the ordinary commit path, not the band
     expect(controller.suggestionOpen()).toBe(false); // the band died with the commit
     expect(visible(band)).toBe(false);
     expect(controller.getEnvelope().root).toEqual(sym('mm')); // NOT confirmed to mmyVariable
     expect(document.activeElement).not.toBe(container); // commit+blur happened
+  });
+
+  it('fixing round 4: Enter with the BOX open confirms the selected row (band-owned), Tab still confirms, Esc dismisses', () => {
+    const { controller, container, box } = make({ v: 1, root: null }, { contextual: { names: ['mya', 'myb'] } });
+    press(container, 'm');
+    press(container, 'y');
+    expect(controller.suggestionOpen()).toBe(true);
+    expect(controller.suggestionBoxOpen()).toBe(false);
+    press(container, 'Tab'); // several matches → opens the box
+    expect(controller.suggestionBoxOpen()).toBe(true);
+    expect(visible(box)).toBe(true);
+    press(container, 'ArrowDown'); // select "myb"
+    const ev = press(container, 'Enter');
+    expect(ev.defaultPrevented).toBe(true); // consumed BY THE BAND this time
+    expect(controller.suggestionOpen()).toBe(false);
+    expect(controller.getEnvelope().root).toEqual(sym('myb')); // the selected row confirmed, not the first
+    expect(document.activeElement).toBe(container); // no commit+blur — Enter was the confirm
+  });
+
+  it('fixing round 4: box rows preselect on actual mouse MOVEMENT only — a still mouse never overrides the keyboard selection (↑↓ win until the pointer moves again)', () => {
+    const { controller, container, box } = make({ v: 1, root: null }, { contextual: { names: ['mya', 'myb', 'myc'] } });
+    press(container, 'm');
+    press(container, 'y');
+    press(container, 'Tab'); // box open, selected 0
+    expect(controller.suggestionBoxOpen()).toBe(true);
+    const selectedIndex = () => [...box.querySelectorAll('.integral-suggest-entry')].findIndex((r) => r.classList.contains('selected'));
+    expect(selectedIndex()).toBe(0);
+
+    // mouse moves onto row 1 → preselected
+    box.querySelectorAll('.integral-suggest-entry')[1].dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 10, clientY: 10 }));
+    expect(selectedIndex()).toBe(1);
+
+    // keyboard takes the selection (↑ wraps to the last row here: 1 → 0)
+    press(container, 'ArrowUp');
+    expect(selectedIndex()).toBe(0);
+
+    // a mousemove with UNCHANGED coordinates (mouse still) does NOT snap back
+    box.querySelectorAll('.integral-suggest-entry')[1].dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 10, clientY: 10 }));
+    expect(selectedIndex()).toBe(0); // keyboard wins
+
+    // the mouse actually moves again onto row 2 → the hover preselects it
+    box.querySelectorAll('.integral-suggest-entry')[2].dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 11, clientY: 10 }));
+    expect(selectedIndex()).toBe(2);
+
+    // and the keyboard can take it back once more
+    press(container, 'ArrowDown');
+    expect(selectedIndex()).toBe(0); // wrap-around 2 → 0
   });
 
   it('typing extends the prefix and repaints; a non-matching extension closes the band; ←/→ cancel the band and still move the caret', () => {
@@ -374,7 +424,7 @@ describe('fixing round 2026-12-12 (owner live check): trigger provenance, keys, 
     expect(visible(b.box)).toBe(true);
     const entries = () => [...b.box.children] as HTMLElement[];
     expect(entries()[0].classList.contains('selected')).toBe(true);
-    entries()[1].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    entries()[1].dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 5, clientY: 5 })); // fixing round 4: row hover rides mousemove
     expect(entries()[1].classList.contains('selected')).toBe(true);
     expect(entries()[0].classList.contains('selected')).toBe(false);
     entries()[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));

@@ -48,7 +48,7 @@ import {
 } from '../engine/index.js';
 
 import { caretAnchor, updateCaretOverlay } from './caret-overlay.js';
-import { buildClassifier, CLASSIFY_CSS, variableNameOfJson } from './classify.js';
+import { buildClassifier, buildJsonClassifier, CLASSIFY_CSS, variableNameOfJson } from './classify.js';
 import { caretFromHit, hitFromMouseEvent } from './click.js';
 import { charFromCode, classifyKey, deadComposedBase, deadCompositionBase, isTypingToken, KEYMAP } from './keys.js';
 import { buildMathML, pathKey, type RenderedMath } from './mathml-dom.js';
@@ -107,6 +107,12 @@ export interface EditorControllerOptions {
    *  defined variable, or an undefined one). Unit/constant classes apply
    *  either way. Default true. */
   readonly paintNames?: boolean;
+  /** Fixing round 4 (2026-12-12): with paintNames:true, suppress the name
+   *  paint of exactly the name node the caret sits inside — a name paints the
+   *  moment the caret LEAVES the node (not only on cell commit/blur). The
+   *  suppression follows pure caret placements surgically (no MathML
+   *  rebuild). Default false (no suppression — every name paints). */
+  readonly suppressActiveName?: boolean;
 }
 
 const CARET_CSS = `
@@ -198,6 +204,15 @@ export class EditorController {
    *  name-based classes (variable/undefined/wash) are suppressed until the
    *  host's resting render paints them. Plain field, never logged. */
   private readonly paintNames: boolean;
+  /** Fixing round 4 (2026-12-12): true = the name node containing the caret
+   *  stays unpainted while every other name paints (paint-on-node-leave).
+   *  Plain field, never logged. */
+  private readonly suppressActiveName: boolean;
+  /** Fixing round 4: suggestion-box mouse/keyboard priority — the last seen
+   *  mouse position in the box, and whether the keyboard owns the selection
+   *  (set by ↑↓; cleared by the next actual mouse movement). */
+  private suggestMouse: { x: number; y: number } | null = null;
+  private suggestKeysWon = false;
   private readonly onVariableHover?: (name: string | null) => void;
   /** The variable name currently under the pointer (null = none) — the hover
    *  callback fires on CHANGE only. */
@@ -250,6 +265,7 @@ export class EditorController {
     this.contextual = options.contextual;
     this.washedVariable = options.washedVariable ?? null;
     this.paintNames = options.paintNames ?? true;
+    this.suppressActiveName = options.suppressActiveName ?? false;
     this.onVariableHover = options.onvariablehover;
     container.addEventListener('click', this.handleClick);
     container.addEventListener('keydown', this.handleKeydown);
@@ -261,7 +277,10 @@ export class EditorController {
     container.addEventListener('mouseleave', this.handleMouseLeave);
     this.bandDiv.addEventListener('click', this.handleSuggestClick);
     this.boxDiv.addEventListener('click', this.handleSuggestClick);
-    this.boxDiv.addEventListener('mouseover', this.handleSuggestRowHover);
+    // Fixing round 4: row preselection rides mousemove (actual movement), not
+    // mouseover — a stationary mouse never re-asserts its row over a keyboard
+    // selection, and a repaint's element replacement fires no event.
+    this.boxDiv.addEventListener('mousemove', this.handleSuggestRowHover);
     this.render();
   }
 
@@ -332,10 +351,60 @@ export class EditorController {
   /** Whether the suggestion band/box is currently open — the host seam: a
    *  grid cell checks this BEFORE its own Tab/Escape interception, so a
    *  confirm/dismiss reaches the editor instead of committing the cell.
-   *  Enter is NOT band-owned (fixing round 3, 2026-12-12): it always commits —
-   *  the band ignores it and dies with the commit. */
+   *  Enter is band-owned ONLY while the box is open (fixing round 4) — see
+   *  suggestionBoxOpen(); otherwise it commits and the band dies with it. */
   suggestionOpen(): boolean {
     return this.suggest !== null;
+  }
+
+  /** Whether the suggestion BOX (the list overlay) is open — fixing round 4
+   *  (2026-12-12): Enter is band-owned ONLY while the box is open (it confirms
+   *  the selected row); with just the band open, Enter ignores the band and
+   *  commits. The host seam mirrors this for its own Enter interception. */
+  suggestionBoxOpen(): boolean {
+    return this.suggest?.boxOpen ?? false;
+  }
+
+  /** The caret's path key when name suppression is active (suppressActiveName
+   *  and a non-empty caret) — the activePath the classifier suppresses on. */
+  private activePathKey(): string | null {
+    if (!this.suppressActiveName) return null;
+    const caret = this.state.caret;
+    return caret.kind === 'empty' ? null : pathKey(caret.path);
+  }
+
+  /** Fixing round 4: a PURE caret placement does not rebuild the MathML — the
+   *  name paint follows surgically instead: every node on the old and new
+   *  caret's ancestor chains is re-stamped with the current classifier
+   *  (activePath included), so a name paints the moment the caret leaves it
+   *  and stays plain while the caret sits inside it. No tree/caret/log
+   *  change, nothing logged. */
+  private repaintNamesAround(prev: Caret): void {
+    if (!this.suppressActiveName || this.rendered === null) return;
+    const classify = buildJsonClassifier({
+      vocabulary: this.state.vocabulary,
+      contextual: this.contextual,
+      washed: this.washedVariable,
+      paintNames: this.paintNames,
+      activePath: this.activePathKey(),
+    });
+    const env = toJSON(this.state.root);
+    const seen = new Set<string>();
+    for (const c of [prev, this.state.caret]) {
+      if (c.kind === 'empty') continue;
+      for (let i = 1; i <= c.path.length; i++) {
+        const sub = c.path.slice(0, i);
+        const key = pathKey(sub);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const el = this.rendered.elementByPath.get(key);
+        const node = nodeAt(env, sub);
+        if (el === undefined || node === null) continue;
+        const cls = classify(node, sub);
+        if (cls === null) el.removeAttribute('class');
+        else el.setAttribute('class', cls);
+      }
+    }
   }
 
   /** Recompute the suggestion state from (tree, caret) — called after every
@@ -393,6 +462,8 @@ export class EditorController {
 
   private closeSuggest(): void {
     this.suggest = null;
+    this.suggestMouse = null;
+    this.suggestKeysWon = false;
     this.bandDiv.style.display = 'none';
     this.boxDiv.style.display = 'none';
   }
@@ -438,18 +509,26 @@ export class EditorController {
   /** One keydown while the suggestion UI is open. Returns true when
    *  consumed: Esc dismisses; Tab confirms (box open → the selected
    *  match; band with a single match → it directly; band with several →
-   *  opens the box); ↑↓ navigate an open box (wrap-around). NOT consumed
+   *  opens the box); ↑↓ navigate an open box (wrap-around, and take the
+   *  selection over from a stationary mouse — fixing round 4); ENTER confirms
+   *  the selected row WHILE THE BOX IS OPEN (fixing round 4) — with just the
+   *  band open, Enter ignores the band (round 3) and falls through to the
+   *  ordinary commit+blur, and the band dies with the commit. NOT consumed
    *  (owner rulings 2026-12-12): Space cancels the band and falls through to
    *  the ordinary gap insertion, ←/→ cancel the band and fall through to
-   *  the ordinary caret movement, and ENTER IGNORES the band (fixing round
-   *  3) — it falls through to the ordinary commit+blur, and the band dies
-   *  with the commit (closeSuggest in commit()). */
+   *  the ordinary caret movement. */
   private handleSuggestKey(event: KeyboardEvent): boolean {
     const s = this.suggest!;
     const key = event.key;
     if (key === 'Escape') {
       event.preventDefault();
       this.closeSuggest();
+      return true;
+    }
+    if (key === 'Enter' && s.boxOpen) {
+      // Fixing round 4: only an OPEN BOX owns Enter — confirm the selected row.
+      event.preventDefault();
+      this.confirmSuggestion(s.matches[s.selected] ?? s.matches[0]);
       return true;
     }
     if (key === 'Tab') {
@@ -482,6 +561,7 @@ export class EditorController {
         const n = s.matches.length;
         const selected = (s.selected + (key === 'ArrowDown' ? 1 : -1) + n) % n;
         this.suggest = { ...s, selected };
+        this.suggestKeysWon = true; // fixing round 4: the keyboard owns the selection until the mouse moves
         this.paintSuggest();
       }
       return true;
@@ -518,10 +598,20 @@ export class EditorController {
     }
   };
 
-  /** Hovering a box row selects it (the click then confirms it). */
+  /** Moving the mouse over a box row preselects it (the click then confirms
+   *  it) — but ONLY on actual movement (mousemove, fixing round 4): while the
+   *  mouse is still, the keyboard wins the selection (↑↓ set suggestKeysWon);
+   *  the next real mouse movement re-enables the hover preselection. A
+   *  selection repaint replaces the rows, which fires no mousemove — so a
+   *  stationary mouse can never snap the selection back. */
   private readonly handleSuggestRowHover = (event: MouseEvent): void => {
     const s = this.suggest;
     if (s === null || !s.boxOpen) return;
+    const pos = { x: event.clientX, y: event.clientY };
+    const moved = this.suggestMouse === null || this.suggestMouse.x !== pos.x || this.suggestMouse.y !== pos.y;
+    this.suggestMouse = pos;
+    if (this.suggestKeysWon && !moved) return; // stationary mouse: the keyboard wins
+    this.suggestKeysWon = false;
     const target = event.target;
     if (!(target instanceof Element)) return;
     const row = target.closest('.integral-suggest-entry');
@@ -575,8 +665,10 @@ export class EditorController {
    *  (owner ruling 2026-12-12). */
   private setCaretState(caret: Caret): void {
     this.notePlacement(caret);
+    const prev = this.state.caret;
     this.state = { root: this.state.root, caret, log: this.state.log, redo: this.state.redo, vocabulary: this.state.vocabulary };
     this.updateCaret();
+    this.repaintNamesAround(prev); // fixing round 4: name paint follows the caret surgically
     this.refreshSuggestions();
     this.onCaretChange?.(caret);
     this.onStateChange?.(this.state);
@@ -897,6 +989,7 @@ export class EditorController {
         contextual: this.contextual,
         washed: this.washedVariable,
         paintNames: this.paintNames,
+        activePath: this.activePathKey(), // fixing round 4: the caret's own name stays plain
       }),
     });
     if (this.mathEl !== null && this.mathEl.parentNode === this.container) {
@@ -974,6 +1067,7 @@ export class EditorController {
   commit(): Envelope {
     this.pendingDeadPow = false;
     this.takeHighlight(); // blur is not the confirming BS (D5)
+    this.setHovered(null); // fixing round 4: the hover dies with the session — a commit while the pointer still rests on the glyph must not leave a stuck wash at rest
     this.closeSuggest(); // the band dies with the session
     if (this.state.log.length > 0) this.settle(); // S-051: blur leaves a TYPED run — the conversion lands first
     this.lastAction = 'other'; // blur closes the run (U1)
@@ -1041,14 +1135,16 @@ export class EditorController {
 
   private readonly handleKeydown = (event: KeyboardEvent): void => {
     if (this.container.ownerDocument.activeElement !== this.container) return; // only while focused
-    // Suggestion guard (T9, ruled 2026-12-12, amended fixing round 3): while
-    // the band/box is open, Tab/Escape/↑↓ belong to it — consumed BEFORE the
-    // S-051 leave-settle and the K2/K3 commit, so a confirm reaches the
-    // editor instead of converting the letter run or committing+blurring.
-    // ENTER IS NOT CONSUMED: it ignores the band and falls through to the
-    // ordinary commit+blur (the band dies with the commit). Space and ←/→
-    // are NOT consumed either: they cancel the band and do their ordinary
-    // job (gap insertion / caret movement).
+    // Suggestion guard (T9, ruled 2026-12-12, amended fixing rounds 3–4):
+    // while the band/box is open, Tab/Escape/↑↓ belong to it — consumed
+    // BEFORE the S-051 leave-settle and the K2/K3 commit, so a confirm
+    // reaches the editor instead of converting the letter run or
+    // committing+blurring. ENTER IS CONSUMED ONLY WHILE THE BOX IS OPEN
+    // (fixing round 4 — it confirms the selected row); with just the band
+    // open it ignores the band and falls through to the ordinary commit+blur
+    // (the band dies with the commit). Space and ←/→ are NOT consumed
+    // either: they cancel the band and do their ordinary job (gap insertion
+    // / caret movement).
     if (this.suggest !== null && this.handleSuggestKey(event)) return;
     this.settleIfLeaving(event); // S-051: leaving fires the conversion first
     // D5: any input that is not the confirming BS clears the armed highlight
@@ -1184,6 +1280,7 @@ export class EditorController {
       this.notePlacement(next.caret); // a move is a placement: it never opens the band
       this.state = next;
       this.updateCaret();
+      this.repaintNamesAround(caret); // fixing round 4: name paint follows the caret surgically
       this.onCaretChange?.(next.caret);
       this.onStateChange?.(this.state);
     }
@@ -1242,6 +1339,7 @@ export class EditorController {
 
   /** Detach the listeners (the rendered DOM stays as-is). */
   destroy(): void {
+    this.setHovered(null); // fixing round 4: teardown never leaves a stuck hover/wash behind
     this.container.removeEventListener('click', this.handleClick);
     this.container.removeEventListener('keydown', this.handleKeydown);
     this.container.removeEventListener('keyup', this.handleKeyup);
@@ -1252,6 +1350,6 @@ export class EditorController {
     this.container.removeEventListener('mouseleave', this.handleMouseLeave);
     this.bandDiv.removeEventListener('click', this.handleSuggestClick);
     this.boxDiv.removeEventListener('click', this.handleSuggestClick);
-    this.boxDiv.removeEventListener('mouseover', this.handleSuggestRowHover);
+    this.boxDiv.removeEventListener('mousemove', this.handleSuggestRowHover);
   }
 }

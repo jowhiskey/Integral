@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { fromJSON } from '../src/ast/index.js';
-import { buildClassifier, CONSTANT_CLASS, UNDEFINED_CLASS, UNIT_CLASS, VARIABLE_CLASS, WASHED_CLASS, variableNameOfJson } from '../src/editor/classify.js';
+import { buildClassifier, buildJsonClassifier, CONSTANT_CLASS, UNDEFINED_CLASS, UNIT_CLASS, VARIABLE_CLASS, WASHED_CLASS, variableNameOfJson } from '../src/editor/classify.js';
 import { EditorController, ensureCaretStyles } from '../src/editor/controller.js';
 import { buildMathML, pathKey } from '../src/editor/mathml-dom.js';
 import { shape, stubRects } from './editor-support.js';
@@ -250,5 +250,93 @@ describe('EditorController: styling-seam options, setters, hover', () => {
     expect(r.elementByPath.get(pathKey([1]))!.getAttribute('class')).toBe(UNIT_CLASS); // units still paint
     r.elementByPath.get(pathKey([0]))!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
     expect(events).toEqual(['x']); // hover flows out regardless (the wash shows post-commit)
+  });
+});
+
+describe('fixing round 4 (2026-12-12): activePath suppression + paint-on-node-leave + hover teardown', () => {
+  it('activePath suppresses exactly the name node containing the caret — every other name still paints; units/constants unaffected', () => {
+    const active = pathKey([0]); // caret inside the sym x
+    const r = buildMathML(fromJSON(ENV), document, {
+      classify: buildClassifier({ contextual: NAMES, washed: 'x_max', activePath: active }),
+    });
+    expect(r.elementByPath.get(pathKey([0]))!.getAttribute('class')).toBeNull(); // the caret's own name: plain
+    expect(r.elementByPath.get(pathKey([3]))!.getAttribute('class')).toBe(UNDEFINED_CLASS); // y: painted
+    expect(r.elementByPath.get(pathKey([4]))!.getAttribute('class')).toBe(`${VARIABLE_CLASS} ${WASHED_CLASS}`); // sub painted (wash unaffected by suppression elsewhere)
+    expect(r.elementByPath.get(pathKey([6]))!.getAttribute('class')).toBe(VARIABLE_CLASS); // pow(x,2) painted
+    expect(r.elementByPath.get(pathKey([1]))!.getAttribute('class')).toBe(UNIT_CLASS);
+    expect(r.elementByPath.get(pathKey([2]))!.getAttribute('class')).toBe(CONSTANT_CLASS);
+  });
+
+  it('a caret in a pow exponent suppresses the pow base name too (the msup is one glyph group); a sub caret suppresses the msub', () => {
+    const inExp = buildMathML(fromJSON(ENV), document, {
+      classify: buildClassifier({ contextual: NAMES, activePath: pathKey([6, 'exp']) }),
+    });
+    expect(inExp.elementByPath.get(pathKey([6]))!.getAttribute('class')).toBeNull(); // pow(x,2) suppressed — caret in the exponent
+    expect(inExp.elementByPath.get(pathKey([0]))!.getAttribute('class')).toBe(VARIABLE_CLASS); // sibling sym still paints
+    const inSub = buildMathML(fromJSON(ENV), document, {
+      classify: buildClassifier({ contextual: NAMES, activePath: pathKey([4]) }),
+    });
+    expect(inSub.elementByPath.get(pathKey([4]))!.getAttribute('class')).toBeNull(); // msub suppressed
+  });
+
+  it('buildJsonClassifier mirrors buildClassifier on JSON nodes (incl. activePath suppression and the pow delegation)', () => {
+    const c = buildJsonClassifier({ contextual: NAMES });
+    expect(c({ type: 'sym', name: 'x' }, [0])).toBe(VARIABLE_CLASS);
+    expect(c({ type: 'sym', name: 'y' }, [3])).toBe(UNDEFINED_CLASS);
+    expect(c({ type: 'sub', base: 'x', sub: 'max' }, [4])).toBe(VARIABLE_CLASS);
+    expect(c({ type: 'pow', base: { type: 'sym', name: 'x' }, exp: { type: 'num', value: 2 } }, [6])).toBe(VARIABLE_CLASS);
+    expect(c({ type: 'num', value: 1 }, [0])).toBeNull();
+    const suppressed = buildJsonClassifier({ contextual: NAMES, activePath: pathKey([0]) });
+    expect(suppressed({ type: 'sym', name: 'x' }, [0])).toBeNull(); // caret inside → plain
+    expect(suppressed({ type: 'sym', name: 'y' }, [3])).toBe(UNDEFINED_CLASS); // elsewhere → painted
+    const inExp = buildJsonClassifier({ contextual: NAMES, activePath: pathKey([6, 'exp']) });
+    expect(inExp({ type: 'pow', base: { type: 'sym', name: 'x' }, exp: { type: 'num', value: 2 } }, [6])).toBeNull();
+  });
+
+  it('controller suppressActiveName: names paint live EXCEPT the caret node; a pure caret placement repaints surgically (no MathML rebuild)', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    stubRects({ container: { left: 0, top: 0, width: 300, height: 40 } });
+    const controller = new EditorController(container, { envelope: ENV, contextual: NAMES, paintNames: true, suppressActiveName: true });
+    const clsAt = (p: (number | string)[]) => controller.getRendered()!.elementByPath.get(pathKey(p))!.getAttribute('class');
+
+    // every name paints except the one the initial caret sits in
+    const initial = controller.getState().caret;
+    expect(initial.kind).not.toBe('empty');
+    if (initial.kind !== 'empty') {
+      expect(clsAt(initial.path)).toBeNull(); // the caret's own node: plain
+    }
+    expect(clsAt([0]) === null ? clsAt([3]) : clsAt([0])).not.toBeNull(); // the other names painted
+
+    // move the caret into the x sym: x unpaints, everything else stays painted — without a rebuild
+    const mathBefore = controller.getRendered()!.math;
+    controller.placeCaret({ kind: 'token', path: [0], index: 1 });
+    expect(controller.getRendered()!.math).toBe(mathBefore); // surgical: same <math> element
+    expect(clsAt([0])).toBeNull(); // x now contains the caret → plain
+    expect(clsAt([3])).toBe(UNDEFINED_CLASS); // y still painted
+    expect(clsAt([4])).toBe(VARIABLE_CLASS);
+
+    // move the caret out to y: x paints again, y unpaints — again surgically
+    controller.placeCaret({ kind: 'token', path: [3], index: 1 });
+    expect(controller.getRendered()!.math).toBe(mathBefore);
+    expect(clsAt([0])).toBe(VARIABLE_CLASS); // caret left x → painted
+    expect(clsAt([3])).toBeNull(); // caret in y → plain
+    controller.destroy();
+  });
+
+  it('commit() and destroy() clear a pending variable hover (no stuck wash at rest)', () => {
+    const events: (string | null)[] = [];
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    stubRects({ container: { left: 0, top: 0, width: 300, height: 40 } });
+    const controller = new EditorController(container, { envelope: ENV, contextual: NAMES, onvariablehover: (n) => events.push(n) });
+    controller.getRendered()!.elementByPath.get(pathKey([0]))!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    expect(events).toEqual(['x']);
+    controller.commit(); // the session ends while the pointer still rests on the glyph
+    expect(events).toEqual(['x', null]); // the hover is cleared — nothing sticks at rest
+    controller.getRendered()!.elementByPath.get(pathKey([0]))!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    expect(events).toEqual(['x', null, 'x']);
+    controller.destroy();
+    expect(events).toEqual(['x', null, 'x', null]); // teardown clears too
   });
 });

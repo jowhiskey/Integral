@@ -11,6 +11,7 @@ import { MathNode, PowerNode, SubscriptNode, SymbolNode, UnitNode } from '../ast
 import { defaultStaticVocabulary, type ContextualVocabulary, type StaticVocabulary } from '../ast/vocabulary.js';
 import type { Path } from '../engine/caret.js';
 
+import { pathKey } from './mathml-dom.js';
 import { cssVar } from './tokens.js';
 
 export const VARIABLE_CLASS = 'integral-variable';
@@ -35,6 +36,13 @@ export interface ClassifyContext {
    *  identity (unit? variable? undefined?) is not yet decided, so names stay
    *  unpainted; unit/constant classes apply either way. Default true. */
   readonly paintNames?: boolean;
+  /** Fixing round 4 (2026-12-12): the caret's path key — name paint is
+   *  suppressed for exactly the name node the caret sits INSIDE of (its path
+   *  equals `activePath` or is a prefix of it): the name being edited stays
+   *  plain while every other name paints (a name paints as soon as the caret
+   *  leaves it, not only on cell commit). Unit/constant classes are unaffected.
+   *  Used together with paintNames:true by a live editor. Default null. */
+  readonly activePath?: string | null;
 }
 
 export type NodeClassifier = (node: MathNode, path: Path) => string | null;
@@ -57,7 +65,10 @@ export type NodeClassifier = (node: MathNode, path: Path) => string | null;
  * variable class/wash) — mm² tints as one glyph group, exponent included.
  * Fixing round 3: `paintNames: false` (a live editor) suppresses the
  * name-based classes (variable/undefined/wash) — names paint on blur/settle,
- * when the resting render takes over.
+ * when the resting render takes over. Fixing round 4: `activePath` (the caret's
+ * path key) suppresses the name paint of exactly the node containing the
+ * caret — a live editor passes paintNames:true + activePath, so a name paints
+ * as soon as the caret leaves it.
  */
 export function buildClassifier(ctx: ClassifyContext): NodeClassifier {
   const vocabulary = ctx.vocabulary ?? defaultStaticVocabulary;
@@ -67,31 +78,70 @@ export function buildClassifier(ctx: ClassifyContext): NodeClassifier {
   const names = new Set(ctx.contextual?.names ?? []);
   const washed = ctx.washed ?? null;
   const paintNames = ctx.paintNames ?? true;
+  const active = ctx.activePath ?? null;
   const variableClass = (name: string): string =>
     name === washed ? `${VARIABLE_CLASS} ${WASHED_CLASS}` : VARIABLE_CLASS;
   const undefinedClass = (name: string): string =>
     name === washed ? `${UNDEFINED_CLASS} ${WASHED_CLASS}` : UNDEFINED_CLASS;
-  const classifyNode = (node: MathNode): string | null => {
-    if (node instanceof SymbolNode) {
-      if (paintNames && names.has(node.name)) return variableClass(node.name);
-      if (units.has(node.name)) return UNIT_CLASS;
-      if (constants.has(node.name)) return CONSTANT_CLASS;
-      if (functions.has(node.name)) return null;
-      if (paintNames) return undefinedClass(node.name);
-      return null;
-    }
-    if (node instanceof UnitNode) return UNIT_CLASS;
-    if (node instanceof SubscriptNode) {
-      if (!paintNames) return null;
-      return names.has(node.projectedName) ? variableClass(node.projectedName) : undefinedClass(node.projectedName);
-    }
+  /** Fixing round 4: the caret sits inside the node at `active` — a node whose
+   *  path key equals it or is a proper prefix of it CONTAINS the caret, so its
+   *  name paint is suppressed (the name being edited stays plain). Path keys
+   *  are JSON arrays, so "[6]" is a proper prefix of '[6,"exp"]' via "[6,". */
+  const suppressedAt = (path: Path): boolean => {
+    if (active === null) return false;
+    const key = pathKey(path);
+    return key === active || active.startsWith(`${key.slice(0, -1)},`);
+  };
+  /** The name-class decision for a sym/sub name at `path` (units/constants
+   *  paint regardless of paintNames/suppression; functions never classify). */
+  const classifyName = (name: string, path: Path): string | null => {
+    const paint = paintNames && !suppressedAt(path);
+    if (paint && names.has(name)) return variableClass(name);
+    if (units.has(name)) return UNIT_CLASS;
+    if (constants.has(name)) return CONSTANT_CLASS;
+    if (functions.has(name)) return null;
+    if (paint) return undefinedClass(name);
     return null;
   };
-  return (node) => {
+  const classifyNode = (node: MathNode, path: Path): string | null => {
+    if (node instanceof SymbolNode) return classifyName(node.name, path);
+    if (node instanceof UnitNode) return UNIT_CLASS;
+    if (node instanceof SubscriptNode) return classifyName(node.projectedName, path);
+    return null;
+  };
+  return (node, path) => {
     // A pow carries its base's class (the msup is stamped with it — one
-    // continuous wash behind base+exponent, like the msub ruling).
-    if (node instanceof PowerNode) return node.base === null ? null : classifyNode(node.base);
-    return classifyNode(node);
+    // continuous wash behind base+exponent, like the msub ruling). The pow's
+    // own path drives the suppression: a caret in the exponent suppresses
+    // the base's name paint too (the msup is one glyph group).
+    if (node instanceof PowerNode) return node.base === null ? null : classifyNode(node.base, path);
+    return classifyNode(node, path);
+  };
+}
+
+/** The JSON twin of the classifier — same decisions for NodeJson values, by
+ *  lifting sym/sub/pow/unit to their node classes and delegating. For
+ *  surgical repaints of single rendered glyphs (the live editor's
+ *  caret-leaves-node repaint) without a full MathML rebuild. */
+export function buildJsonClassifier(ctx: ClassifyContext): (node: NodeJson, path: Path) => string | null {
+  const classify = buildClassifier(ctx);
+  const lift = (node: NodeJson): MathNode | null => {
+    switch (node.type) {
+      case 'sym':
+        return new SymbolNode(node.name);
+      case 'sub':
+        return new SubscriptNode(node.base, node.sub);
+      case 'unit':
+        return new UnitNode(null, node.unit);
+      case 'pow':
+        return new PowerNode(node.base === null ? null : lift(node.base), node.exp === null ? null : lift(node.exp));
+      default:
+        return null;
+    }
+  };
+  return (node, path) => {
+    const lifted = lift(node);
+    return lifted === null ? null : classify(lifted, path);
   };
 }
 
