@@ -37,6 +37,9 @@ export type NodeClassifier = (node: MathNode, path: Path) => string | null;
  * else a static-vocabulary constant is a CONSTANT; a `unit`'s label is a UNIT; a
  * `sub` whose projected name (`base_sub`) is a contextual name is a VARIABLE.
  * The washed variable's class string carries WASHED_CLASS in addition.
+ * Owner ruling 2026-12-12: a sub's class lands on the whole <msub> element
+ * (buildMathML stamps the node's own element for subs), so the wash is one
+ * continuous background behind base+script — never a per-glyph pair.
  */
 export function buildClassifier(ctx: ClassifyContext): NodeClassifier {
   const constants = new Set(ctx.vocabulary?.constants ?? defaultStaticVocabulary.constants);

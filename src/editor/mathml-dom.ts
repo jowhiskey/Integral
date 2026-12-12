@@ -97,9 +97,12 @@ export const caretKey = (caret: Caret): string => JSON.stringify(caret);
 /** buildMathML options (additive). */
 export interface BuildMathOptions {
   /** Optional styling-seam classifier: returns the CSS class(es) to stamp on the
-   *  node's glyph element(s) — sym <mi>, unit label <mi>, both sub label
-   *  <mi>s. Classes are attributes only, so the tags+text parity pin against
-   *  toMathML() is untouched. Omitted = no classes (the pre-seam render). */
+   *  node's glyph element — sym <mi>, unit label <mi>, a sub's WHOLE <msub>
+   *  element (owner ruling 2026-12-12: the variable class/wash of a subscripted
+   *  name lands on the msub, not per label glyph — one continuous wash, no
+   *  seam between base and script). Classes are attributes only, so the
+   *  tags+text parity pin against toMathML() is untouched. Omitted = no classes
+   *  (the pre-seam render). */
   readonly classify?: (node: MathNode, path: Path) => string | null;
 }
 
@@ -473,8 +476,10 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         script.textContent = sub.sub === '' ? EMPTY_SLOT_TEXT : sub.sub;
         msub.appendChild(base);
         msub.appendChild(script);
-        classed(base, node, path);
-        classed(script, node, path);
+        // The sub's class (variable/wash) goes on the msub itself — the whole
+        // subscript is one variable glyph group: the text color inherits to
+        // both labels and the wash paints one continuous box behind them.
+        classed(msub, node, path);
         subLabels.set(pathKey(path), { base, script });
         return own(path, [msub], msub);
       }

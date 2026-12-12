@@ -36,23 +36,27 @@ describe('buildClassifier + buildMathML: glyph classes (attributes only)', () =>
   const build = (washed: string | null = null) =>
     buildMathML(fromJSON(ENV), document, { classify: buildClassifier({ contextual: NAMES, washed }) });
 
-  it('sym in contextual names → variable; static constant → constant; unit label → unit; plain sym → no class; sub with projected name → both labels', () => {
+  it('sym in contextual names → variable; static constant → constant; unit label → unit; plain sym → no class; sub with projected name → the msub element itself (not per label)', () => {
     const r = build();
     expect(r.elementByPath.get(pathKey([0]))!.getAttribute('class')).toBe(VARIABLE_CLASS);
     expect(r.elementByPath.get(pathKey([1]))!.getAttribute('class')).toBe(UNIT_CLASS); // the unit's own element is its label mi
     expect(r.elementByPath.get(pathKey([2]))!.getAttribute('class')).toBe(CONSTANT_CLASS);
     expect(r.elementByPath.get(pathKey([3]))!.getAttribute('class')).toBeNull();
+    // owner ruling 2026-12-12: the sub's class/wash is on the whole msub —
+    // one continuous wash behind base+script, labels carry no class.
+    expect(r.elementByPath.get(pathKey([4]))!.getAttribute('class')).toBe(VARIABLE_CLASS);
     const labels = r.subLabels.get(pathKey([4]))!;
-    expect(labels.base.getAttribute('class')).toBe(VARIABLE_CLASS);
-    expect(labels.script.getAttribute('class')).toBe(VARIABLE_CLASS);
+    expect(labels.base.getAttribute('class')).toBeNull();
+    expect(labels.script.getAttribute('class')).toBeNull();
   });
 
-  it('the washed variable carries the extra wash class (sym and sub alike)', () => {
+  it('the washed variable carries the extra wash class (sym and sub alike — the sub on its msub)', () => {
     const r = build('x_max');
     expect(r.elementByPath.get(pathKey([0]))!.getAttribute('class')).toBe(VARIABLE_CLASS);
+    expect(r.elementByPath.get(pathKey([4]))!.getAttribute('class')).toBe(`${VARIABLE_CLASS} ${WASHED_CLASS}`);
     const labels = r.subLabels.get(pathKey([4]))!;
-    expect(labels.base.getAttribute('class')).toBe(`${VARIABLE_CLASS} ${WASHED_CLASS}`);
-    expect(labels.script.getAttribute('class')).toBe(`${VARIABLE_CLASS} ${WASHED_CLASS}`);
+    expect(labels.base.getAttribute('class')).toBeNull();
+    expect(labels.script.getAttribute('class')).toBeNull();
   });
 
   it('no classifier → no class attributes anywhere (the pre-seam render)', () => {
