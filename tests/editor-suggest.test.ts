@@ -495,7 +495,20 @@ describe('chunk 1 (2026-12-12): square/cube runs alias-match a pow-unit entry; m
       args: [{ type: 'num', value: 50 }, { type: 'pow', base: sym('mm'), exp: { type: 'num', value: 2 } }],
       implicit: true,
     });
-    expect(controller.getState().caret).toEqual({ kind: 'node', path: [1], side: 'right' });
+    // caret at the pair's right-end seam — exactly where ArrowRight settles it
+    // (owner follow-up 2026-12-12): from there a following operator wraps the
+    // whole pair instead of nesting inside the msup's cell
+    expect(controller.getState().caret).toEqual({ kind: 'row', path: [], index: 2 });
+    press(container, '+');
+    expect(controller.getEnvelope().root).toEqual({
+      type: 'op',
+      op: 'add',
+      args: [
+        { type: 'op', op: 'multiply', args: [{ type: 'num', value: 50 }, { type: 'pow', base: sym('mm'), exp: { type: 'num', value: 2 } }], implicit: true },
+        null,
+      ],
+    });
+    controller.undo();
     controller.undo();
     expect(controller.getEnvelope().root).toEqual({
       type: 'op',
@@ -552,7 +565,7 @@ describe('chunk 1 (2026-12-12): square/cube runs alias-match a pow-unit entry; m
 describe('fixing round 2 (2026-12-12): msup caret + no placeholder after an explicit ×', () => {
   const powMm2 = { type: 'pow', base: { type: 'unit', value: null, unit: 'mm' }, exp: { type: 'num', value: 2 } } as const;
 
-  it('a merged pow-unit confirm keeps the value outside the msup (HARD RULE): the pair becomes [5, pow(sym mm, 2)]; caret at the END of the msup (node-end)', () => {
+  it('a merged pow-unit confirm keeps the value outside the msup (HARD RULE): the pair becomes [5, pow(sym mm, 2)]; caret at the pair\'s right-end seam (the ArrowRight-settled position)', () => {
     const pair = initSession({
       v: 1,
       root: { type: 'op', op: 'multiply', args: [{ type: 'num', value: 5 }, sym('mm2')], implicit: true },
@@ -565,7 +578,7 @@ describe('fixing round 2 (2026-12-12): msup caret + no placeholder after an expl
       args: [{ type: 'num', value: 5 }, { type: 'pow', base: { type: 'sym', name: 'mm' }, exp: { type: 'num', value: 2 } }],
       implicit: true,
     });
-    expect(n.caret).toEqual({ kind: 'node', path: [1], side: 'right' });
+    expect(n.caret).toEqual({ kind: 'row', path: [], index: 2 });
     expect(n.log.length).toBe(1);
   });
 

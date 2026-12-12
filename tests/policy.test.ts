@@ -530,6 +530,31 @@ describe('mixed multiply rows — juxtaposition never shares a row with explicit
   });
 });
 
+// ——— 2026-12-12 follow-up: the after-flank of a glyph-less pair cell IS the pair seam (4a twin) ———
+
+describe('operator at an after-station on an implicit pair cell wraps the PAIR (4a twin, 2026-12-12 follow-up)', () => {
+  const pairPow = imp(num(50), pow(sym('mm'), num(2)));
+
+  it('node[1]right + `+` → add[implicit{50,pow}, null] — no nesting inside the pair cell (the 50mm2+Tab bug)', () => {
+    const state = typeToken(at(pairPow, { kind: 'node', path: [1], side: 'right' }), plus);
+    expectTree(state, op('add', pairPow, null));
+    expect(state.caret).toEqual(rowc([], 1));
+    legal(state);
+  });
+
+  it('node[1]left + `+` at the left flank of the pair’s last cell splits the pair: add[50, pow] — same spot as the token edge', () => {
+    const state = typeToken(at(pairPow, { kind: 'node', path: [1], side: 'left' }), plus);
+    expectTree(state, op('add', num(50), pow(sym('mm'), num(2))));
+    legal(state);
+  });
+
+  it('EXPLICIT rows keep the flank-nesting: node[1]right of `2×(3)` + `+` → [2, ×, add[(3), null]]', () => {
+    const state = typeToken(at(op('multiply', num(2), group(num(3))), { kind: 'node', path: [1], side: 'right' }), plus);
+    expectTree(state, op('multiply', num(2), op('add', group(num(3)), null)));
+    legal(state);
+  });
+});
+
 // ——— T7: structure keys (rework session 2b-1) ———
 
 describe('T7 — the fraction key `/` creates a fraction over the preceding node', () => {

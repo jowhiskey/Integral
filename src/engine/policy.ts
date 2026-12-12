@@ -1001,6 +1001,25 @@ function opKey(ctx: Ctx, station: Station, fn: OperatorFn): EditingState {
       });
     }
     case 'after': {
+      // 4a twin (2026-12-12 follow-up): an after-station on a cell of a
+      // GLYPH-LESS (implicit) row is the pair's seam at that side — the same
+      // visual spot as the cell's token edge, which re-dispatches to the seam
+      // above. The operator therefore wraps the WHOLE pair, never nests
+      // inside the cell (`50mm2`+Tab + `+` → add[implicit{50,pow}, null],
+      // not [50, add[pow, null]] — the nesting evaluated as 50·(mm²+…), the
+      // wrong math).
+      if (station.ref.at === 'cell') {
+        const parent = nodeAt(ctx.env, station.ref.path) as NodeJson;
+        if (parent.type === 'op' && rowImplicit(parent)) {
+          return opKey(ctx, {
+            kind: 'seam',
+            row: parent,
+            path: station.ref.path,
+            index: station.before === true ? station.ref.index : station.ref.index + 1,
+            args: rowArgs(parent),
+          }, fn);
+        }
+      }
       // 4b-1 OA-flank-stations: at the left flank the glyph template gets a
       // null LEFT cell (the structure rides as its right operand, the glyph
       // directly before it); the caret rests in both shapes' pending cell.
@@ -1862,8 +1881,9 @@ function valuePairAt(env: Envelope, station: TokenStation): { readonly value: No
  *  the exponent — the pair becomes [num, pow(sym(unit), exp)] (HARD RULE,
  *  owner 2026-12-12: an exponent's base is never a multi-glyph node, so
  *  `50mm²` is 50·mm², never (50mm)²). The caret lands at the label's end for a
- *  plain unit (the settle's mapping) and at the END OF THE WHOLE <msup> for a
- *  pow (owner ruling 2026-12-12 — never between base and exponent). Anything
+ *  plain unit (the settle's mapping) and at the PAIR'S RIGHT-END SEAM for a pow
+ *  (behind the whole product — the ArrowRight-settled position, owner follow-up
+ *  2026-12-12; never between base and exponent). Anything
  *  else returns null — the caller inserts the node as-is. */
 function mergedUnitInsert(
   env: Envelope,
@@ -1883,10 +1903,17 @@ function mergedUnitInsert(
     node.type === 'pow' && node.exp !== null && node.base !== null &&
     node.base.type === 'unit' && node.base.value === null && node.base.unit !== ''
   ) {
+    const pairRow = nodeAt(env, pair.pairPath);
     return {
       node: implicitPair(pair.value, { type: 'pow', base: symFromText(node.base.unit), exp: node.exp } as NodeJson),
       pairPath: pair.pairPath,
-      caret: { kind: 'node', path: [...pair.pairPath, 1], side: 'right' }, // end of the msup (the pair's last cell)
+      // Behind the whole product — the pair's right-end seam, exactly where an
+      // ArrowRight settles the caret (owner follow-up 2026-12-12): from the
+      // msup's own right edge a following operator nested inside the pair cell
+      // ([50, add[pow, null]] — the wrong math); from the pair end it wraps
+      // the pair (add[implicit{50,pow}, null]). Never between base and
+      // exponent (the earlier node-end ruling).
+      caret: { kind: 'row', path: pair.pairPath, index: pairRow === null ? 2 : rowArgs(pairRow).length },
     };
   }
   return null;
