@@ -14,6 +14,7 @@ import type { Envelope } from '../ast/json.js';
 import { toJSON } from '../ast/serialize.js';
 import { defaultStaticVocabulary, type ContextualVocabulary, type StaticVocabulary } from '../ast/vocabulary.js';
 
+import { assignLhsName, AssignNode } from '../ast/nodes.js';
 import { ValidationError } from '../ast/validation.js';
 
 import {
@@ -208,6 +209,13 @@ export class EditorController {
    *  stays unpainted while every other name paints (paint-on-node-leave).
    *  Plain field, never logged. */
   private readonly suppressActiveName: boolean;
+  /** Fixing round 5 (2026-12-12): path keys painted DESPITE containing the
+   *  caret — set by confirmSuggestion when the confirmed entry is a variable
+   *  (a name-list pick is known-defined, so the inserted node paints at once,
+   *  not only after the caret leaves it); cleared by any other tree change or
+   *  caret placement. Plain field, never logged. */
+  private forcePaint: ReadonlySet<string> = new Set();
+  private pendingForcePaint: string | null = null;
   /** Fixing round 4: suggestion-box mouse/keyboard priority — the last seen
    *  mouse position in the box, and whether the keyboard owns the selection
    *  (set by ↑↓; cleared by the next actual mouse movement). */
@@ -373,6 +381,21 @@ export class EditorController {
     return caret.kind === 'empty' ? null : pathKey(caret.path);
   }
 
+  /** Fixing round 5 (2026-12-12): the effective contextual names = the host's
+   *  defined names PLUS the root assign's LHS name — a defining variable is
+   *  by definition never undefined, so it classifies as a VARIABLE (green) as
+   *  soon as the caret leaves it, never danger-red. An assign exists only at
+   *  the root (nesting is impossible by construction — policy.assignKey). */
+  private effectiveContextual(): ContextualVocabulary | undefined {
+    const root = this.state.root;
+    if (root === null || root.type !== 'assign') return this.contextual;
+    const defining = assignLhsName((root as AssignNode).lhs);
+    if (defining === null) return this.contextual;
+    const names = this.contextual?.names ?? [];
+    if (names.includes(defining)) return this.contextual;
+    return { names: [...names, defining] };
+  }
+
   /** Fixing round 4: a PURE caret placement does not rebuild the MathML — the
    *  name paint follows surgically instead: every node on the old and new
    *  caret's ancestor chains is re-stamped with the current classifier
@@ -383,10 +406,11 @@ export class EditorController {
     if (!this.suppressActiveName || this.rendered === null) return;
     const classify = buildJsonClassifier({
       vocabulary: this.state.vocabulary,
-      contextual: this.contextual,
+      contextual: this.effectiveContextual(),
       washed: this.washedVariable,
       paintNames: this.paintNames,
       activePath: this.activePathKey(),
+      paintDespiteActive: this.forcePaint.size > 0 ? this.forcePaint : undefined,
     });
     const env = toJSON(this.state.root);
     const seen = new Set<string>();
@@ -445,7 +469,7 @@ export class EditorController {
       this.closeSuggest();
       return;
     }
-    const matches = candidatesFor(prefix, this.state.vocabulary ?? defaultStaticVocabulary, this.contextual);
+    const matches = candidatesFor(prefix, this.state.vocabulary ?? defaultStaticVocabulary, this.effectiveContextual());
     if (matches.length === 0) {
       this.closeSuggest();
       return;
@@ -635,6 +659,10 @@ export class EditorController {
     this.lastAction = 'other'; // a suggestion insert is a non-typing action (U1)
     this.suppressSuggest = true;
     this.closeSuggest();
+    // Fixing round 5: a VARIABLE confirmed from the name list is known-defined —
+    // the inserted node paints immediately (forcePaint overrides the active-
+    // caret suppression; the result caret rests inside it at token/label end).
+    this.pendingForcePaint = s.kind === 'variable' && next.caret.kind !== 'empty' ? pathKey(next.caret.path) : null;
     this.commitState(next);
   }
 
@@ -645,6 +673,10 @@ export class EditorController {
   /** Set the state, rebuild, notify — the one commit path for tree changes. */
   private commitState(next: EditingState): void {
     this.state = next;
+    // Fixing round 5: only a suggestion-confirm insert arms a force-paint path;
+    // every other tree change clears it (the caret's own typed name stays plain).
+    this.forcePaint = this.pendingForcePaint === null ? new Set() : new Set([this.pendingForcePaint]);
+    this.pendingForcePaint = null;
     this.render();
     this.onStateChange?.(this.state);
   }
@@ -655,6 +687,7 @@ export class EditorController {
    *  token burns it until the caret re-enters via a fresh edit. */
   private notePlacement(caret: Caret): void {
     this.editCarry = false;
+    this.forcePaint = new Set(); // fixing round 5: a placement drops the insert force-paint (the node paints normally once the caret is out)
     const key = caret.kind === 'token' && caret.label === undefined ? pathKey(caret.path) : null;
     if (key !== this.suggestToken) this.suggestFresh = false;
   }
@@ -986,10 +1019,11 @@ export class EditorController {
     const rendered = buildMathML(this.state.root, this.container.ownerDocument, {
       classify: buildClassifier({
         vocabulary: this.state.vocabulary,
-        contextual: this.contextual,
+        contextual: this.effectiveContextual(),
         washed: this.washedVariable,
         paintNames: this.paintNames,
         activePath: this.activePathKey(), // fixing round 4: the caret's own name stays plain
+        paintDespiteActive: this.forcePaint.size > 0 ? this.forcePaint : undefined, // fixing round 5
       }),
     });
     if (this.mathEl !== null && this.mathEl.parentNode === this.container) {

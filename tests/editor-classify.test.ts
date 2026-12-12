@@ -340,3 +340,42 @@ describe('fixing round 4 (2026-12-12): activePath suppression + paint-on-node-le
     expect(events).toEqual(['x', null, 'x', null]); // teardown clears too
   });
 });
+
+describe('fixing round 5 (2026-12-12): defining LHS names + suggestion-insert force-paint', () => {
+  it('paintDespiteActive overrides the activePath suppression for exactly the listed path keys', () => {
+    const forced = buildMathML(fromJSON(ENV), document, {
+      classify: buildClassifier({ contextual: NAMES, activePath: pathKey([0]), paintDespiteActive: new Set([pathKey([0])]) }),
+    });
+    expect(forced.elementByPath.get(pathKey([0]))!.getAttribute('class')).toBe(VARIABLE_CLASS); // caret inside, still painted
+    expect(forced.elementByPath.get(pathKey([3]))!.getAttribute('class')).toBe(UNDEFINED_CLASS); // others unaffected
+    const jsonForced = buildJsonClassifier({ contextual: NAMES, activePath: pathKey([0]), paintDespiteActive: new Set([pathKey([0])]) });
+    expect(jsonForced({ type: 'sym', name: 'x' }, [0])).toBe(VARIABLE_CLASS);
+    // a DIFFERENT active node is still suppressed when not in the set
+    const other = buildJsonClassifier({ contextual: NAMES, activePath: pathKey([3]), paintDespiteActive: new Set([pathKey([0])]) });
+    expect(other({ type: 'sym', name: 'y' }, [3])).toBeNull();
+    expect(other({ type: 'sym', name: 'x' }, [0])).toBe(VARIABLE_CLASS);
+  });
+
+  it('controller: the root assign LHS is a defining variable — it paints VARIABLE on caret-leave even when the host contextual does NOT list it (never UNDEFINED)', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    stubRects({ container: { left: 0, top: 0, width: 300, height: 40 } });
+    const env = {
+      v: 1,
+      root: {
+        type: 'assign',
+        lhs: { type: 'sym', name: 'qq' },
+        rhs: { type: 'op', op: 'add', args: [{ type: 'sym', name: 'zz' }, { type: 'num', value: 5 }] },
+      },
+    } as const;
+    const controller = new EditorController(container, { envelope: env, contextual: { names: ['x'] }, paintNames: true, suppressActiveName: true });
+    const clsAt = (p: (number | string)[]) => controller.getRendered()!.elementByPath.get(pathKey(p))!.getAttribute('class');
+    controller.placeCaret({ kind: 'token', path: ['rhs', 0], index: 1 }); // caret inside zz on the RHS
+    expect(clsAt(['lhs'])).toBe(VARIABLE_CLASS); // defining LHS: green, not danger red
+    expect(clsAt(['rhs', 0])).toBeNull(); // the caret's own node: plain
+    controller.placeCaret({ kind: 'token', path: ['rhs', 1], index: 1 }); // caret leaves zz (into the num)
+    expect(clsAt(['rhs', 0])).toBe(UNDEFINED_CLASS); // zz is defined nowhere → red
+    expect(clsAt(['lhs'])).toBe(VARIABLE_CLASS); // the LHS stays green
+    controller.destroy();
+  });
+});

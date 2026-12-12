@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { defaultStaticVocabulary, fromJSON, toMathML } from '../src/ast/index.js';
 import { isEvaluable } from '../src/ast/evaluable.js';
+import { UNDEFINED_CLASS, VARIABLE_CLASS } from '../src/editor/classify.js';
 import { EditorController, ensureCaretStyles } from '../src/editor/controller.js';
 import { candidatesFor, MIN_PREFIX, SUGGEST_CSS, suggestionPrefix } from '../src/editor/suggest.js';
 import { initSession, insertSuggestion } from '../src/engine/index.js';
@@ -599,5 +600,44 @@ describe('fixing round 2 (2026-12-12): msup caret + no placeholder after an expl
     const s2 = { ...initSession({ v: 1, root: addRoot as never }), caret: { kind: 'token', path: [1], index: 2 } as never };
     const n2 = insertSuggestion(s2, { type: 'unit', value: null, unit: 'mm' } as never, { at: 'slot', slot: 'value' });
     expect(n2.root!.toJSON()).toEqual({ type: 'op', op: 'add', args: [sym('N'), { type: 'unit', value: null, unit: 'mm' }] });
+  });
+});
+
+describe('fixing round 5 (2026-12-12): a name-list confirm paints immediately', () => {
+  it('confirming a variable suggestion paints the inserted sym VARIABLE at once (the caret rests inside it); typing on drops the force-paint, leaving paints it UNDEFINED', () => {
+    const { controller, container } = make(
+      { v: 1, root: null },
+      { contextual: { names: ['qqOne'] }, paintNames: true, suppressActiveName: true },
+    );
+    press(container, 'q');
+    press(container, 'q'); // band: single variable match qqOne
+    expect(controller.suggestionOpen()).toBe(true);
+    press(container, 'Tab'); // single match: confirm directly
+    expect(controller.getEnvelope().root).toEqual(sym('qqOne'));
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [], index: 5 }); // caret inside the inserted sym
+    const cls = () => container.querySelector('mi')!.getAttribute('class'); // the sym's glyph (root moves from [] to [0] once a + lands)
+    expect(cls()).toBe(VARIABLE_CLASS); // painted despite the caret — a name-list pick is known-defined
+    press(container, 'x'); // extend the token: the force-paint drops, the caret's own name goes plain
+    expect(controller.getEnvelope().root).toEqual(sym('qqOnex'));
+    expect(cls()).toBeNull();
+    press(container, '+'); // the caret leaves the sym → it paints: defined nowhere → UNDEFINED
+    expect(cls()).toBe(UNDEFINED_CLASS);
+    controller.destroy();
+  });
+
+  it('after the confirm, further typing moves the caret out of the inserted node — it stays painted by the normal rule (force-paint cleared, node no longer active)', () => {
+    const { controller, container } = make(
+      { v: 1, root: null },
+      { contextual: { names: ['qqOne'] }, paintNames: true, suppressActiveName: true },
+    );
+    press(container, 'q');
+    press(container, 'q');
+    press(container, 'Tab');
+    const cls = () => container.querySelector('mi')!.getAttribute('class');
+    expect(cls()).toBe(VARIABLE_CLASS); // force-painted while the caret rests inside
+    press(container, '+');
+    press(container, '1'); // root = qqOne + 1, caret in the num
+    expect(cls()).toBe(VARIABLE_CLASS); // caret out → painted by the ordinary rule
+    controller.destroy();
   });
 });

@@ -43,6 +43,12 @@ export interface ClassifyContext {
    *  leaves it, not only on cell commit). Unit/constant classes are unaffected.
    *  Used together with paintNames:true by a live editor. Default null. */
   readonly activePath?: string | null;
+  /** Fixing round 5 (2026-12-12): path keys whose name paint is NOT suppressed
+   *  even when they contain the caret — used for the node a suggestion
+   *  confirm just inserted from the name list (a name-list pick is
+   *  known-defined, so it paints immediately instead of waiting for the
+   *  caret to leave). Exact path keys only. Default empty. */
+  readonly paintDespiteActive?: ReadonlySet<string>;
 }
 
 export type NodeClassifier = (node: MathNode, path: Path) => string | null;
@@ -68,7 +74,9 @@ export type NodeClassifier = (node: MathNode, path: Path) => string | null;
  * when the resting render takes over. Fixing round 4: `activePath` (the caret's
  * path key) suppresses the name paint of exactly the node containing the
  * caret — a live editor passes paintNames:true + activePath, so a name paints
- * as soon as the caret leaves it.
+ * as soon as the caret leaves it. Fixing round 5: `paintDespiteActive` (exact
+ * path keys) overrides the suppression for those nodes — a name-list
+ * suggestion confirm paints immediately.
  */
 export function buildClassifier(ctx: ClassifyContext): NodeClassifier {
   const vocabulary = ctx.vocabulary ?? defaultStaticVocabulary;
@@ -79,6 +87,7 @@ export function buildClassifier(ctx: ClassifyContext): NodeClassifier {
   const washed = ctx.washed ?? null;
   const paintNames = ctx.paintNames ?? true;
   const active = ctx.activePath ?? null;
+  const despite = ctx.paintDespiteActive ?? null;
   const variableClass = (name: string): string =>
     name === washed ? `${VARIABLE_CLASS} ${WASHED_CLASS}` : VARIABLE_CLASS;
   const undefinedClass = (name: string): string =>
@@ -90,6 +99,9 @@ export function buildClassifier(ctx: ClassifyContext): NodeClassifier {
   const suppressedAt = (path: Path): boolean => {
     if (active === null) return false;
     const key = pathKey(path);
+    // Fixing round 5: a force-painted key (a just-confirmed name-list insert)
+    // paints despite the caret resting inside it.
+    if (despite !== null && despite.has(key)) return false;
     return key === active || active.startsWith(`${key.slice(0, -1)},`);
   };
   /** The name-class decision for a sym/sub name at `path` (units/constants
