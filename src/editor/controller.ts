@@ -284,7 +284,14 @@ export class EditorController {
     if (holder === null) return null;
     const path = this.rendered.pathByUid.get(holder.getAttribute('id')!);
     if (path === undefined) return null;
-    const name = variableNameOfJson(nodeAt(toJSON(this.state.root), path));
+    const json = toJSON(this.state.root);
+    let name = variableNameOfJson(nodeAt(json, path));
+    if (name === null && path.length > 0) {
+      // A pow's exponent resolves to the exp cell, not the msup — the pow
+      // hovers as one group (msup ruling 2026-12-12): fall back to the parent.
+      const parent = nodeAt(json, path.slice(0, -1));
+      if (parent !== null && parent.type === 'pow') name = variableNameOfJson(parent);
+    }
     if (name === null) return null;
     return this.contextual?.names.includes(name) ?? false ? name : null;
   }

@@ -7,7 +7,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { defaultStaticVocabulary, fromJSON } from '../src/ast/index.js';
+import { defaultStaticVocabulary, fromJSON, toMathML } from '../src/ast/index.js';
 import { isEvaluable } from '../src/ast/evaluable.js';
 import { EditorController, ensureCaretStyles } from '../src/editor/controller.js';
 import { candidatesFor, MIN_PREFIX, SUGGEST_CSS, suggestionPrefix } from '../src/editor/suggest.js';
@@ -402,7 +402,7 @@ describe('fixing round 2026-12-12: quadratic/cubic units are AST superscripts (p
     expect(mm.caret).toEqual({ at: 'slot', slot: 'value' });
   });
 
-  it('confirming mm2 after a value merges into pow(unit{5, mm}, 2) — one op, caret at the base label end', () => {
+  it('confirming mm2 after a value merges into pow(unit{5, mm}, 2) — one op, caret at the END of the msup (not between base and exponent)', () => {
     const { controller, container, box } = make({ v: 1, root: null });
     press(container, '5');
     press(container, 'm');
@@ -417,7 +417,7 @@ describe('fixing round 2026-12-12: quadratic/cubic units are AST superscripts (p
       base: { type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' },
       exp: { type: 'num', value: 2 },
     });
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: ['base'], index: 2 });
+    expect(controller.getState().caret).toEqual({ kind: 'node', path: [], side: 'right' });
     controller.undo();
     expect(controller.getEnvelope().root).toEqual({
       type: 'op',
@@ -468,5 +468,71 @@ describe('fixing round 2026-12-12: quadratic/cubic units are AST superscripts (p
     const n2 = insertSuggestion(s2, { type: 'unit', value: null, unit: 'mm' } as never, { at: 'slot', slot: 'value' });
     expect(n2.root!.toJSON()).toEqual({ type: 'unit', value: null, unit: 'mm' });
     expect(n2.caret).toEqual({ kind: 'slot', path: [], slot: 'value' });
+  });
+});
+
+describe('fixing round 2 (2026-12-12): msup caret + no placeholder after an explicit ×', () => {
+  const powMm2 = { type: 'pow', base: { type: 'unit', value: null, unit: 'mm' }, exp: { type: 'num', value: 2 } } as const;
+
+  it('a merged pow-unit confirm lands the caret at the END of the msup (node-end), not between base and exponent', () => {
+    const pair = initSession({
+      v: 1,
+      root: { type: 'op', op: 'multiply', args: [{ type: 'num', value: 5 }, sym('mm2')], implicit: true },
+    });
+    const s = { ...pair, caret: { kind: 'token', path: [1], index: 3 } as never };
+    const n = insertSuggestion(s, powMm2 as never, { at: 'slot', slot: 'value', via: 'base' });
+    expect(n.root!.toJSON()).toEqual({
+      type: 'pow',
+      base: { type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' },
+      exp: { type: 'num', value: 2 },
+    });
+    expect(n.caret).toEqual({ kind: 'node', path: [], side: 'right' });
+    expect(n.log.length).toBe(1);
+  });
+
+  it('a valueless pow-unit confirm (placeholder in front of the unit) still lands the caret IN the placeholder', () => {
+    const solo = initSession({ v: 1, root: sym('mm2') });
+    const s = { ...solo, caret: { kind: 'token', path: [], index: 3 } as never };
+    const n = insertSuggestion(s, powMm2 as never, { at: 'slot', slot: 'value', via: 'base' });
+    expect(n.root!.toJSON()).toEqual(powMm2);
+    expect(n.caret).toEqual({ kind: 'slot', path: ['base'], slot: 'value' });
+  });
+
+  it('after an explicit ×, a valueless-unit confirm inserts the bare symbol — no □ between the × and the label; one op', () => {
+    const root = { type: 'op', op: 'multiply', args: [sym('N'), sym('mm')] } as const;
+    const s = { ...initSession({ v: 1, root: root as never }), caret: { kind: 'token', path: [1], index: 2 } as never };
+    const n = insertSuggestion(s, { type: 'unit', value: null, unit: 'mm' } as never, { at: 'slot', slot: 'value' });
+    // the token stays a plain sym (the product resolves via the unit symbol) — no unit node, no placeholder
+    expect(n.root!.toJSON()).toEqual(root);
+    expect(n.caret).toEqual({ kind: 'token', path: [1], index: 2 });
+    expect(n.log.length).toBe(1);
+    expect(toMathML(n.root)).not.toContain('□');
+  });
+
+  it('after an explicit ×, a pow-unit confirm inserts pow(sym, exp) — no □ inside the msup; caret at the msup end', () => {
+    const root = { type: 'op', op: 'multiply', args: [sym('N'), sym('mm2')] } as const;
+    const s = { ...initSession({ v: 1, root: root as never }), caret: { kind: 'token', path: [1], index: 3 } as never };
+    const n = insertSuggestion(s, powMm2 as never, { at: 'slot', slot: 'value', via: 'base' });
+    expect(n.root!.toJSON()).toEqual({
+      type: 'op',
+      op: 'multiply',
+      args: [sym('N'), { type: 'pow', base: sym('mm'), exp: { type: 'num', value: 2 } }],
+    });
+    expect(n.caret).toEqual({ kind: 'node', path: [1], side: 'right' });
+    expect(n.log.length).toBe(1);
+    expect(toMathML(n.root)).not.toContain('□');
+  });
+
+  it('no × in front (index 0 of the row, or a different op): the valueless unit inserts as-is with its □', () => {
+    const root = { type: 'op', op: 'multiply', args: [sym('mm'), sym('N')] } as const;
+    const s = { ...initSession({ v: 1, root: root as never }), caret: { kind: 'token', path: [0], index: 2 } as never };
+    const n = insertSuggestion(s, { type: 'unit', value: null, unit: 'mm' } as never, { at: 'slot', slot: 'value' });
+    expect(n.root!.toJSON()).toEqual({ type: 'op', op: 'multiply', args: [{ type: 'unit', value: null, unit: 'mm' }, sym('N')] });
+    expect(n.caret).toEqual({ kind: 'slot', path: [0], slot: 'value' });
+
+    const addRoot = { type: 'op', op: 'add', args: [sym('N'), sym('mm')] } as const;
+    const s2 = { ...initSession({ v: 1, root: addRoot as never }), caret: { kind: 'token', path: [1], index: 2 } as never };
+    const n2 = insertSuggestion(s2, { type: 'unit', value: null, unit: 'mm' } as never, { at: 'slot', slot: 'value' });
+    expect(n2.root!.toJSON()).toEqual({ type: 'op', op: 'add', args: [sym('N'), { type: 'unit', value: null, unit: 'mm' }] });
   });
 });

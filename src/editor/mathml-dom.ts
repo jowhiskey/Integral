@@ -98,11 +98,11 @@ export const caretKey = (caret: Caret): string => JSON.stringify(caret);
 export interface BuildMathOptions {
   /** Optional styling-seam classifier: returns the CSS class(es) to stamp on the
    *  node's glyph element — sym <mi>, unit label <mi>, a sub's WHOLE <msub>
-   *  element (owner ruling 2026-12-12: the variable class/wash of a subscripted
-   *  name lands on the msub, not per label glyph — one continuous wash, no
-   *  seam between base and script). Classes are attributes only, so the
-   *  tags+text parity pin against toMathML() is untouched. Omitted = no classes
-   *  (the pre-seam render). */
+   *  element, a pow's WHOLE <msup> element (owner ruling 2026-12-12: the class
+   *  of a subscripted/superscripted name lands on the script element, not per
+   *  label glyph — one continuous wash, no seam between base and script).
+   *  Classes are attributes only, so the tags+text parity pin against
+   *  toMathML() is untouched. Omitted = no classes (the pre-seam render). */
   readonly classify?: (node: MathNode, path: Path) => string | null;
 }
 
@@ -445,6 +445,11 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         const msup = el('msup');
         msup.appendChild(slotChild(path, 'base', pow.base));
         msup.appendChild(slotChild(path, 'exp', pow.exp));
+        // Like the sub's msub (owner ruling 2026-12-12): the pow's class
+        // (delegated from its base — unit/variable/wash) goes on the WHOLE
+        // <msup> — one continuous wash behind base+exponent, never a
+        // per-glyph pair.
+        classed(msup, node, path);
         return own(path, [msup], msup);
       }
       case 'root': {

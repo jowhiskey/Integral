@@ -7,7 +7,7 @@
 // untouched.
 
 import type { NodeJson } from '../ast/json.js';
-import { MathNode, SubscriptNode, SymbolNode, UnitNode } from '../ast/nodes.js';
+import { MathNode, PowerNode, SubscriptNode, SymbolNode, UnitNode } from '../ast/nodes.js';
 import { defaultStaticVocabulary, type ContextualVocabulary, type StaticVocabulary } from '../ast/vocabulary.js';
 import type { Path } from '../engine/caret.js';
 
@@ -39,7 +39,10 @@ export type NodeClassifier = (node: MathNode, path: Path) => string | null;
  * The washed variable's class string carries WASHED_CLASS in addition.
  * Owner ruling 2026-12-12: a sub's class lands on the whole <msub> element
  * (buildMathML stamps the node's own element for subs), so the wash is one
- * continuous background behind base+script — never a per-glyph pair.
+ * continuous background behind base+script — never a per-glyph pair. The
+ * same ruling holds for a pow: its class lands on the whole <msup> element,
+ * delegated from the base (a unit base → UNIT_CLASS, a variable base → the
+ * variable class/wash) — mm² tints as one glyph group, exponent included.
  */
 export function buildClassifier(ctx: ClassifyContext): NodeClassifier {
   const constants = new Set(ctx.vocabulary?.constants ?? defaultStaticVocabulary.constants);
@@ -47,7 +50,7 @@ export function buildClassifier(ctx: ClassifyContext): NodeClassifier {
   const washed = ctx.washed ?? null;
   const variableClass = (name: string): string =>
     name === washed ? `${VARIABLE_CLASS} ${WASHED_CLASS}` : VARIABLE_CLASS;
-  return (node) => {
+  const classifyNode = (node: MathNode): string | null => {
     if (node instanceof SymbolNode) {
       if (names.has(node.name)) return variableClass(node.name);
       if (constants.has(node.name)) return CONSTANT_CLASS;
@@ -57,14 +60,22 @@ export function buildClassifier(ctx: ClassifyContext): NodeClassifier {
     if (node instanceof SubscriptNode && names.has(node.projectedName)) return variableClass(node.projectedName);
     return null;
   };
+  return (node) => {
+    // A pow carries its base's class (the msup is stamped with it — one
+    // continuous wash behind base+exponent, like the msub ruling).
+    if (node instanceof PowerNode) return node.base === null ? null : classifyNode(node.base);
+    return classifyNode(node);
+  };
 }
 
 /** The variable name a JSON node carries — a sym's name / a sub's projected
- *  name — null for every non-variable glyph (units, numbers, rows, …). */
+ *  name / a pow's base name (the msup hovers as one glyph group) — null for
+ *  every non-variable glyph (units, numbers, rows, …). */
 export function variableNameOfJson(node: NodeJson | null): string | null {
   if (node === null) return null;
   if (node.type === 'sym') return node.name;
   if (node.type === 'sub') return `${node.base}_${node.sub}`;
+  if (node.type === 'pow') return variableNameOfJson(node.base);
   return null;
 }
 

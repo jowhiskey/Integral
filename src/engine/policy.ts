@@ -1798,8 +1798,10 @@ function valuePairAt(env: Envelope, station: TokenStation): { readonly value: No
 
 /** Fold a left-adjacent value into a valueless-unit suggestion node: a plain
  *  unit takes the value directly; a pow (the mm2 form) takes it in its base
- *  unit. The caret lands at the unit label's end (the settle's mapping).
- *  Anything else returns null — the caller inserts the node as-is. */
+ *  unit. The caret lands at the label's end for a plain unit (the settle's
+ *  mapping) and at the END OF THE WHOLE <msup> for a pow (owner ruling
+ *  2026-12-12 — never between base and exponent). Anything else returns null
+ *  — the caller inserts the node as-is. */
 function mergedUnitInsert(
   env: Envelope,
   station: TokenStation,
@@ -1821,7 +1823,42 @@ function mergedUnitInsert(
     return {
       node: { type: 'pow', base: { type: 'unit', value: pair.value, unit: node.base.unit }, exp: node.exp },
       pairPath: pair.pairPath,
-      caret: { kind: 'token', path: [...pair.pairPath, 'base'], index: node.base.unit.length },
+      caret: { kind: 'node', path: pair.pairPath, side: 'right' },
+    };
+  }
+  return null;
+}
+
+/** A valueless unit (or a pow of one — the mm2 form) confirmed directly after
+ *  an EXPLICIT multiply glyph (a × in front of the token cell) inserts in its
+ *  bare-symbol form — sym(label) / pow(sym(label), exp) — never with a □: the
+ *  product already carries the unit semantics (the `5mm * cm` resolution — the
+ *  bare unit symbol folds to a mathjs Unit), and a valueless UnitNode would
+ *  paint its placeholder right between the × and the label (owner ruling
+ *  2026-12-12). The caret lands at the label's end / at the end of the msup.
+ *  Null when no × is in front — the caller inserts the node as-is. */
+function bareUnitAfterMultiply(
+  env: Envelope,
+  station: TokenStation,
+  node: NodeJson,
+): { readonly node: NodeJson; readonly caret: Caret } | null {
+  const ref = station.ref;
+  if (ref.at !== 'cell' || ref.index < 1 || station.label !== undefined) return null;
+  const row = nodeAt(env, ref.path);
+  if (row === null || row.type !== 'op' || (row as { op: string }).op !== 'multiply' || rowImplicit(row)) return null;
+  if (node.type === 'unit' && node.value === null && node.unit !== '') {
+    return {
+      node: symFromText(node.unit),
+      caret: { kind: 'token', path: station.path, index: node.unit.length },
+    };
+  }
+  if (
+    node.type === 'pow' && node.exp !== null && node.base !== null &&
+    node.base.type === 'unit' && node.base.value === null && node.base.unit !== ''
+  ) {
+    return {
+      node: { type: 'pow', base: symFromText(node.base.unit), exp: node.exp },
+      caret: { kind: 'node', path: station.path, side: 'right' },
     };
   }
   return null;
@@ -1868,6 +1905,13 @@ export function insertSuggestion(state: EditingState, node: NodeJson, caret: Sug
       const merged = mergedUnitInsert(env, station, node);
       if (merged !== null) {
         return place(ctx, merged.node, replacePosOf(refOfPath(merged.pairPath)), merged.caret);
+      }
+      // Directly after an explicit × the valueless unit inserts in its
+      // bare-symbol form — no □ between the glyph and the label (owner
+      // ruling 2026-12-12).
+      const bare = bareUnitAfterMultiply(env, station, node);
+      if (bare !== null) {
+        return place(ctx, bare.node, replacePosOf(station.ref), bare.caret);
       }
       return place(ctx, node, replacePosOf(station.ref), caretAt(station.path));
     }
