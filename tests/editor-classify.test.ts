@@ -1,0 +1,158 @@
+// @vitest-environment jsdom
+// Styling seam: the per-node classifier stamps classes on glyph elements
+// (attributes only — the tags+text parity pin is untouched), and the controller
+// wires the contextual names / washed variable / hover callback end to end.
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { fromJSON } from '../src/ast/index.js';
+import { buildClassifier, CONSTANT_CLASS, UNIT_CLASS, VARIABLE_CLASS, WASHED_CLASS, variableNameOfJson } from '../src/editor/classify.js';
+import { EditorController, ensureCaretStyles } from '../src/editor/controller.js';
+import { buildMathML, pathKey } from '../src/editor/mathml-dom.js';
+import { shape, stubRects } from './editor-support.js';
+
+afterEach(() => vi.restoreAllMocks());
+
+// add-row: [0] sym x (variable), [1] unit 5 mm, [2] sym pi (constant),
+// [3] sym y (plain), [4] sub x_max (projected name = variable)
+const ENV = {
+  v: 1,
+  root: {
+    type: 'op',
+    op: 'add',
+    args: [
+      { type: 'sym', name: 'x' },
+      { type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' },
+      { type: 'sym', name: 'pi' },
+      { type: 'sym', name: 'y' },
+      { type: 'sub', base: 'x', sub: 'max' },
+    ],
+  },
+} as const;
+
+const NAMES = { names: ['x', 'x_max'] };
+
+describe('buildClassifier + buildMathML: glyph classes (attributes only)', () => {
+  const build = (washed: string | null = null) =>
+    buildMathML(fromJSON(ENV), document, { classify: buildClassifier({ contextual: NAMES, washed }) });
+
+  it('sym in contextual names → variable; static constant → constant; unit label → unit; plain sym → no class; sub with projected name → both labels', () => {
+    const r = build();
+    expect(r.elementByPath.get(pathKey([0]))!.getAttribute('class')).toBe(VARIABLE_CLASS);
+    expect(r.elementByPath.get(pathKey([1]))!.getAttribute('class')).toBe(UNIT_CLASS); // the unit's own element is its label mi
+    expect(r.elementByPath.get(pathKey([2]))!.getAttribute('class')).toBe(CONSTANT_CLASS);
+    expect(r.elementByPath.get(pathKey([3]))!.getAttribute('class')).toBeNull();
+    const labels = r.subLabels.get(pathKey([4]))!;
+    expect(labels.base.getAttribute('class')).toBe(VARIABLE_CLASS);
+    expect(labels.script.getAttribute('class')).toBe(VARIABLE_CLASS);
+  });
+
+  it('the washed variable carries the extra wash class (sym and sub alike)', () => {
+    const r = build('x_max');
+    expect(r.elementByPath.get(pathKey([0]))!.getAttribute('class')).toBe(VARIABLE_CLASS);
+    const labels = r.subLabels.get(pathKey([4]))!;
+    expect(labels.base.getAttribute('class')).toBe(`${VARIABLE_CLASS} ${WASHED_CLASS}`);
+    expect(labels.script.getAttribute('class')).toBe(`${VARIABLE_CLASS} ${WASHED_CLASS}`);
+  });
+
+  it('no classifier → no class attributes anywhere (the pre-seam render)', () => {
+    const r = buildMathML(fromJSON(ENV), document);
+    expect([...r.math.querySelectorAll('[class]')].length).toBe(0);
+  });
+
+  it('parity pin: classes are attributes — shape() (tags+text) is identical with and without the classifier', () => {
+    const withCls = buildMathML(fromJSON(ENV), document, { classify: buildClassifier({ contextual: NAMES, washed: 'x' }) });
+    const without = buildMathML(fromJSON(ENV), document);
+    expect(shape(withCls.math)).toBe(shape(without.math));
+  });
+
+  it('variableNameOfJson: sym name / sub projected name / null for the rest', () => {
+    expect(variableNameOfJson({ type: 'sym', name: 'x' })).toBe('x');
+    expect(variableNameOfJson({ type: 'sub', base: 'x', sub: 'max' })).toBe('x_max');
+    expect(variableNameOfJson({ type: 'num', value: 5 })).toBeNull();
+    expect(variableNameOfJson({ type: 'unit', value: null, unit: 'mm' })).toBeNull();
+    expect(variableNameOfJson(null)).toBeNull();
+  });
+});
+
+describe('EditorController: styling-seam options, setters, hover', () => {
+  function make(extra: Partial<ConstructorParameters<typeof EditorController>[1]> = {}) {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    stubRects({ container: { left: 0, top: 0, width: 300, height: 40 } });
+    const controller = new EditorController(container, { envelope: ENV, ...extra });
+    return { controller, container };
+  }
+
+  it('the injected stylesheet carries the classifier CSS with var() fallbacks', () => {
+    ensureCaretStyles(document);
+    expect(document.head.textContent).toContain('.integral-variable');
+    expect(document.head.textContent).toContain('var(--variable-text, #2d6247)');
+  });
+
+  it('initial render classifies glyphs from the contextual prop', () => {
+    const { controller } = make({ contextual: NAMES });
+    const r = controller.getRendered()!;
+    expect(r.elementByPath.get(pathKey([0]))!.getAttribute('class')).toBe(VARIABLE_CLASS);
+    expect(r.elementByPath.get(pathKey([1]))!.getAttribute('class')).toBe(UNIT_CLASS);
+    expect(r.elementByPath.get(pathKey([2]))!.getAttribute('class')).toBe(CONSTANT_CLASS);
+  });
+
+  it('onvariablehover fires on entering/leaving a variable glyph, change-only; units and constants never fire', () => {
+    const events: (string | null)[] = [];
+    const { controller, container } = make({ contextual: NAMES, onvariablehover: (n) => events.push(n) });
+    const r = controller.getRendered()!;
+    const xMi = r.elementByPath.get(pathKey([0]))!;
+    const unitLabel = r.elementByPath.get(pathKey([1]))!;
+    const piMi = r.elementByPath.get(pathKey([2]))!;
+
+    xMi.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    expect(events).toEqual(['x']);
+    xMi.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); // same glyph: no refire
+    expect(events).toEqual(['x']);
+    piMi.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); // constant: never fires
+    unitLabel.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); // unit: no cross highlight
+    expect(events).toEqual(['x', null]);
+    xMi.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    expect(events).toEqual(['x', null, 'x']);
+    container.dispatchEvent(new MouseEvent('mouseleave')); // leaving the editor clears
+    expect(events).toEqual(['x', null, 'x', null]);
+  });
+
+  it('a sub glyph hovers by its projected name', () => {
+    const events: (string | null)[] = [];
+    const { controller } = make({ contextual: NAMES, onvariablehover: (n) => events.push(n) });
+    const labels = controller.getRendered()!.subLabels.get(pathKey([4]))!;
+    labels.script.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    expect(events).toEqual(['x_max']);
+  });
+
+  it('setWashedVariable washes the glyph (extra class) and clears; same value is a no-op (no rebuild)', () => {
+    const { controller } = make({ contextual: NAMES });
+    const before = controller.getRendered()!.math;
+    controller.setWashedVariable('x');
+    expect(controller.getRendered()!.elementByPath.get(pathKey([0]))!.getAttribute('class')).toBe(`${VARIABLE_CLASS} ${WASHED_CLASS}`);
+    controller.setWashedVariable('x'); // unchanged → no rebuild
+    expect(controller.getRendered()!.math).not.toBe(before); // (the first set rebuilt)
+    const afterWash = controller.getRendered()!.math;
+    controller.setWashedVariable('x');
+    expect(controller.getRendered()!.math).toBe(afterWash);
+    controller.setWashedVariable(null);
+    expect(controller.getRendered()!.elementByPath.get(pathKey([0]))!.getAttribute('class')).toBe(VARIABLE_CLASS);
+  });
+
+  it('setContextual reclassifies (and drops a hovered name that is no longer contextual)', () => {
+    const events: (string | null)[] = [];
+    const { controller } = make({ contextual: NAMES, onvariablehover: (n) => events.push(n) });
+    const xMi = controller.getRendered()!.elementByPath.get(pathKey([0]))!;
+    xMi.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    expect(events).toEqual(['x']);
+
+    controller.setContextual({ names: [] });
+    expect(controller.getRendered()!.elementByPath.get(pathKey([0]))!.getAttribute('class')).toBeNull();
+    expect(events).toEqual(['x', null]); // hovered name left the contextual set
+
+    controller.setContextual(NAMES); // back: reclassified
+    expect(controller.getRendered()!.elementByPath.get(pathKey([0]))!.getAttribute('class')).toBe(VARIABLE_CLASS);
+  });
+});

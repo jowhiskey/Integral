@@ -12,7 +12,7 @@
 
 import type { Envelope } from '../ast/json.js';
 import { toJSON } from '../ast/serialize.js';
-import type { StaticVocabulary } from '../ast/vocabulary.js';
+import type { ContextualVocabulary, StaticVocabulary } from '../ast/vocabulary.js';
 
 import { ValidationError } from '../ast/validation.js';
 
@@ -28,6 +28,7 @@ import {
   initSession,
   insertRoot as engineInsertRoot,
   insertSubscript as engineInsertSubscript,
+  nodeAt,
   redo as engineRedo,
   resolveBoundary,
   sameCaret,
@@ -46,6 +47,7 @@ import {
 } from '../engine/index.js';
 
 import { updateCaretOverlay } from './caret-overlay.js';
+import { buildClassifier, CLASSIFY_CSS, variableNameOfJson } from './classify.js';
 import { caretFromHit, hitFromMouseEvent } from './click.js';
 import { charFromCode, classifyKey, deadComposedBase, deadCompositionBase, isTypingToken, KEYMAP } from './keys.js';
 import { buildMathML, pathKey, type RenderedMath } from './mathml-dom.js';
@@ -87,6 +89,15 @@ export interface EditorControllerOptions {
    *  outer layer) — not at mount, not on a non-emptying undo, not on reset;
    *  re-fires whenever a later undo leaves the log empty again. */
   readonly onUndoExhausted?: () => void;
+  /** Contextual vocabulary: the document's defined names (variables) — drives
+   *  the glyph classification (styling seam) and the hover callback. */
+  readonly contextual?: ContextualVocabulary;
+  /** Fired (change-only) when the pointer enters/leaves a variable glyph:
+   *  the variable's name, or null on leave. Units/constants never fire. */
+  readonly onvariablehover?: (name: string | null) => void;
+  /** The variable washed from outside (e.g. a panel-row hover) — its glyphs
+   *  get the wash class. Initial value; later changes go through setWashedVariable. */
+  readonly washedVariable?: string | null;
 }
 
 const CARET_CSS = `
@@ -118,7 +129,7 @@ export function ensureCaretStyles(doc: Document): void {
   if (styledDocs.has(doc)) return;
   styledDocs.add(doc);
   const style = doc.createElement('style');
-  style.textContent = CARET_CSS;
+  style.textContent = CARET_CSS + CLASSIFY_CSS;
   doc.head.appendChild(style);
 }
 
@@ -169,6 +180,15 @@ export class EditorController {
    *  while the editor container is focused (the keydown handler already acts
    *  only while focused; the caret div now hides on blur too). */
   private focused = false;
+  /** Styling seam (2026-12-11): the contextual names (defined variables), the
+   *  washed variable, and the hover callback — host data driving the glyph
+   *  classification; plain fields, never logged, never serialized. */
+  private contextual: ContextualVocabulary | undefined;
+  private washedVariable: string | null;
+  private readonly onVariableHover?: (name: string | null) => void;
+  /** The variable name currently under the pointer (null = none) — the hover
+   *  callback fires on CHANGE only. */
+  private hoveredVariable: string | null = null;
 
   constructor(container: HTMLElement, options: EditorControllerOptions = {}) {
     this.container = container;
@@ -187,14 +207,70 @@ export class EditorController {
     this.onStateChange = options.onStateChange;
     this.onCaretChange = options.onCaretChange;
     this.onUndoExhausted = options.onUndoExhausted;
+    this.contextual = options.contextual;
+    this.washedVariable = options.washedVariable ?? null;
+    this.onVariableHover = options.onvariablehover;
     container.addEventListener('click', this.handleClick);
     container.addEventListener('keydown', this.handleKeydown);
     container.addEventListener('keyup', this.handleKeyup);
     container.addEventListener('compositionend', this.handleCompositionEnd);
     container.addEventListener('focus', this.handleFocus);
     container.addEventListener('blur', this.handleBlur);
+    container.addEventListener('mouseover', this.handleMouseOver);
+    container.addEventListener('mouseleave', this.handleMouseLeave);
     this.render();
   }
+
+  /** Replace the contextual vocabulary (the defined names) — re-renders so the
+   *  glyph classes follow; no tree/caret change, nothing logged. A hovered name
+   *  that is no longer contextual clears the hover. Same reference = no-op. */
+  setContextual(contextual: ContextualVocabulary | undefined): void {
+    if (contextual === this.contextual) return;
+    this.contextual = contextual;
+    if (this.hoveredVariable !== null && !(contextual?.names.includes(this.hoveredVariable) ?? false)) {
+      this.setHovered(null);
+    }
+    this.render();
+  }
+
+  /** Wash (or clear) one variable from outside — its glyphs get/lose the wash
+   *  class; re-render only, no tree/caret change, nothing logged. */
+  setWashedVariable(name: string | null): void {
+    if (name === this.washedVariable) return;
+    this.washedVariable = name;
+    this.render();
+  }
+
+  /** The variable name under the pointer (null = none): the deepest
+   *  uid-carrying element's node, resolved to its variable name and checked
+   *  against the contextual names. Units/constants/plain syms never qualify. */
+  private variableNameAt(event: MouseEvent): string | null {
+    if (this.rendered === null) return null;
+    const target = event.target;
+    if (!(target instanceof Element)) return null;
+    const holder = target.closest('[id]');
+    if (holder === null) return null;
+    const path = this.rendered.pathByUid.get(holder.getAttribute('id')!);
+    if (path === undefined) return null;
+    const name = variableNameOfJson(nodeAt(toJSON(this.state.root), path));
+    if (name === null) return null;
+    return this.contextual?.names.includes(name) ?? false ? name : null;
+  }
+
+  /** Fire the hover callback on change only. */
+  private setHovered(name: string | null): void {
+    if (name === this.hoveredVariable) return;
+    this.hoveredVariable = name;
+    this.onVariableHover?.(name);
+  }
+
+  private readonly handleMouseOver = (event: MouseEvent): void => {
+    this.setHovered(this.variableNameAt(event));
+  };
+
+  private readonly handleMouseLeave = (): void => {
+    this.setHovered(null);
+  };
 
   getState(): EditingState {
     return this.state;
@@ -518,7 +594,13 @@ export class EditorController {
    * (no child-level reuse), then the caret overlay is re-anchored.
    */
   render(): void {
-    const rendered = buildMathML(this.state.root, this.container.ownerDocument);
+    const rendered = buildMathML(this.state.root, this.container.ownerDocument, {
+      classify: buildClassifier({
+        vocabulary: this.state.vocabulary,
+        contextual: this.contextual,
+        washed: this.washedVariable,
+      }),
+    });
     if (this.mathEl !== null && this.mathEl.parentNode === this.container) {
       this.container.replaceChild(rendered.math, this.mathEl);
     } else {
@@ -854,5 +936,7 @@ export class EditorController {
     this.container.removeEventListener('compositionend', this.handleCompositionEnd);
     this.container.removeEventListener('focus', this.handleFocus);
     this.container.removeEventListener('blur', this.handleBlur);
+    this.container.removeEventListener('mouseover', this.handleMouseOver);
+    this.container.removeEventListener('mouseleave', this.handleMouseLeave);
   }
 }

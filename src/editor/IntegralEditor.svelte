@@ -8,19 +8,31 @@
   import { envelopeOf } from '../engine/index.js';
   import type { EditorProps } from './component-types.js';
 
-  let { envelope, vocabulary, onchange, oncaret }: EditorProps = $props();
+  let { envelope, vocabulary, contextual, onchange, oncaret, onvariablehover, washedVariable }: EditorProps = $props();
 
   let container: HTMLDivElement | undefined = $state();
+  let controller: EditorController | undefined;
 
   onMount(() => {
     if (!container) return;
-    new EditorController(container, {
+    controller = new EditorController(container, {
       envelope,
       vocabulary,
+      contextual,
+      washedVariable: washedVariable ?? null,
       onStateChange: (state) => onchange?.(envelopeOf(state)),
       onCaretChange: (caret) => oncaret?.(caret),
+      onvariablehover,
     });
     container.focus();
+  });
+
+  // Styling-seam props are live: later prop changes flow to the controller's setters.
+  $effect(() => {
+    controller?.setContextual(contextual);
+  });
+  $effect(() => {
+    controller?.setWashedVariable(washedVariable ?? null);
   });
 </script>
 

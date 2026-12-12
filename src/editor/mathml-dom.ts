@@ -94,6 +94,15 @@ export interface BareAnchor {
 export const pathKey = (path: Path): string => JSON.stringify(path);
 export const caretKey = (caret: Caret): string => JSON.stringify(caret);
 
+/** buildMathML options (additive). */
+export interface BuildMathOptions {
+  /** Optional styling-seam classifier: returns the CSS class(es) to stamp on the
+   *  node's glyph element(s) — sym <mi>, unit label <mi>, both sub label
+   *  <mi>s. Classes are attributes only, so the tags+text parity pin against
+   *  toMathML() is untouched. Omitted = no classes (the pre-seam render). */
+  readonly classify?: (node: MathNode, path: Path) => string | null;
+}
+
 /** One rendered formula: the fresh <math> element plus the UID maps. */
 export interface RenderedMath {
   /** The fresh <math> root element (empty when the formula is empty). */
@@ -158,7 +167,13 @@ let uidCounter = 0;
  * Build the MathML DOM for `root` (null = empty formula → an empty <math> element).
  * Pure DOM construction: returns a fresh tree; nothing is attached to the document.
  */
-export function buildMathML(root: MathNode | null, doc: Document): RenderedMath {
+export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMathOptions = {}): RenderedMath {
+  const classify = opts.classify ?? null;
+  /** Stamp the classifier's classes on the node's glyph element(s). */
+  const classed = (el: Element, node: MathNode, path: Path): void => {
+    const cls = classify?.(node, path);
+    if (cls !== null && cls !== undefined) el.setAttribute('class', cls);
+  };
   const uidByPath = new Map<string, string>();
   const pathByUid = new Map<string, Path>();
   const elementByPath = new Map<string, Element>();
@@ -320,6 +335,7 @@ export function buildMathML(root: MathNode | null, doc: Document): RenderedMath 
       case 'sym': {
         const mi = el('mi');
         mi.textContent = (node as SymbolNode).name;
+        classed(mi, node, path);
         return own(path, [mi], mi);
       }
       case 'op': {
@@ -457,6 +473,8 @@ export function buildMathML(root: MathNode | null, doc: Document): RenderedMath 
         script.textContent = sub.sub === '' ? EMPTY_SLOT_TEXT : sub.sub;
         msub.appendChild(base);
         msub.appendChild(script);
+        classed(base, node, path);
+        classed(script, node, path);
         subLabels.set(pathKey(path), { base, script });
         return own(path, [msub], msub);
       }
@@ -472,6 +490,7 @@ export function buildMathML(root: MathNode | null, doc: Document): RenderedMath 
         }
         const label = el('mi');
         label.setAttribute('mathvariant', 'normal');
+        classed(label, node, path);
         if (unit.unit === '') {
           // empty unit string: no separator, empty upright mi
           frag.push(label);
