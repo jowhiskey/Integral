@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defaultStaticVocabulary, fromJSON } from '../src/ast/index.js';
 import { isEvaluable } from '../src/ast/evaluable.js';
 import { EditorController, ensureCaretStyles } from '../src/editor/controller.js';
-import { candidatesFor, MIN_PREFIX, suggestionPrefix } from '../src/editor/suggest.js';
+import { candidatesFor, MIN_PREFIX, SUGGEST_CSS, suggestionPrefix } from '../src/editor/suggest.js';
 import { initSession, insertSuggestion } from '../src/engine/index.js';
 import { stubRects } from './editor-support.js';
 
@@ -170,9 +170,10 @@ describe('EditorController: band trigger + three-stage confirm', () => {
     expect(controller.getEnvelope().root).toEqual(sym('mmyVariable'));
     expect(controller.getState().caret).toEqual({ kind: 'token', path: [], index: 11 });
 
-    // Esc path on a fresh band
-    const c2 = make({ v: 1, root: sym('mm') });
-    c2.controller.placeCaret({ kind: 'token', path: [], index: 2 });
+    // Esc path on a fresh band (opened by typing, not by placement)
+    const c2 = make({ v: 1, root: null });
+    press(c2.container, 'm');
+    press(c2.container, 'm');
     expect(c2.controller.suggestionOpen()).toBe(true);
     const ev = press(c2.container, 'Escape');
     expect(ev.defaultPrevented).toBe(true);
@@ -181,7 +182,7 @@ describe('EditorController: band trigger + three-stage confirm', () => {
     expect(document.activeElement).toBe(c2.container); // no commit-blur
   });
 
-  it('the guard runs BEFORE the S-051 leave-settle: confirming a unit after a number inserts the valueless unit, the run is not pre-converted', () => {
+  it('the guard runs BEFORE the S-051 leave-settle; confirming a unit after a number MERGES the pair (no placeholder □): unit{5, mm} in one op', () => {
     const { controller, container } = make({ v: 1, root: null });
     press(container, '5');
     press(container, 'm');
@@ -198,15 +199,12 @@ describe('EditorController: band trigger + three-stage confirm', () => {
     press(container, 'ArrowUp'); // wrap to the last entry
     press(container, 'ArrowDown'); // back to 0 = the exact "mm" unit match
     press(container, 'Enter');
-    expect(controller.getEnvelope().root).toEqual({
-      type: 'op',
-      op: 'multiply',
-      args: [{ type: 'num', value: 5 }, { type: 'unit', value: null, unit: 'mm' }],
-      implicit: true,
-    });
-    expect(controller.getState().caret).toEqual({ kind: 'slot', path: [1], slot: 'value' }); // the □ value slot
+    // owner ruling 2026-12-12: same behaviour as normal unit settling — the
+    // [num, sym] implicit pair becomes the valued unit, no dangling □
+    expect(controller.getEnvelope().root).toEqual({ type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' });
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [], index: 2 }); // the unit label's end
     expect(controller.suggestionOpen()).toBe(false);
-    controller.undo(); // ONE undo unit removes the whole insert
+    controller.undo(); // ONE undo unit removes the whole merge
     expect(controller.getEnvelope().root).toEqual({
       type: 'op',
       op: 'multiply',
@@ -215,7 +213,7 @@ describe('EditorController: band trigger + three-stage confirm', () => {
     });
   });
 
-  it('typing extends the prefix and repaints; a non-matching extension closes the band; arrows are consumed while open', () => {
+  it('typing extends the prefix and repaints; a non-matching extension closes the band; ←/→ cancel the band and still move the caret', () => {
     const { controller, container, band } = make({ v: 1, root: null });
     press(container, 's');
     press(container, 'i'); // prefix "si" — several matches, band with a count
@@ -223,9 +221,13 @@ describe('EditorController: band trigger + three-stage confirm', () => {
     expect(visible(band)).toBe(true);
     expect(band.textContent).toContain('Tab for');
     const left = press(container, 'ArrowLeft');
-    expect(left.defaultPrevented).toBe(true);
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: [], index: 2 }); // caret did NOT move
-    press(container, 'n'); // prefix "sin" — band repaints, still open
+    expect(left.defaultPrevented).toBe(true); // consumed by the ordinary move path
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [], index: 1 }); // the caret DID move
+    expect(controller.suggestionOpen()).toBe(false); // the band cancelled
+    press(container, 'ArrowRight'); // back to the token end — movement never reopens the band
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [], index: 2 });
+    expect(controller.suggestionOpen()).toBe(false);
+    press(container, 'n'); // prefix "sin" — an edit reopens the band, repaints
     expect(controller.suggestionOpen()).toBe(true);
     expect(band.textContent).toContain('suggestions');
     press(container, 'z'); // "sinz" matches nothing
@@ -287,5 +289,184 @@ describe('valueless unit (owner ruling 2026-12-12: dangling unit declines evalua
     expect(isEvaluable(ok)).toBe(true);
     const result = (ok.toMathNode() as unknown as { compile: () => { evaluate: () => unknown } }).compile().evaluate();
     expect((result as { type: string }).type).toBe('Unit'); // 5 mm × 1 cm resolves to a mathjs Unit
+  });
+});
+
+describe('fixing round 2026-12-12 (owner live check): trigger provenance, keys, mouse', () => {
+  it('a caret placement (mount seed or click) NEVER opens the band', () => {
+    const { controller } = make({ v: 1, root: sym('mm') });
+    expect(controller.suggestionOpen()).toBe(false); // mount render: no band
+    controller.placeCaret({ kind: 'token', path: [], index: 2 });
+    expect(controller.suggestionOpen()).toBe(false); // click placement: still no band
+  });
+
+  it('Backspace reopens the band while the caret never left the symbol (mmy → mm)', () => {
+    const { controller, container } = make({ v: 1, root: null }, { contextual: { names: ['mmyVariable'] } });
+    press(container, 'm');
+    press(container, 'm');
+    press(container, 'y'); // "mmy" matches mmyVariable
+    expect(controller.suggestionOpen()).toBe(true);
+    press(container, 'Backspace'); // "mmy" → "mm" — the caret never left the symbol
+    expect(controller.getEnvelope().root).toEqual(sym('mm'));
+    expect(controller.suggestionOpen()).toBe(true); // prefix "mm" reopens
+  });
+
+  it('a click away and back burns the token: Backspace no longer opens the band', () => {
+    const root = { type: 'op', op: 'add', args: [sym('mmy'), sym('b')] } as const;
+    const { controller, container } = make({ v: 1, root }, { contextual: { names: ['mmyVariable'] } });
+    controller.placeCaret({ kind: 'token', path: [0], index: 3 }); // click into the symbol
+    expect(controller.suggestionOpen()).toBe(false); // placement never opens
+    press(container, 'z'); // edit in the symbol: "mmyz" — the band-eligible token is now [0]
+    expect(controller.getEnvelope().root).toEqual({ type: 'op', op: 'add', args: [sym('mmyz'), sym('b')] });
+    expect(controller.suggestionOpen()).toBe(false); // "mmyz" matches nothing
+    controller.placeCaret({ kind: 'row', path: [], index: 1 }); // click away to the seam
+    expect(controller.suggestionOpen()).toBe(false);
+    controller.placeCaret({ kind: 'token', path: [0], index: 4 }); // back into the same symbol
+    expect(controller.suggestionOpen()).toBe(false);
+    press(container, 'Backspace'); // "mmyz" → "mmy" — the caret HAD left the symbol
+    expect(controller.getEnvelope().root).toEqual({ type: 'op', op: 'add', args: [sym('mmy'), sym('b')] });
+    expect(controller.suggestionOpen()).toBe(false); // burned: "mmy" would match, but stays closed
+  });
+
+  it('Space cancels the band and still does its ordinary job (arm the gap boundary)', () => {
+    const { controller, container, band } = make({ v: 1, root: null });
+    press(container, 'm');
+    press(container, 'm');
+    expect(controller.suggestionOpen()).toBe(true);
+    const ev = press(container, ' ');
+    expect(controller.suggestionOpen()).toBe(false);
+    expect(visible(band)).toBe(false);
+    expect(ev.defaultPrevented).toBe(true); // handled by the ordinary type path, not swallowed
+    expect(controller.getEnvelope().root).toEqual(sym('mm')); // the gap arms — nothing logged
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [], index: 2, boundary: true });
+  });
+
+  it('the band and box are mouse-operable: band click = Tab, hover selects a row, row click confirms it', () => {
+    // single match: a band click confirms directly
+    const a = make({ v: 1, root: null });
+    press(a.container, 'p');
+    press(a.container, 'h');
+    press(a.container, 'i');
+    expect(a.controller.suggestionOpen()).toBe(true);
+    expect(visible(a.box)).toBe(false);
+    a.band.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(a.controller.getEnvelope().root).toEqual(sym('phi'));
+    expect(a.controller.suggestionOpen()).toBe(false);
+
+    // multiple matches: band click opens the box, hover selects, row click confirms
+    const b = make({ v: 1, root: null }, { contextual: { names: ['mmyVariable'] } });
+    press(b.container, 'm');
+    press(b.container, 'm');
+    b.band.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(visible(b.box)).toBe(true);
+    const entries = () => [...b.box.children] as HTMLElement[];
+    expect(entries()[0].classList.contains('selected')).toBe(true);
+    entries()[1].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    expect(entries()[1].classList.contains('selected')).toBe(true);
+    expect(entries()[0].classList.contains('selected')).toBe(false);
+    entries()[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    // row 0 = the exact "mm" unit match; no value precedes → valueless unit, caret in the □ slot
+    expect(b.controller.getEnvelope().root).toEqual({ type: 'unit', value: null, unit: 'mm' });
+    expect(b.controller.getState().caret).toEqual({ kind: 'slot', path: [], slot: 'value' });
+    expect(b.controller.suggestionOpen()).toBe(false);
+    // the overlay click never reached the container's caret-placement handler
+    expect(b.controller.getState().caret).toEqual({ kind: 'slot', path: [], slot: 'value' });
+  });
+
+  it('the overlay CSS is clickable: cursor pointer, no pointer-events:none', () => {
+    ensureCaretStyles(document);
+    expect(SUGGEST_CSS).not.toContain('pointer-events: none');
+    expect(SUGGEST_CSS).toContain('cursor: pointer');
+  });
+});
+
+describe('fixing round 2026-12-12: quadratic/cubic units are AST superscripts (pow of the base unit)', () => {
+  it('candidatesFor: mm2/mm3 insert pow(unit(mm), num) with the value-slot caret via base; plain mm stays flat', () => {
+    const cs = candidatesFor('mm2', defaultStaticVocabulary);
+    const u = cs.find((c) => c.label === 'mm2')!;
+    expect(u.kind).toBe('unit');
+    expect(u.node).toEqual({
+      type: 'pow',
+      base: { type: 'unit', value: null, unit: 'mm' },
+      exp: { type: 'num', value: 2 },
+    });
+    expect(u.caret).toEqual({ at: 'slot', slot: 'value', via: 'base' });
+    const u3 = candidatesFor('mm3', defaultStaticVocabulary).find((c) => c.label === 'mm3')!;
+    expect(u3.node).toEqual({
+      type: 'pow',
+      base: { type: 'unit', value: null, unit: 'mm' },
+      exp: { type: 'num', value: 3 },
+    });
+    const mm = candidatesFor('mm', defaultStaticVocabulary).find((c) => c.label === 'mm')!;
+    expect(mm.node).toEqual({ type: 'unit', value: null, unit: 'mm' });
+    expect(mm.caret).toEqual({ at: 'slot', slot: 'value' });
+  });
+
+  it('confirming mm2 after a value merges into pow(unit{5, mm}, 2) — one op, caret at the base label end', () => {
+    const { controller, container, box } = make({ v: 1, root: null });
+    press(container, '5');
+    press(container, 'm');
+    press(container, 'm');
+    press(container, 'Tab'); // box open
+    const rows = [...box.children] as HTMLElement[];
+    const i = rows.findIndex((r) => r.textContent!.includes('mm2'));
+    expect(i).toBeGreaterThan(-1);
+    rows[i].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(controller.getEnvelope().root).toEqual({
+      type: 'pow',
+      base: { type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' },
+      exp: { type: 'num', value: 2 },
+    });
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: ['base'], index: 2 });
+    controller.undo();
+    expect(controller.getEnvelope().root).toEqual({
+      type: 'op',
+      op: 'multiply',
+      args: [{ type: 'num', value: 5 }, sym('mm')],
+      implicit: true,
+    });
+  });
+
+  it('a pow of a valueless unit is fromJSON-valid, declines evaluation while dangling, folds to a Unit once valued', () => {
+    const dangling = fromJSON(
+      { v: 1, root: { type: 'pow', base: { type: 'unit', value: null, unit: 'mm' }, exp: { type: 'num', value: 2 } } } as never,
+      defaultStaticVocabulary,
+    )!;
+    expect(dangling).not.toBeNull();
+    expect(isEvaluable(dangling)).toBe(false);
+    expect(() => dangling.toMathNode()).toThrow();
+    const valued = fromJSON(
+      { v: 1, root: { type: 'pow', base: { type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' }, exp: { type: 'num', value: 2 } } } as never,
+      defaultStaticVocabulary,
+    )!;
+    expect(isEvaluable(valued)).toBe(true);
+    const res = (valued.toMathNode() as unknown as { compile: () => { evaluate: () => unknown } }).compile().evaluate() as { type: string };
+    expect(res.type).toBe('Unit'); // (5 mm)^2
+  });
+
+  it('insertSuggestion: the via-slot caret lands inside the pow base unit value slot; a left value merges (one op); without a pair the insert stays valueless', () => {
+    const powNode = { type: 'pow', base: { type: 'unit', value: null, unit: 'mm' }, exp: { type: 'num', value: 2 } } as const;
+    const solo = initSession({ v: 1, root: sym('mm2') });
+    const s0 = { ...solo, caret: { kind: 'token', path: [], index: 3 } as never };
+    const n0 = insertSuggestion(s0, powNode as never, { at: 'slot', slot: 'value', via: 'base' });
+    expect(n0.root!.toJSON()).toEqual(powNode);
+    expect(n0.caret).toEqual({ kind: 'slot', path: ['base'], slot: 'value' });
+    expect(n0.log.length).toBe(1);
+
+    const pair = initSession({
+      v: 1,
+      root: { type: 'op', op: 'multiply', args: [{ type: 'num', value: 5 }, sym('mm')], implicit: true },
+    });
+    const s1 = { ...pair, caret: { kind: 'token', path: [1], index: 2 } as never };
+    const n1 = insertSuggestion(s1, { type: 'unit', value: null, unit: 'cm' } as never, { at: 'slot', slot: 'value' });
+    expect(n1.root!.toJSON()).toEqual({ type: 'unit', value: { type: 'num', value: 5 }, unit: 'cm' });
+    expect(n1.caret).toEqual({ kind: 'token', path: [], index: 2 });
+    expect(n1.log.length).toBe(1);
+
+    const solo2 = initSession({ v: 1, root: sym('mm') });
+    const s2 = { ...solo2, caret: { kind: 'token', path: [], index: 2 } as never };
+    const n2 = insertSuggestion(s2, { type: 'unit', value: null, unit: 'mm' } as never, { at: 'slot', slot: 'value' });
+    expect(n2.root!.toJSON()).toEqual({ type: 'unit', value: null, unit: 'mm' });
+    expect(n2.caret).toEqual({ kind: 'slot', path: [], slot: 'value' });
   });
 });

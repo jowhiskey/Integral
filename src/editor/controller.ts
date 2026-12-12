@@ -200,6 +200,18 @@ export class EditorController {
   /** Set by a confirm so the post-insert render does not immediately reopen
    *  the band on the fresh token's own text; consumed by the next refresh. */
   private suppressSuggest = false;
+  /** Band trigger provenance (owner ruling 2026-12-12): the band opens ONLY
+   *  from a text edit (typing/Backspace/Delete) whose caret still sits in the
+   *  symbol token that edit session is in. `editCarry` is set by the editing
+   *  key handlers and consumed by the next refresh (a placement clears it);
+   *  `suggestToken` is the path-key of that token, `suggestFresh` records
+   *  that the caret has not left it since — any placement away from it burns
+   *  it. Consequences: a caret click placement NEVER opens the band, and a
+   *  Backspace reopens it only while the caret never left the symbol
+   *  (typing mmi then backspacing to mm opens; leaving and returning does not). */
+  private editCarry = false;
+  private suggestToken: string | null = null;
+  private suggestFresh = false;
 
   constructor(container: HTMLElement, options: EditorControllerOptions = {}) {
     this.container = container;
@@ -235,6 +247,9 @@ export class EditorController {
     container.addEventListener('blur', this.handleBlur);
     container.addEventListener('mouseover', this.handleMouseOver);
     container.addEventListener('mouseleave', this.handleMouseLeave);
+    this.bandDiv.addEventListener('click', this.handleSuggestClick);
+    this.boxDiv.addEventListener('click', this.handleSuggestClick);
+    this.boxDiv.addEventListener('mouseover', this.handleSuggestRowHover);
     this.render();
   }
 
@@ -299,15 +314,39 @@ export class EditorController {
   }
 
   /** Recompute the suggestion state from (tree, caret) — called after every
-   *  render and every caret placement. Closes the UI when there is no
-   *  ≥MIN_PREFIX-char symbol prefix or no match. */
+   *  render and every caret placement. Closes the UI when the change was not
+   *  a text edit in a still-fresh symbol token (owner ruling 2026-12-12: only
+   *  typing/Backspace can open the band, never a caret placement), when there
+   *  is no ≥MIN_PREFIX-char symbol prefix, or when there is no match. */
   private refreshSuggestions(): void {
     if (this.suppressSuggest) {
       this.suppressSuggest = false;
       this.closeSuggest();
       return;
     }
-    const prefix = suggestionPrefix(toJSON(this.state.root), this.state.caret);
+    const fromEdit = this.editCarry;
+    this.editCarry = false;
+    const caret = this.state.caret;
+    const tokenKey = caret.kind === 'token' && caret.label === undefined ? pathKey(caret.path) : null;
+    if (!fromEdit) {
+      this.closeSuggest(); // clicks / arrows / Home-End / seed never open the band
+      return;
+    }
+    if (tokenKey === null) {
+      this.suggestToken = null;
+      this.suggestFresh = false;
+      this.closeSuggest();
+      return;
+    }
+    if (this.suggestToken !== tokenKey) {
+      this.suggestToken = tokenKey;
+      this.suggestFresh = true;
+    }
+    if (!this.suggestFresh) {
+      this.closeSuggest(); // the caret left the symbol since the last edit there
+      return;
+    }
+    const prefix = suggestionPrefix(toJSON(this.state.root), caret);
     if (prefix === null) {
       this.closeSuggest();
       return;
@@ -374,8 +413,10 @@ export class EditorController {
   /** One keydown while the suggestion UI is open. Returns true when
    *  consumed: Esc dismisses; Tab/Enter confirm (box open → the selected
    *  match; band with a single match → it directly; band with several →
-   *  opens the box); ↑↓ navigate an open box (wrap-around); all four arrows
-   *  are consumed while the band is open so the caret/prefix stays put. */
+   *  opens the box); ↑↓ navigate an open box (wrap-around). NOT consumed
+   *  (owner ruling 2026-12-12): Space cancels the band and falls through to
+   *  the ordinary gap insertion, and ←/→ cancel the band and fall through to
+   *  the ordinary caret movement. */
   private handleSuggestKey(event: KeyboardEvent): boolean {
     const s = this.suggest!;
     const key = event.key;
@@ -396,9 +437,21 @@ export class EditorController {
       }
       return true;
     }
-    if (key === 'ArrowUp' || key === 'ArrowDown' || key === 'ArrowLeft' || key === 'ArrowRight') {
+    if (key === ' ') {
+      // Space inserts the gap as usual — the band cancels and stays closed
+      // across the arming render; the key itself is not consumed here.
+      this.suppressSuggest = true;
+      this.closeSuggest();
+      return false;
+    }
+    if (key === 'ArrowLeft' || key === 'ArrowRight') {
+      // Horizontal arrows cancel the band and move the caret normally.
+      this.closeSuggest();
+      return false;
+    }
+    if (key === 'ArrowUp' || key === 'ArrowDown') {
       event.preventDefault();
-      if (s.boxOpen && (key === 'ArrowUp' || key === 'ArrowDown')) {
+      if (s.boxOpen) {
         const n = s.matches.length;
         const selected = (s.selected + (key === 'ArrowDown' ? 1 : -1) + n) % n;
         this.suggest = { ...s, selected };
@@ -408,6 +461,50 @@ export class EditorController {
     }
     return false;
   }
+
+  /** Mouse path (owner ruling 2026-12-12): the band/box are clickable — a band
+   *  click behaves like Tab (single match confirms, several open the box), a
+   *  box-row click confirms that row. The click is stopped so the
+   *  container's caret-placement click handler never fires. */
+  private readonly handleSuggestClick = (event: MouseEvent): void => {
+    event.preventDefault();
+    event.stopPropagation();
+    const s = this.suggest;
+    if (s === null) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const row = target.closest('.integral-suggest-entry');
+    if (row !== null && this.boxDiv.contains(row)) {
+      const i = Number((row as HTMLElement).dataset.index);
+      if (Number.isInteger(i) && i >= 0 && i < s.matches.length) this.confirmSuggestion(s.matches[i]);
+      return;
+    }
+    if (target.closest('.integral-suggest-band') === this.bandDiv) {
+      if (s.boxOpen) {
+        this.confirmSuggestion(s.matches[s.selected] ?? s.matches[0]);
+      } else if (s.matches.length === 1) {
+        this.confirmSuggestion(s.matches[0]);
+      } else {
+        this.suggest = { ...s, boxOpen: true, selected: 0 };
+        this.paintSuggest();
+      }
+    }
+  };
+
+  /** Hovering a box row selects it (the click then confirms it). */
+  private readonly handleSuggestRowHover = (event: MouseEvent): void => {
+    const s = this.suggest;
+    if (s === null || !s.boxOpen) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const row = target.closest('.integral-suggest-entry');
+    if (row === null) return;
+    const i = Number((row as HTMLElement).dataset.index);
+    if (Number.isInteger(i) && i !== s.selected && i >= 0 && i < s.matches.length) {
+      this.suggest = { ...s, selected: i };
+      this.paintSuggest();
+    }
+  };
 
   /** Confirm one suggestion: one insertSuggestion op = one undo unit; the
    *  band closes and stays closed across the post-insert render (the fresh
@@ -435,9 +532,22 @@ export class EditorController {
     this.onStateChange?.(this.state);
   }
 
+  /** Placement provenance bookkeeping (owner ruling 2026-12-12), shared by
+   *  setCaretState and the direct move path: a placement never opens the band
+   *  (it supersedes any pending edit carry), and leaving the band-eligible
+   *  token burns it until the caret re-enters via a fresh edit. */
+  private notePlacement(caret: Caret): void {
+    this.editCarry = false;
+    const key = caret.kind === 'token' && caret.label === undefined ? pathKey(caret.path) : null;
+    if (key !== this.suggestToken) this.suggestFresh = false;
+  }
+
   /** Pure caret placement (movement/clicks): no log entry, overlay re-anchor
-   *  only (no MathML rebuild), notify. */
+   *  only (no MathML rebuild), notify. A placement never opens the suggestion
+   *  band, and it burns the band-eligible token when the caret leaves it
+   *  (owner ruling 2026-12-12). */
   private setCaretState(caret: Caret): void {
+    this.notePlacement(caret);
     this.state = { root: this.state.root, caret, log: this.state.log, redo: this.state.redo, vocabulary: this.state.vocabulary };
     this.updateCaret();
     this.refreshSuggestions();
@@ -553,6 +663,9 @@ export class EditorController {
     this.lastAction = 'other';
     this.lastRejection = null;
     this.suppressSuggest = false;
+    this.editCarry = false;
+    this.suggestToken = null;
+    this.suggestFresh = false;
     this.closeSuggest();
     this.commitState(next);
   }
@@ -644,6 +757,7 @@ export class EditorController {
    *  no-op changes nothing; a rejected decision (typed EngineError) is a
    *  no-op, never thrown to the DOM. */
   private backspaceKey(ctrl: boolean, confirm: Path | null): void {
+    this.editCarry = true; // a Backspace can (re)open the band if the caret never left the symbol
     this.lastAction = 'other'; // Backspace is a non-typing action — it closes the run (U1)
     const decision = this.tryEngine(() =>
       decideBackspace(toJSON(this.state.root), this.state.caret, {
@@ -671,6 +785,7 @@ export class EditorController {
    *  confirming Del (the armed target passed back through opts) deletes the
    *  structure WITH its content. At most one op = one log entry. */
   private deleteKey(ctrl: boolean, confirm: Path | null): void {
+    this.editCarry = true;
     this.lastAction = 'other'; // Delete is a non-typing action — it closes the run (U1)
     const decision = this.tryEngine(() =>
       decideDelete(toJSON(this.state.root), this.state.caret, {
@@ -899,9 +1014,11 @@ export class EditorController {
   private readonly handleKeydown = (event: KeyboardEvent): void => {
     if (this.container.ownerDocument.activeElement !== this.container) return; // only while focused
     // Suggestion guard (T9, ruled 2026-12-12): while the band/box is open,
-    // Tab/Enter/Escape/arrows belong to it — consumed BEFORE the S-051
+    // Tab/Enter/Escape/↑↓ belong to it — consumed BEFORE the S-051
     // leave-settle and the K2/K3 commit, so a confirm reaches the editor
-    // instead of converting the letter run or committing+blurring.
+    // instead of converting the letter run or committing+blurring. Space
+    // and ←/→ are NOT consumed: they cancel the band and do their ordinary
+    // job (gap insertion / caret movement).
     if (this.suggest !== null && this.handleSuggestKey(event)) return;
     this.settleIfLeaving(event); // S-051: leaving fires the conversion first
     // D5: any input that is not the confirming BS clears the armed highlight
@@ -1034,6 +1151,7 @@ export class EditorController {
       if (dir === 'left' || dir === 'right') {
         this.vmem = wipeSideways(toJSON(this.state.root), caret, next.caret, this.vmem);
       }
+      this.notePlacement(next.caret); // a move is a placement: it never opens the band
       this.state = next;
       this.updateCaret();
       this.onCaretChange?.(next.caret);
@@ -1063,6 +1181,7 @@ export class EditorController {
    *  fromJSON gate (session-5 rider) is classified into lastRejection —
    *  reported, still a no-op on the tree. */
   private typeKey(token: TypedToken): void {
+    this.editCarry = true; // typing is the band's (only) trigger channel
     const typingClass = isTypingToken(token);
     // OA-undo-units (2026-12-05): a pair birth (a letter into a number, a
     // digit at a symbol's start) is a run BOUNDARY — the symbol run becomes
@@ -1101,5 +1220,8 @@ export class EditorController {
     this.container.removeEventListener('blur', this.handleBlur);
     this.container.removeEventListener('mouseover', this.handleMouseOver);
     this.container.removeEventListener('mouseleave', this.handleMouseLeave);
+    this.bandDiv.removeEventListener('click', this.handleSuggestClick);
+    this.boxDiv.removeEventListener('click', this.handleSuggestClick);
+    this.boxDiv.removeEventListener('mouseover', this.handleSuggestRowHover);
   }
 }

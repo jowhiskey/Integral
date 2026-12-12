@@ -131,8 +131,26 @@ export function candidatesFor(
       out.push({ kind: 'constant', label: name, node: { type: 'sym', name }, caret: { at: 'token-end' } });
     }
   }
+  const unitSet = new Set(vocabulary.units);
   for (const unit of vocabulary.units) {
-    if (unit.startsWith(prefix)) {
+    if (!unit.startsWith(prefix)) continue;
+    // Area/volume forms (mm2, mm3, ...): the trailing digits are an EXPONENT,
+    // not label text — the confirm inserts a pow of the base unit (mm² as AST),
+    // never a flat "mm2" label (owner ruling 2026-12-12). The list label stays
+    // the plain unit string for now.
+    const m = /^(\p{L}+)(\d+)$/u.exec(unit);
+    if (m !== null && unitSet.has(m[1])) {
+      out.push({
+        kind: 'unit',
+        label: unit,
+        node: {
+          type: 'pow',
+          base: { type: 'unit', value: null, unit: m[1] },
+          exp: { type: 'num', value: Number(m[2]) },
+        },
+        caret: { at: 'slot', slot: 'value', via: 'base' },
+      });
+    } else {
       out.push({ kind: 'unit', label: unit, node: { type: 'unit', value: null, unit }, caret: { at: 'slot', slot: 'value' } });
     }
   }
@@ -210,6 +228,7 @@ export function paintSuggestBox(doc: Document, box: HTMLElement, state: SuggestU
   state.matches.forEach((m, i) => {
     const row = doc.createElement('div');
     row.className = `integral-suggest-entry ${kindClass(m.kind)}${i === state.selected ? ' selected' : ''}`;
+    row.dataset.index = String(i); // the click/hover handlers confirm/select by index
     if (m.icon !== undefined) row.appendChild(iconSpan(doc, m.icon));
     const name = doc.createElement('span');
     name.className = 'integral-suggest-name';
@@ -227,14 +246,15 @@ export function paintSuggestBox(doc: Document, box: HTMLElement, state: SuggestU
  *  Geometry follows the Penpot frames (2px radius, 1px border, tab icon +
  *  "Tab for" hint, kind pill / entry list, selected row tinted by kind);
  *  colors come from the host's custom properties with Integral's fallbacks.
- *  The overlays are pointer-transparent: the keyboard path owns them this
- *  session (the mouse palette is the separate surface). */
+ *  The overlays are CLICKABLE (owner ruling 2026-12-12): band click = Tab,
+ *  box-row click = confirm that row, hover selects — cursor: pointer. */
 export const SUGGEST_CSS = `
 .integral-suggest-band, .integral-suggest-box {
   position: absolute;
   z-index: 101;
-  pointer-events: none;
   display: none;
+  cursor: pointer;
+  user-select: none;
   background: ${cssVar('surface-panel')};
   border: 1px solid ${cssVar('border-default')};
   border-radius: 2px;

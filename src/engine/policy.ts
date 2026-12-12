@@ -1776,10 +1776,56 @@ export function insertSubscript(state: EditingState): EditingState {
  *  fn's first argument, a sub label, or the whole-structure after-station. */
 export type SuggestionCaret =
   | { readonly at: 'token-end' }
-  | { readonly at: 'slot'; readonly slot: SlotName }
+  | { readonly at: 'slot'; readonly slot: SlotName; /** Descend into this slot first (a pow's base unit's value slot). */ readonly via?: SlotName }
   | { readonly at: 'arg' }
   | { readonly at: 'label'; readonly label: SubLabel; readonly index?: number }
   | { readonly at: 'node-end' };
+
+/** The [num, sym] implicit pair the token station sits in as its RIGHT cell
+ *  — the same shape settleUnits converts — or null (not a cell, not index 1,
+ *  not an implicit 2-row, left not a number, right not a symbol, sub label). */
+function valuePairAt(env: Envelope, station: TokenStation): { readonly value: NodeJson; readonly pairPath: Path } | null {
+  const ref = station.ref;
+  if (ref.at !== 'cell' || ref.index !== 1 || station.label !== undefined) return null;
+  const row = nodeAt(env, ref.path);
+  if (row === null || !rowImplicit(row)) return null;
+  const args = rowArgs(row);
+  if (args.length !== 2) return null;
+  const [a, b] = args;
+  if (a === null || a.type !== 'num' || b === null || b.type !== 'sym') return null;
+  return { value: a, pairPath: ref.path };
+}
+
+/** Fold a left-adjacent value into a valueless-unit suggestion node: a plain
+ *  unit takes the value directly; a pow (the mm2 form) takes it in its base
+ *  unit. The caret lands at the unit label's end (the settle's mapping).
+ *  Anything else returns null — the caller inserts the node as-is. */
+function mergedUnitInsert(
+  env: Envelope,
+  station: TokenStation,
+  node: NodeJson,
+): { readonly node: NodeJson; readonly pairPath: Path; readonly caret: Caret } | null {
+  const pair = valuePairAt(env, station);
+  if (pair === null) return null;
+  if (node.type === 'unit' && node.value === null && node.unit !== '') {
+    return {
+      node: { type: 'unit', value: pair.value, unit: node.unit },
+      pairPath: pair.pairPath,
+      caret: { kind: 'token', path: pair.pairPath, index: node.unit.length },
+    };
+  }
+  if (
+    node.type === 'pow' && node.exp !== null && node.base !== null &&
+    node.base.type === 'unit' && node.base.value === null && node.base.unit !== ''
+  ) {
+    return {
+      node: { type: 'pow', base: { type: 'unit', value: pair.value, unit: node.base.unit }, exp: node.exp },
+      pairPath: pair.pairPath,
+      caret: { kind: 'token', path: [...pair.pairPath, 'base'], index: node.base.unit.length },
+    };
+  }
+  return null;
+}
 
 /**
  * Suggestion insertion (the T9 keyboard path's confirm): the typed prefix
@@ -1802,7 +1848,7 @@ export function insertSuggestion(state: EditingState, node: NodeJson, caret: Sug
       case 'token-end':
         return { kind: 'token', path: base, index: tokenText(node).length };
       case 'slot':
-        return { kind: 'slot', path: base, slot: caret.slot };
+        return { kind: 'slot', path: caret.via !== undefined ? [...base, caret.via] : base, slot: caret.slot };
       case 'arg':
         return { kind: 'row', path: [...base, 0], index: 0 };
       case 'label':
@@ -1813,8 +1859,18 @@ export function insertSuggestion(state: EditingState, node: NodeJson, caret: Sug
   };
   const station = stationOf(env, state.caret);
   switch (station.kind) {
-    case 'tok':
+    case 'tok': {
+      // A valueless-unit confirm (or a pow of one — the mm2 form) directly
+      // right of a value cell merges exactly like the S-051 settle: the
+      // [num, sym] implicit pair becomes unit{value: num, unit} (or the pow
+      // of it) in ONE place op — no dangling □ in front of a value that
+      // already exists (owner ruling 2026-12-12).
+      const merged = mergedUnitInsert(env, station, node);
+      if (merged !== null) {
+        return place(ctx, merged.node, replacePosOf(refOfPath(merged.pairPath)), merged.caret);
+      }
       return place(ctx, node, replacePosOf(station.ref), caretAt(station.path));
+    }
     case 'void':
       return place(ctx, node, posOf(station.ref), caretAt(pathOf(station.ref)));
     case 'after': {
