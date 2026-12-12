@@ -13,6 +13,8 @@ export const FALLBACK_TOKENS = {
   'unit-text': '#5c3178',
   'unit-tint': '#efe6f5',
   'constant-text': '#2f3237',
+  'danger-text': '#c0261f',
+  'danger-tint': '#fdecea',
   'surface-panel': '#ffffff',
   'surface-hover': 'rgba(0, 0, 0, 0.05)',
   'border-default': '#cecece',

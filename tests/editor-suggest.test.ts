@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-// Suggestion band + box (T9 keyboard path, ruled 2026-12-12): prefix
-// extraction, candidate matching, the three-stage confirm (single match →
-// Tab inserts directly; multiple → Tab opens the box, ↑↓ navigate,
-// Enter/Tab inserts, Esc dismisses), the key guard atop handleKeydown, one-op
-// inserts, and the valueless-unit pin.
+// Suggestion band + box (T9 keyboard path, ruled 2026-12-12; amended fixing
+// round 3): prefix extraction, candidate matching, the three-stage confirm
+// (single match → Tab inserts directly; multiple → Tab opens the box, ↑↓
+// navigate, Tab inserts, Esc dismisses; ENTER IGNORES the band and commits),
+// the key guard atop handleKeydown, one-op inserts, and the valueless-unit pin.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -136,7 +136,7 @@ describe('EditorController: band trigger + three-stage confirm', () => {
     expect(controller.getEnvelope().root).toBeNull();
   });
 
-  it('multiple matches: Tab opens the box, ↑↓ navigate (wrap), Enter inserts the selected match; Esc dismisses without committing', () => {
+  it('multiple matches: Tab opens the box, ↑↓ navigate (wrap), Tab inserts the selected match; Esc dismisses without committing', () => {
     const { controller, container, band, box } = make(
       { v: 1, root: null },
       { contextual: { names: ['mmyVariable'] } },
@@ -161,8 +161,8 @@ describe('EditorController: band trigger + three-stage confirm', () => {
     const last = entries().length - 1;
     expect(entries()[last].classList.contains('selected')).toBe(true);
     expect(entries()[last].textContent).toContain('mmyVariable'); // the variable sorts last
-    press(container, 'Enter');
-    expect(document.activeElement).toBe(container); // Enter consumed, no blur
+    press(container, 'Tab'); // Tab confirms the selected (wrapped) entry
+    expect(document.activeElement).toBe(container); // Tab consumed, no blur
     // the selected (last, wrapped) entry was inserted
     expect(controller.suggestionOpen()).toBe(false);
     expect(visible(band)).toBe(false);
@@ -198,7 +198,7 @@ describe('EditorController: band trigger + three-stage confirm', () => {
     });
     press(container, 'ArrowUp'); // wrap to the last entry
     press(container, 'ArrowDown'); // back to 0 = the exact "mm" unit match
-    press(container, 'Enter');
+    press(container, 'Tab');
     // owner ruling 2026-12-12: same behaviour as normal unit settling — the
     // [num, sym] implicit pair becomes the valued unit, no dangling □
     expect(controller.getEnvelope().root).toEqual({ type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' });
@@ -211,6 +211,19 @@ describe('EditorController: band trigger + three-stage confirm', () => {
       args: [{ type: 'num', value: 5 }, sym('mm')],
       implicit: true,
     });
+  });
+
+  it('fixing round 3: Enter with the band open IGNORES it — ordinary commit+blur, no confirm; the band dies with the commit', () => {
+    const { controller, container, band } = make({ v: 1, root: null }, { contextual: { names: ['mmyVariable'] } });
+    press(container, 'm');
+    press(container, 'm');
+    expect(controller.suggestionOpen()).toBe(true);
+    const ev = press(container, 'Enter');
+    expect(ev.defaultPrevented).toBe(true); // consumed by the ordinary commit path, not the band
+    expect(controller.suggestionOpen()).toBe(false); // the band died with the commit
+    expect(visible(band)).toBe(false);
+    expect(controller.getEnvelope().root).toEqual(sym('mm')); // NOT confirmed to mmyVariable
+    expect(document.activeElement).not.toBe(container); // commit+blur happened
   });
 
   it('typing extends the prefix and repaints; a non-matching extension closes the band; ←/→ cancel the band and still move the caret', () => {

@@ -100,6 +100,13 @@ export interface EditorControllerOptions {
   /** The variable washed from outside (e.g. a panel-row hover) — its glyphs
    *  get the wash class. Initial value; later changes go through setWashedVariable. */
   readonly washedVariable?: string | null;
+  /** Owner ruling 2026-12-12 (fixing round 3): name paint (variable /
+   *  undefined / wash classes) is deferred to settle — a LIVE editor passes
+   *  false and its syms stay unpainted while typing; on blur/commit the host's
+   *  resting render (default true) paints them (a name is then a unit, a
+   *  defined variable, or an undefined one). Unit/constant classes apply
+   *  either way. Default true. */
+  readonly paintNames?: boolean;
 }
 
 const CARET_CSS = `
@@ -187,6 +194,10 @@ export class EditorController {
    *  classification; plain fields, never logged, never serialized. */
   private contextual: ContextualVocabulary | undefined;
   private washedVariable: string | null;
+  /** Fixing round 3 (2026-12-12): false = this controller is a live editor —
+   *  name-based classes (variable/undefined/wash) are suppressed until the
+   *  host's resting render paints them. Plain field, never logged. */
+  private readonly paintNames: boolean;
   private readonly onVariableHover?: (name: string | null) => void;
   /** The variable name currently under the pointer (null = none) — the hover
    *  callback fires on CHANGE only. */
@@ -238,6 +249,7 @@ export class EditorController {
     this.onUndoExhausted = options.onUndoExhausted;
     this.contextual = options.contextual;
     this.washedVariable = options.washedVariable ?? null;
+    this.paintNames = options.paintNames ?? true;
     this.onVariableHover = options.onvariablehover;
     container.addEventListener('click', this.handleClick);
     container.addEventListener('keydown', this.handleKeydown);
@@ -254,14 +266,13 @@ export class EditorController {
   }
 
   /** Replace the contextual vocabulary (the defined names) — re-renders so the
-   *  glyph classes follow; no tree/caret change, nothing logged. A hovered name
-   *  that is no longer contextual clears the hover. Same reference = no-op. */
+   *  glyph classes follow; no tree/caret change, nothing logged. Same
+   *  reference = no-op. (Fixing round 3: a hovered name that leaves the
+   *  contextual set does NOT clear the hover — it is hoverable as an
+   *  undefined variable now; hover clearing is mouse-event-driven only.) */
   setContextual(contextual: ContextualVocabulary | undefined): void {
     if (contextual === this.contextual) return;
     this.contextual = contextual;
-    if (this.hoveredVariable !== null && !(contextual?.names.includes(this.hoveredVariable) ?? false)) {
-      this.setHovered(null);
-    }
     this.render();
   }
 
@@ -274,8 +285,11 @@ export class EditorController {
   }
 
   /** The variable name under the pointer (null = none): the deepest
-   *  uid-carrying element's node, resolved to its variable name and checked
-   *  against the contextual names. Units/constants/plain syms never qualify. */
+   *  uid-carrying element's node, resolved to its variable name. Any name
+   *  that is neither a unit, a constant, nor a function qualifies — defined
+   *  variables AND undefined ones (fixing round 3, 2026-12-12: same-name
+   *  undefined variables cross-highlight on hover too). Units/constants/
+   *  functions never qualify. */
   private variableNameAt(event: MouseEvent): string | null {
     if (this.rendered === null) return null;
     const target = event.target;
@@ -293,7 +307,9 @@ export class EditorController {
       if (parent !== null && parent.type === 'pow') name = variableNameOfJson(parent);
     }
     if (name === null) return null;
-    return this.contextual?.names.includes(name) ?? false ? name : null;
+    const vocab = this.state.vocabulary ?? defaultStaticVocabulary;
+    if (vocab.units.includes(name) || vocab.constants.includes(name) || vocab.functions.includes(name)) return null;
+    return name;
   }
 
   /** Fire the hover callback on change only. */
@@ -314,8 +330,10 @@ export class EditorController {
   // ——— Suggestion band + box (T9 keyboard path, ruled 2026-12-12) ———
 
   /** Whether the suggestion band/box is currently open — the host seam: a
-   *  grid cell checks this BEFORE its own Enter/Tab/Escape interception, so
-   *  a confirm reaches the editor instead of committing the cell. */
+   *  grid cell checks this BEFORE its own Tab/Escape interception, so a
+   *  confirm/dismiss reaches the editor instead of committing the cell.
+   *  Enter is NOT band-owned (fixing round 3, 2026-12-12): it always commits —
+   *  the band ignores it and dies with the commit. */
   suggestionOpen(): boolean {
     return this.suggest !== null;
   }
@@ -418,12 +436,14 @@ export class EditorController {
   }
 
   /** One keydown while the suggestion UI is open. Returns true when
-   *  consumed: Esc dismisses; Tab/Enter confirm (box open → the selected
+   *  consumed: Esc dismisses; Tab confirms (box open → the selected
    *  match; band with a single match → it directly; band with several →
    *  opens the box); ↑↓ navigate an open box (wrap-around). NOT consumed
-   *  (owner ruling 2026-12-12): Space cancels the band and falls through to
-   *  the ordinary gap insertion, and ←/→ cancel the band and fall through to
-   *  the ordinary caret movement. */
+   *  (owner rulings 2026-12-12): Space cancels the band and falls through to
+   *  the ordinary gap insertion, ←/→ cancel the band and fall through to
+   *  the ordinary caret movement, and ENTER IGNORES the band (fixing round
+   *  3) — it falls through to the ordinary commit+blur, and the band dies
+   *  with the commit (closeSuggest in commit()). */
   private handleSuggestKey(event: KeyboardEvent): boolean {
     const s = this.suggest!;
     const key = event.key;
@@ -432,7 +452,7 @@ export class EditorController {
       this.closeSuggest();
       return true;
     }
-    if (key === 'Tab' || key === 'Enter') {
+    if (key === 'Tab') {
       event.preventDefault();
       if (s.boxOpen) {
         this.confirmSuggestion(s.matches[s.selected] ?? s.matches[0]);
@@ -876,6 +896,7 @@ export class EditorController {
         vocabulary: this.state.vocabulary,
         contextual: this.contextual,
         washed: this.washedVariable,
+        paintNames: this.paintNames,
       }),
     });
     if (this.mathEl !== null && this.mathEl.parentNode === this.container) {
@@ -1020,11 +1041,13 @@ export class EditorController {
 
   private readonly handleKeydown = (event: KeyboardEvent): void => {
     if (this.container.ownerDocument.activeElement !== this.container) return; // only while focused
-    // Suggestion guard (T9, ruled 2026-12-12): while the band/box is open,
-    // Tab/Enter/Escape/↑↓ belong to it — consumed BEFORE the S-051
-    // leave-settle and the K2/K3 commit, so a confirm reaches the editor
-    // instead of converting the letter run or committing+blurring. Space
-    // and ←/→ are NOT consumed: they cancel the band and do their ordinary
+    // Suggestion guard (T9, ruled 2026-12-12, amended fixing round 3): while
+    // the band/box is open, Tab/Escape/↑↓ belong to it — consumed BEFORE the
+    // S-051 leave-settle and the K2/K3 commit, so a confirm reaches the
+    // editor instead of converting the letter run or committing+blurring.
+    // ENTER IS NOT CONSUMED: it ignores the band and falls through to the
+    // ordinary commit+blur (the band dies with the commit). Space and ←/→
+    // are NOT consumed either: they cancel the band and do their ordinary
     // job (gap insertion / caret movement).
     if (this.suggest !== null && this.handleSuggestKey(event)) return;
     this.settleIfLeaving(event); // S-051: leaving fires the conversion first
