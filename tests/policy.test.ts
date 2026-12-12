@@ -775,6 +775,180 @@ describe('HARD RULE 2026-12-12 — a pow base is never a multi-glyph node: a val
   });
 });
 
+describe('Fix 2 (chunk 2, 2026-12-12) — operator breakout at an exponent’s right edge: the glyph lands OUTSIDE the exponent', () => {
+  const p23 = pow(num(2), num(3));
+
+  it('`2^3|` + `+` → add[pow(2,3), □], caret in the pending cell; one op, undo restores the pow', () => {
+    const state = typeToken(at(p23, tokc(['exp'], 1)), plus);
+    expectTree(state, op('add', p23, null));
+    expect(state.caret).toEqual(rowc([], 1));
+    legal(state);
+    expect(state.log.length).toBe(1);
+    const back = undo(state);
+    expectTree(back, p23);
+    legal(back);
+  });
+
+  it('typed `2^3+4` → add[pow(2,3), 4] and evaluates to 12 — the mathjs text-parse oracle (the old nested pow(2, 3+4) read as 128)', () => {
+    const state = typeSeq([d('2'), { t: 'pow' }, d('3'), plus, d('4')]);
+    expectTree(state, op('add', p23, num(4)));
+    legal(state);
+    expect(fromJSON(envelopeOf(state))!.toMathNode().evaluate()).toBe(parse('2^3+4').evaluate());
+    expect(parse('2^3+4').evaluate()).toBe(12);
+  });
+
+  it('`*` and `−` break out the same way: `2^3*4` = 32, `2^3−4` = 4', () => {
+    const mul = typeSeq([d('2'), { t: 'pow' }, d('3'), times, d('4')]);
+    expectTree(mul, op('multiply', p23, num(4)));
+    expect(fromJSON(envelopeOf(mul))!.toMathNode().evaluate()).toBe(32);
+    const sub = typeSeq([d('2'), { t: 'pow' }, d('3'), minus, d('4')]);
+    expectTree(sub, op('subtract', p23, num(4)));
+    expect(fromJSON(envelopeOf(sub))!.toMathNode().evaluate()).toBe(4);
+  });
+
+  it('exp content row END seam: 2^(3x|) + → add[pow(2, imp(3,x)), □]', () => {
+    const state = typeToken(at(pow(num(2), imp(num(3), sym('x'))), rowc(['exp'], 2)), plus);
+    expectTree(state, op('add', pow(num(2), imp(num(3), sym('x'))), null));
+    expect(state.caret).toEqual(rowc([], 1));
+    legal(state);
+  });
+
+  it('exp content TOKEN end breaks out — implicit row (3x|) and explicit row (3+4|) alike', () => {
+    const impEnd = typeToken(at(pow(num(2), imp(num(3), sym('x'))), tokc(['exp', 1], 1)), plus);
+    expectTree(impEnd, op('add', pow(num(2), imp(num(3), sym('x'))), null));
+    legal(impEnd);
+    const expEnd = typeToken(at(pow(num(2), op('add', num(3), num(4))), tokc(['exp', 1], 1)), plus);
+    expectTree(expEnd, op('add', pow(num(2), op('add', num(3), num(4))), null));
+    legal(expEnd);
+  });
+
+  it('after-station on a group filling the exp breaks out: 2^((3+4)) node + → add[pow(2, group), □]', () => {
+    const g = group(op('add', num(3), num(4)));
+    const state = typeToken(at(pow(num(2), g), node(['exp'])), plus);
+    expectTree(state, op('add', pow(num(2), g), null));
+    legal(state);
+  });
+
+  it('the exp row’s trailing pending cell breaks out: 2^(3+|) + → add[pow(2, add(3,□)), □]', () => {
+    const state = typeToken(at(pow(num(2), op('add', num(3), null)), rowc(['exp'], 1)), plus);
+    expectTree(state, op('add', pow(num(2), op('add', num(3), null)), null));
+    expect(state.caret).toEqual(rowc([], 1));
+    legal(state);
+  });
+
+  it('nested exponents chain outward: 2^3^4| + → add[pow(2, pow(3,4)), □]; typed `2^3^4+5` matches the parse oracle', () => {
+    const state = typeToken(at(pow(num(2), pow(num(3), num(4))), tokc(['exp', 'exp'], 1)), plus);
+    expectTree(state, op('add', pow(num(2), pow(num(3), num(4))), null));
+    legal(state);
+    const typed = typeSeq([d('2'), { t: 'pow' }, d('3'), { t: 'pow' }, d('4'), plus, d('5')]);
+    expectTree(typed, op('add', pow(num(2), pow(num(3), num(4))), num(5)));
+    expect(fromJSON(envelopeOf(typed))!.toMathNode().evaluate()).toBe(parse('2^3^4+5').evaluate());
+  });
+
+  it('pow as a pair cell wraps the WHOLE pair (4a twin): 5·2^3| + → add[imp(5, pow(2,3)), □]', () => {
+    const state = typeToken(at(imp(num(5), p23), tokc([1, 'exp'], 1)), plus);
+    expectTree(state, op('add', imp(num(5), p23), null));
+    expect(state.caret).toEqual(rowc([], 1));
+    legal(state);
+  });
+
+  it('an INTERIOR exp seam stays inside the exponent: 2^(3|x) + → pow(2, add(3,x))', () => {
+    const state = typeToken(at(pow(num(2), imp(num(3), sym('x'))), rowc(['exp'], 1)), plus);
+    expectTree(state, pow(num(2), op('add', num(3), sym('x'))));
+    legal(state);
+  });
+
+  it('an EMPTY exponent slot keeps the void natural-continue (no right edge yet): 2^| + → pow(2, add(□,□))', () => {
+    const state = typeToken(at(pow(num(2), null), slotc([], 'exp')), plus);
+    expectTree(state, pow(num(2), op('add', null, null)));
+    expect(state.caret).toEqual(rowc(['exp'], 1));
+    legal(state);
+  });
+
+  it('`^` at the exp right edge still nests right-associative: 2^3| + `^` → pow(2, pow(3, □))', () => {
+    const state = typeToken(at(p23, tokc(['exp'], 1)), { t: 'pow' });
+    expectTree(state, pow(num(2), pow(num(3), null)));
+    expect(state.caret).toEqual(slotc(['exp'], 'exp'));
+    legal(state);
+  });
+
+  it('the frac DEN right edge is out of scope and unchanged: 1/2| + → frac(1, add(2, □))', () => {
+    const state = typeToken(at(frac(num(1), num(2)), tokc(['den'], 1)), plus);
+    expectTree(state, frac(num(1), op('add', num(2), null)));
+    legal(state);
+  });
+});
+
+describe('HARD RULE sweep (chunk 2, 2026-12-12) — no typed path produces a multi-node pow base without parens', () => {
+  it('gap grab over a ROW cell splits at the row’s right edge: imp(imp(a,b), 3) gap + `^` → imp(a, pow(b, 3)) — never pow{imp(a,b), 3}', () => {
+    const state = typeToken(at(imp(imp(sym('a'), sym('b')), num(3)), tokc([1], 0)), { t: 'pow' });
+    expectTree(state, imp(sym('a'), pow(sym('b'), num(3))));
+    expect(state.caret).toEqual(tokc([1, 'exp'], 0));
+    legal(state);
+    expect(state.log.length).toBe(1);
+    const back = undo(state);
+    expectTree(back, imp(imp(sym('a'), sym('b')), num(3)));
+    legal(back);
+  });
+
+  it('gap grab over a multi-cell row keeps a multi-cell prefix as a row sibling: imp(imp(a,b,c), 3) gap + `^` → imp(imp(a,b), pow(c, 3))', () => {
+    const state = typeToken(at(imp(imp(sym('a'), sym('b'), sym('c')), num(3)), tokc([1], 0)), { t: 'pow' });
+    expectTree(state, imp(imp(sym('a'), sym('b')), pow(sym('c'), num(3))));
+    expect(state.caret).toEqual(tokc([1, 'exp'], 0));
+    legal(state);
+  });
+
+  it('property: seeded random typing sequences never build a pow with an op-row base; every intermediate state passes the fromJSON gate with a resolving caret', () => {
+    // Deterministic PRNG (mulberry32) — no new dependency, byte-stable runs.
+    const rng = (seed: number): (() => number) => {
+      let a = seed >>> 0;
+      return () => {
+        a |= 0;
+        a = (a + 0x6d2b79f5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+    const alphabet: readonly TypedToken[] = [
+      d('1'), d('2'), d('3'), s('a'), s('b'), plus, minus, times,
+      { t: 'pow' }, { t: 'divide' }, open, close, space, dot, { t: 'assign' },
+    ];
+    const collectRowBases = (node: NodeJson | null | undefined, out: NodeJson[]): void => {
+      if (node === null || node === undefined) return;
+      const rec = node as unknown as Record<string, unknown>;
+      if (node.type === 'pow') {
+        const base = rec.base as NodeJson | null;
+        if (base !== null && base.type === 'op') out.push(base);
+        collectRowBases(base, out);
+        collectRowBases(rec.exp as NodeJson | null, out);
+        return;
+      }
+      for (const key of ['args', 'child', 'num', 'den', 'radicand', 'index', 'value', 'lhs', 'rhs'] as const) {
+        const v = rec[key];
+        if (Array.isArray(v)) for (const c of v) collectRowBases(c as NodeJson | null, out);
+        else collectRowBases(v as NodeJson | null, out);
+      }
+    };
+    const rand = rng(0x20261212);
+    for (let seq = 0; seq < 400; seq += 1) {
+      let state = initSession();
+      const tokens: string[] = [];
+      for (let step = 0; step < 12; step += 1) {
+        const token = alphabet[Math.floor(rand() * alphabet.length)];
+        tokens.push(j(token));
+        state = typeToken(state, token);
+        const env = envelopeOf(state);
+        expect(caretResolvesIn(env, state.caret), `caret resolves after ${tokens.join(' ')}`).toBe(true);
+        expect(() => initSession(env), `fromJSON gate after ${tokens.join(' ')}`).not.toThrow();
+        const bad: NodeJson[] = [];
+        collectRowBases(env.root as NodeJson | null, bad);
+        expect(bad, `no op-row pow base after ${tokens.join(' ')}`).toEqual([]);
+      }
+    }
+  });
+});
+
 describe('T7 — undo: one structure key = one log entry (U2/S-083); redo mirrors', () => {
   it('undo unwinds the whole creation including the grab — `b` back in the row, caret restored; redo re-applies', () => {
     const seed = op('add', sym('a'), sym('b'));

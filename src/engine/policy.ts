@@ -37,6 +37,7 @@ import type { Envelope, NodeJson } from '../ast/json.js';
 import { defaultStaticVocabulary } from '../ast/vocabulary.js';
 import {
   caretResolvesIn,
+  isRowNode,
   isTokenNode,
   nodeAt,
   pathOfRef,
@@ -917,7 +918,68 @@ function dotKey(ctx: Ctx, station: Station): EditingState {
 
 // ——— Operator glyphs (T1) ———
 
+/** The pow whose exponent slot's right edge the station sits at, or null.
+ *  The exp slot's right edge IS the msup's right edge — every station kind can
+ *  address it: the exp content token's end (a slot ref, or the last cell of
+ *  the exp content row), the exp content row's end seam, an after-station on
+ *  the exp's whole content (not the left flank), and the exp row's trailing
+ *  pending cell. An EMPTY exp slot is not a right edge (no content yet — the
+ *  void natural-continue fills it). */
+function expRightEdgePow(env: Envelope, station: Station): { readonly node: NodeJson; readonly path: Path } | null {
+  let expPath: Path | null = null;
+  switch (station.kind) {
+    case 'tok': {
+      if (station.offset !== stationText(station).length) return null;
+      const ref = station.ref;
+      if (ref.at === 'slot' && ref.slot === 'exp') expPath = pathOfRef(ref);
+      else if (ref.at === 'cell' && ref.path[ref.path.length - 1] === 'exp') {
+        const row = nodeAt(env, ref.path);
+        if (row !== null && isRowNode(row) && ref.index === rowArgs(row).length - 1) expPath = ref.path;
+      }
+      break;
+    }
+    case 'seam':
+      if (station.index === station.args.length && station.path[station.path.length - 1] === 'exp') expPath = station.path;
+      break;
+    case 'after': {
+      if (station.before === true) return null;
+      const ref = station.ref;
+      if (ref.at === 'slot' && ref.slot === 'exp') expPath = pathOfRef(ref);
+      else if (ref.at === 'cell' && ref.path[ref.path.length - 1] === 'exp') {
+        const row = nodeAt(env, ref.path);
+        if (row !== null && isRowNode(row) && ref.index === rowArgs(row).length - 1) expPath = ref.path;
+      }
+      break;
+    }
+    case 'void': {
+      const ref = station.ref;
+      if (ref.at === 'cell' && ref.path[ref.path.length - 1] === 'exp') {
+        const row = nodeAt(env, ref.path);
+        if (row !== null && isRowNode(row) && ref.index === rowArgs(row).length - 1) expPath = ref.path;
+      }
+      break;
+    }
+  }
+  if (expPath === null || expPath.length === 0 || expPath[expPath.length - 1] !== 'exp') return null;
+  const powPath = expPath.slice(0, -1);
+  const powNode = nodeAt(env, powPath);
+  if (powNode === null || powNode.type !== 'pow') return null;
+  return { node: powNode, path: powPath };
+}
+
 function opKey(ctx: Ctx, station: Station, fn: OperatorFn): EditingState {
+  // Operator breakout at an exponent's right edge (Fix 2, 2026-12-12): an
+  // operator typed at the exp slot's right edge lands OUTSIDE the exponent, as
+  // a sibling of the whole pow (`2^3|` + `+` → add[pow(2,3), □] — the
+  // mathjs-parity 12 reading; never the nested pow(2, add[3,□]) = 128).
+  // Every right-edge station re-dispatches to the pow's own after-station,
+  // which wraps the pow — or, per the 4a twin, the whole implicit pair when the
+  // pow is a pair cell. Nested exps chain outward (the inner msup's right edge
+  // is the outer msup's right edge): the recursion terminates one level up.
+  const edge = expRightEdgePow(ctx.env, station);
+  if (edge !== null) {
+    return opKey(ctx, { kind: 'after', node: edge.node, ref: refOfPath(edge.path), path: edge.path, before: false }, fn);
+  }
   switch (station.kind) {
     case 'void': {
       // A null args cell of a SAME-op parent row extends the flat chain:
@@ -1334,6 +1396,43 @@ function powBaseSplit(base: NodeJson): { readonly value: NodeJson; readonly sym:
   return { value: base.value, sym: symFromText(base.unit) };
 }
 
+/** A row with its single non-null cell promoted out, when that is all that
+ *  remains: null when nothing remains, the cell itself when exactly one
+ *  non-null cell remains, else the row cloned with the given cells. */
+function promoteRow(kind: NodeJson, cells: readonly (NodeJson | null)[]): NodeJson | null {
+  const nonNull = cells.filter((c): c is NodeJson => c !== null);
+  if (nonNull.length === 0) return null;
+  if (nonNull.length === 1) return nonNull[0];
+  return rowClone(kind, cells);
+}
+
+/** HARD RULE sweep (chunk 2, 2026-12-12): a row grabbed as a pow base splits
+ *  at its right edge — the edge cell becomes the base, the remaining prefix
+ *  stays outside as a sibling (`(ab)3` gap-grab → a·b^(3), never pow{imp{a,b},
+ *  3}). Descends through nested rows to the right-edge content; trailing
+ *  pending nulls are skipped. Null when the node is not a multi-cell row —
+ *  a single-cell row is one node and grabs whole. */
+function powBaseRowSplit(base: NodeJson): { readonly edge: NodeJson; readonly prefix: NodeJson | null } | null {
+  if (base.type !== 'op') return null;
+  const args = rowArgs(base);
+  let i = args.length - 1;
+  while (i >= 0 && args[i] === null) i -= 1;
+  if (i < 0) return null;
+  const last = args[i] as NodeJson;
+  if (last.type === 'op') {
+    const sub = powBaseRowSplit(last);
+    if (sub !== null) {
+      const cells = [...args.slice(0, i), ...(sub.prefix === null ? [] : [sub.prefix]), ...args.slice(i + 1)];
+      return { edge: sub.edge, prefix: promoteRow(base, cells) };
+    }
+    return null; // nested row with a single content cell: not multi-node
+  }
+  const others = args.slice(0, i).some((c) => c !== null) || args.slice(i + 1).some((c) => c !== null);
+  if (!others) return null;
+  const cells = [...args.slice(0, i), ...args.slice(i + 1)];
+  return { edge: last, prefix: promoteRow(base, cells) };
+}
+
 /** Place a pow whose base was split per the hard rule: [value, pow] as one
  *  implicit pair. Inside an implicit-multiply row the two splice in flat as
  *  sibling cells; everywhere else (root, slot, a cell of an explicit row or
@@ -1415,18 +1514,33 @@ function structureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow'): Editi
           if (rightEdge || leftEdge) {
             const lo = rightEdge ? i - 1 : i;
             // Hard rule: a valued-unit base at the gap splits — value cell in
-            // front of the struct, bare symbol as the struct's base.
-            const split = kind === 'pow' && rightEdge ? powBaseSplit(args[lo] as NodeJson) : null;
-            const struct = rightEdge
-              ? mk(split !== null ? split.sym : (args[lo] as NodeJson), node)
-              : mk(node, args[lo + 1] as NodeJson);
-            const cells = split !== null
-              ? [...args.slice(0, lo), split.value, struct, ...args.slice(lo + 2)]
+            // front of the struct, bare symbol as the struct's base. A ROW
+            // base splits the same way (chunk 2): its right-edge cell becomes
+            // the base, the remaining prefix stays as a sibling cell — a
+            // multi-node pow base is never constructible.
+            let baseNode: NodeJson = rightEdge ? (args[lo] as NodeJson) : node;
+            let baseExtra: NodeJson | null = null;
+            if (kind === 'pow' && rightEdge) {
+              const split = powBaseSplit(baseNode);
+              if (split !== null) {
+                baseNode = split.sym;
+                baseExtra = split.value;
+              } else {
+                const rowSplit = powBaseRowSplit(baseNode);
+                if (rowSplit !== null) {
+                  baseNode = rowSplit.edge;
+                  baseExtra = rowSplit.prefix;
+                }
+              }
+            }
+            const struct = rightEdge ? mk(baseNode, node) : mk(node, args[lo + 1] as NodeJson);
+            const cells = rightEdge
+              ? [...args.slice(0, lo), ...(baseExtra !== null ? [baseExtra] : []), struct, ...args.slice(lo + 2)]
               : [...args.slice(0, lo), struct, ...args.slice(lo + 2)];
             const rowRef = refOfPath(ref.path);
             const promoted = cells.length === 1;
             const newNode = promoted ? struct : rowClone(row, cells);
-            const structPath = promoted ? pathOf(rowRef) : [...ref.path, lo + (split !== null ? 1 : 0)];
+            const structPath = promoted ? pathOf(rowRef) : [...ref.path, lo + (rightEdge && baseExtra !== null ? 1 : 0)];
             const to: Caret = rightEdge
               ? { kind: 'token', path: [...structPath, rightSlot], index: 0 }
               : { kind: 'token', path: [...structPath, leftSlot], index: text.length };
