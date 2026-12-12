@@ -491,11 +491,11 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
       case 'unit': {
         const unit = node as UnitNode;
         const frag: Element[] = [];
-        // childMathml in a row/root context: null value → placeholder with a
-        // slot caret on the unit's own 'value' slot.
-        if (unit.value === null) {
-          frag.push(placeholder({ kind: 'slot', path, slot: 'value' }));
-        } else {
+        // Fix 1 (owner ruling 2026-12-12): a null value renders the BARE label —
+        // no □ placeholder, no separator (nothing to separate); the valueless
+        // state carries it (a dangling unit declines evaluation). A filled value
+        // renders as a child node, then the thin separator, then the label.
+        if (unit.value !== null) {
           frag.push(...fragment(unit.value, [...path, 'value']));
         }
         const label = el('mi');
@@ -505,10 +505,13 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
           // empty unit string: no separator, empty upright mi
           frag.push(label);
         } else {
-          const space = el('mspace');
-          space.setAttribute('width', UNIT_SPACE_WIDTH);
+          if (unit.value !== null) {
+            const space = el('mspace');
+            space.setAttribute('width', UNIT_SPACE_WIDTH);
+            frag.push(space);
+          }
           label.textContent = unit.unit;
-          frag.push(space, label);
+          frag.push(label);
         }
         // The unit's own element is its upright symbol mi (the value is a child
         // node with its own element); the extent spans the whole fragment.

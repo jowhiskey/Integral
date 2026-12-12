@@ -17,6 +17,7 @@ import {
   settleUnits,
   typeToken,
   undo,
+  unitSetOf,
   type Caret,
   type EditingState,
   type TypedToken,
@@ -342,5 +343,32 @@ describe('OA-undo-units (2026-12-05) — unit undo is a plain redoable log walk'
     expect(birthsImplicitPair(at(sym('x'), { kind: 'token', path: [], index: 0 }), d('5'))).toBe(true); // |x + 5 → [5, x]
     expect(birthsImplicitPair(at(sym('x'), { kind: 'token', path: [], index: 1 }), d('5'))).toBe(false); // x| + 5 glues into `x5`
     expect(birthsImplicitPair(state, plus)).toBe(false); // non-leaf token
+  });
+});
+
+describe('chunk 1 (2026-12-12): the square/cube convention is blocked as a unit — digit-glued runs stay symbols', () => {
+  it('settleUnits never converts a digit-suffixed run (mm2): the pair stays the legal num·sym juxtaposition, no op', () => {
+    const pair = initSession({ v: 1, root: imp(num(50), sym('mm2')) });
+    const next = settleUnits(pair);
+    expect(next).toBe(pair); // no conversion — the SAME state object (no op, no log growth)
+    expectTree(next, imp(num(50), sym('mm2')));
+  });
+
+  it('the session unit set excludes the blocked square/cube names (m2, mm2, mm3) but keeps mm and mid-digit units (mmH2O)', () => {
+    const units = unitSetOf(initSession({ v: 1, root: null }));
+    expect(units.has('mm2')).toBe(false);
+    expect(units.has('m2')).toBe(false);
+    expect(units.has('mm3')).toBe(false);
+    expect(units.has('mm')).toBe(true);
+    expect(units.has('mmH2O')).toBe(true);
+  });
+
+  it('a digit growing a settled unit label reverts on an unknown name (the blocked names included); the label EDGE keeps the value channel', () => {
+    const mid = at(unitn(num(50), 'mm'), { kind: 'token', path: [], index: 1 }); // interior: m|mm label grows
+    const grown = typeToken(mid, d('2'));
+    expectTree(grown, imp(num(50), sym('m2m'))); // unknown label → the derived reversion
+    const edge = at(unitn(num(50), 'mm'), { kind: 'token', path: [], index: 2 }); // label right edge
+    const valued = typeToken(edge, d('2'));
+    expectTree(valued, unitn(num(502), 'mm')); // OA-unit-single-seam: the digit continues the VALUE
   });
 });

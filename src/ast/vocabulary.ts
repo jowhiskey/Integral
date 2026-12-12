@@ -61,15 +61,23 @@ export function isParserShadowed(name: string): boolean {
  * pass validation and throw at evaluation.
  */
 function deriveDefaultUnits(): string[] {
+  // Owner ruling 2026-12-12 (units & exponents hardening): the mathjs
+  // square/cube convention — unit names with a TRAILING digit (`m2`, `m3` and
+  // every prefixed form `mm2`, `cm3`, …) — is BLOCKED as a unit: a trailing
+  // digit is not mathematically sound formatting for squares/cubes, and a
+  // digit-glued run (`mm2`) is an ordinary symbol like `Friction1`, never a
+  // flat unit label. Only trailing digits are excluded; units with a digit
+  // mid-string (`mmH2O`) stay units.
+  const TRAILING_DIGIT = /\d$/u;
   const units = new Set<string>();
   for (const [symbol, definition] of Object.entries(math.Unit.UNITS)) {
-    if (!isParserShadowed(symbol)) units.add(symbol);
+    if (!isParserShadowed(symbol) && !TRAILING_DIGIT.test(symbol)) units.add(symbol);
     const prefixes = definition.prefixes;
     if (!prefixes) continue;
     for (const prefix of Object.keys(prefixes)) {
       if (prefix === '') continue; // identity prefix: the base entry itself
       const candidate = prefix + symbol;
-      if (!isParserShadowed(candidate) && math.Unit.isValuelessUnit(candidate)) {
+      if (!isParserShadowed(candidate) && !TRAILING_DIGIT.test(candidate) && math.Unit.isValuelessUnit(candidate)) {
         units.add(candidate);
       }
     }

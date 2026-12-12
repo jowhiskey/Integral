@@ -871,7 +871,13 @@ export class EditorController {
       return k !== 'z' && k !== 'y';
     }
     const token = KEYMAP[event.key];
-    return !(event.key.length === 1 && token !== undefined && token.t === 'leaf' && token.node.type === 'sym');
+    if (event.key.length !== 1 || token === undefined || token.t !== 'leaf') return true;
+    // Letters extend the run; a DIGIT also stays — T3 digit-glue joins it
+    // into a symbol name (`mm` + `2` → the one run `mm2`). Settling first on
+    // the digit would convert the [num, sym] pair and land the digit in the
+    // settled unit's value slot — the `50mm2` → `502mm` reorder (owner
+    // 2026-12-12). Operators and every other key still leave (settle first).
+    return token.node.type !== 'sym' && token.node.type !== 'num';
   };
 
   private settleIfLeaving(event: KeyboardEvent): void {

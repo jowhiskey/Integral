@@ -12,7 +12,9 @@
 // - node           → left edge of the node's rendered extent (first..last fragment);
 //                    a `side: 'right'` border station (4a) anchors at the extent's
 //                    RIGHT edge (the whole-structure after-station).
-// - slot           → left edge of the <mi>□</mi> placeholder element.
+// - slot           → left edge of the <mi>□</mi> placeholder element (a valueless
+//                    unit renders no placeholder — its value slot anchors at
+//                    the label element instead).
 // - row, index < n → left edge of cell index's extent; a placeholder cell at its
 //                    □; a BARE op-row cell at the flanking separator glyph's edge
 //                    (preceding glyph's right edge, then the following glyph's
@@ -359,9 +361,22 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
     }
     case 'slot': {
       const ph = rendered.placeholderByCaret.get(caretKey(caret));
-      if (!ph) return null;
-      const r = rectOf(ph);
-      return { x: r.left, y: r.top, height: r.height };
+      if (ph) {
+        const r = rectOf(ph);
+        return { x: r.left, y: r.top, height: r.height };
+      }
+      // Fix 1 (owner ruling 2026-12-12): a valueless unit renders no □
+      // placeholder, so its value slot caret anchors at the unit's own label
+      // element (left edge) — the plain label anchor, never invisible.
+      const owner = nodeAt(env, caret.path);
+      if (owner !== null && owner.type === 'unit' && caret.slot === 'value') {
+        const labelEl = rendered.elementByPath.get(pathKey(caret.path));
+        if (labelEl !== undefined) {
+          const r = rectOf(labelEl);
+          return { x: r.left, y: r.top, height: r.height };
+        }
+      }
+      return null;
     }
     case 'row': {
       const row = nodeAt(env, caret.path);

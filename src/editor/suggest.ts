@@ -100,10 +100,10 @@ export const COMMAND_SUGGESTIONS: readonly CommandSuggestion[] = [
 ];
 
 /** All candidates for `prefix`: contextual names (variables — a name with
- *  `_` inserts its subscript form), static constants, units (a VALUELESS
- *  unit — the □ value slot is the landing spot), functions (Commands group),
- *  and the structure commands by alias. Exact label match sorts first, then
- *  label codepoint order (the design box is alphabetical). */
+ *  `_` inserts its subscript form), static constants, units (a VALUELESS unit —
+ *  the caret lands at the label's end, NO □ placeholder), functions (Commands
+ *  group), and the structure commands by alias. Exact label match sorts
+ *  first, then label codepoint order (the design box is alphabetical). */
 export function candidatesFor(
   prefix: string,
   vocabulary: StaticVocabulary = defaultStaticVocabulary,
@@ -133,26 +133,30 @@ export function candidatesFor(
   }
   const unitSet = new Set(vocabulary.units);
   for (const unit of vocabulary.units) {
+    // Owner ruling 2026-12-12: digit-suffixed unit names (the m2/m3 square/cube
+    // convention — mm2, mm3, …) are BLOCKED as units; a host vocabulary listing
+    // one is not offered either — such runs are ordinary symbols.
+    if (/\d$/u.test(unit)) continue;
     if (!unit.startsWith(prefix)) continue;
-    // Area/volume forms (mm2, mm3, ...): the trailing digits are an EXPONENT,
-    // not label text — the confirm inserts a pow of the base unit (mm² as AST),
-    // never a flat "mm2" label (owner ruling 2026-12-12). The list label stays
-    // the plain unit string for now.
-    const m = /^(\p{L}+)(\d+)$/u.exec(unit);
-    if (m !== null && unitSet.has(m[1])) {
-      out.push({
-        kind: 'unit',
-        label: unit,
-        node: {
-          type: 'pow',
-          base: { type: 'unit', value: null, unit: m[1] },
-          exp: { type: 'num', value: Number(m[2]) },
-        },
-        caret: { at: 'slot', slot: 'value', via: 'base' },
-      });
-    } else {
-      out.push({ kind: 'unit', label: unit, node: { type: 'unit', value: null, unit }, caret: { at: 'slot', slot: 'value' } });
-    }
+    out.push({ kind: 'unit', label: unit, node: { type: 'unit', value: null, unit }, caret: { at: 'token-end' } });
+  }
+  // Pow-unit alias entry, synthesized from the typed run itself: a prefix
+  // `letters + 2|3` whose letter base is a known unit offers the pow of that
+  // base unit (mm2 → mm²) — never a flat "mm2" label (owner ruling 2026-12-12).
+  // The confirm inserts pow{unit{null, base}, exp} with the caret behind the
+  // WHOLE msup — no □ (Fix 1). The box list label stays the plain typed string.
+  const powAlias = /^(\p{L}+)([23])$/u.exec(prefix);
+  if (powAlias !== null && unitSet.has(powAlias[1])) {
+    out.push({
+      kind: 'unit',
+      label: prefix,
+      node: {
+        type: 'pow',
+        base: { type: 'unit', value: null, unit: powAlias[1] },
+        exp: { type: 'num', value: Number(powAlias[2]) },
+      },
+      caret: { at: 'node-end' },
+    });
   }
   // Functions fold into the Commands group (owner ruling 2026-12-12). A
   // function whose name is also a structure command's label (sqrt) is dropped:

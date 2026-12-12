@@ -381,3 +381,42 @@ describe('the IME / dead-key event logger (the standing demo tool)', () => {
     expect(lines.length).toBe(countAfterDetach);
   });
 });
+
+describe('chunk 1 (2026-12-12): digit-glue at the run end (the 50mm2 reorder fix) + the square/cube block', () => {
+  it('typing 50mm2: the digit glues into the run (one symbol mm2) — NO settle-first, no 502mm reorder', () => {
+    const { controller, container } = make({ v: 1, root: null });
+    container.focus();
+    for (const ch of ['5', '0', 'm', 'm', '2']) press(container, ch);
+    expect(j(envelopeOf(controller.getState()).root)).toBe(
+      j({ type: 'op', op: 'multiply', args: [num(50), sym('mm2')], implicit: true }),
+    );
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [1], index: 3 });
+  });
+
+  it('50mm2 + an arrow: mm2 is BLOCKED as a unit, so the leave-settle converts nothing — the pair stays 50·mm2 (a legal num·sym juxtaposition, like 50·Friction1)', () => {
+    const { controller, container } = make({ v: 1, root: null });
+    container.focus();
+    for (const ch of ['5', '0', 'm', 'm', '2']) press(container, ch);
+    press(container, 'ArrowRight');
+    expect(j(envelopeOf(controller.getState()).root)).toBe(
+      j({ type: 'op', op: 'multiply', args: [num(50), sym('mm2')], implicit: true }),
+    );
+    // operators still settle-first: 50mm + wraps the unit
+    const c2 = make({ v: 1, root: null });
+    c2.container.focus();
+    typeRun(c2.container);
+    press(c2.container, '+');
+    expect(j(envelopeOf(c2.controller.getState()).root)).toBe(
+      j({ type: 'op', op: 'add', args: [{ type: 'unit', value: num(50), unit: 'mm' }, null] }),
+    );
+  });
+
+  it('the settled path is unchanged: 50mm + arrow (settle → unit) + digit → the digit continues the VALUE (502mm)', () => {
+    const { controller, container } = make({ v: 1, root: null });
+    container.focus();
+    typeRun(container);
+    press(container, 'ArrowRight'); // settles: unit{50, mm}, caret at the label end
+    press(container, '2');
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'unit', value: num(502), unit: 'mm' }));
+  });
+});

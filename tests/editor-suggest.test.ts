@@ -14,7 +14,7 @@ import { isEvaluable } from '../src/ast/evaluable.js';
 import { UNDEFINED_CLASS, VARIABLE_CLASS } from '../src/editor/classify.js';
 import { EditorController, ensureCaretStyles } from '../src/editor/controller.js';
 import { candidatesFor, MIN_PREFIX, SUGGEST_CSS, suggestionPrefix } from '../src/editor/suggest.js';
-import { initSession, insertSuggestion } from '../src/engine/index.js';
+import { initSession, insertSuggestion, typeToken } from '../src/engine/index.js';
 import { stubRects } from './editor-support.js';
 
 afterEach(() => vi.restoreAllMocks());
@@ -64,11 +64,11 @@ describe('suggestionPrefix (pure)', () => {
 describe('candidatesFor (pure)', () => {
   const NAMES = { names: ['mmyVariable', 'Length', 'x_max'] };
 
-  it('units match by prefix and insert a VALUELESS unit (□ value slot caret); variables incl. subscripted names', () => {
+  it('units match by prefix and insert a VALUELESS unit (caret at the label end — no □); variables incl. subscripted names', () => {
     const cs = candidatesFor('mm', defaultStaticVocabulary, NAMES);
     const unit = cs.find((c) => c.kind === 'unit' && c.label === 'mm')!;
     expect(unit.node).toEqual({ type: 'unit', value: null, unit: 'mm' });
-    expect(unit.caret).toEqual({ at: 'slot', slot: 'value' });
+    expect(unit.caret).toEqual({ at: 'token-end' });
     const v = cs.find((c) => c.label === 'mmyVariable')!;
     expect(v.kind).toBe('variable');
     expect(v.node).toEqual(sym('mmyVariable'));
@@ -429,12 +429,13 @@ describe('fixing round 2026-12-12 (owner live check): trigger provenance, keys, 
     expect(entries()[1].classList.contains('selected')).toBe(true);
     expect(entries()[0].classList.contains('selected')).toBe(false);
     entries()[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-    // row 0 = the exact "mm" unit match; no value precedes → valueless unit, caret in the □ slot
+    // row 0 = the exact "mm" unit match; no value precedes → valueless unit, caret at the label END (no □ — Fix 1)
     expect(b.controller.getEnvelope().root).toEqual({ type: 'unit', value: null, unit: 'mm' });
-    expect(b.controller.getState().caret).toEqual({ kind: 'slot', path: [], slot: 'value' });
+    expect(b.controller.getState().caret).toEqual({ kind: 'token', path: [], index: 2 });
+    expect(toMathML(fromJSON(b.controller.getEnvelope())!)).not.toContain('□');
     expect(b.controller.suggestionOpen()).toBe(false);
     // the overlay click never reached the container's caret-placement handler
-    expect(b.controller.getState().caret).toEqual({ kind: 'slot', path: [], slot: 'value' });
+    expect(b.controller.getState().caret).toEqual({ kind: 'token', path: [], index: 2 });
   });
 
   it('the overlay CSS is clickable: cursor pointer, no pointer-events:none', () => {
@@ -444,8 +445,8 @@ describe('fixing round 2026-12-12 (owner live check): trigger provenance, keys, 
   });
 });
 
-describe('fixing round 2026-12-12: quadratic/cubic units are AST superscripts (pow of the base unit)', () => {
-  it('candidatesFor: mm2/mm3 insert pow(unit(mm), num) with the value-slot caret via base; plain mm stays flat', () => {
+describe('chunk 1 (2026-12-12): square/cube runs alias-match a pow-unit entry; mm2/mm3 are BLOCKED as flat units', () => {
+  it('candidatesFor: a typed mm2/mm3 run synthesizes pow(unit(mm), num) with the caret behind the WHOLE msup (node-end, no □); plain mm stays flat at the label end; no digit-suffixed units are listed', () => {
     const cs = candidatesFor('mm2', defaultStaticVocabulary);
     const u = cs.find((c) => c.label === 'mm2')!;
     expect(u.kind).toBe('unit');
@@ -454,32 +455,44 @@ describe('fixing round 2026-12-12: quadratic/cubic units are AST superscripts (p
       base: { type: 'unit', value: null, unit: 'mm' },
       exp: { type: 'num', value: 2 },
     });
-    expect(u.caret).toEqual({ at: 'slot', slot: 'value', via: 'base' });
+    expect(u.caret).toEqual({ at: 'node-end' });
     const u3 = candidatesFor('mm3', defaultStaticVocabulary).find((c) => c.label === 'mm3')!;
     expect(u3.node).toEqual({
       type: 'pow',
       base: { type: 'unit', value: null, unit: 'mm' },
       exp: { type: 'num', value: 3 },
     });
-    const mm = candidatesFor('mm', defaultStaticVocabulary).find((c) => c.label === 'mm')!;
-    expect(mm.node).toEqual({ type: 'unit', value: null, unit: 'mm' });
-    expect(mm.caret).toEqual({ at: 'slot', slot: 'value' });
+    expect(u3.caret).toEqual({ at: 'node-end' });
+    // the square/cube convention is blocked as a UNIT: no digit-suffixed entry is
+    // offered at any prefix, and a digit run whose base is no unit gets no pow entry
+    const mm = candidatesFor('mm', defaultStaticVocabulary);
+    expect(mm.some((c) => c.label === 'mm2' || c.label === 'mm3')).toBe(false);
+    expect(mm.find((c) => c.label === 'mm')!.caret).toEqual({ at: 'token-end' });
+    expect(candidatesFor('mm23', defaultStaticVocabulary).some((c) => c.kind === 'unit' && c.label === 'mm23')).toBe(false);
+    expect(candidatesFor('xy2', defaultStaticVocabulary).some((c) => c.kind === 'unit')).toBe(false);
+    expect(defaultStaticVocabulary.units.some((u) => /\d$/u.test(u))).toBe(false);
+    expect(defaultStaticVocabulary.units).toContain('mmH2O'); // digit mid-string stays a unit
   });
 
-  it('confirming mm2 after a value keeps the value OUTSIDE the exponent (HARD RULE): [5, pow(sym mm, 2)] — one op, caret at the END of the msup', () => {
-    const { controller, container, box } = make({ v: 1, root: null });
+  it('Fix 3 acceptance: typing 50mm2 + Tab converts the run to mm² BEHIND the value — [50, pow(sym mm, 2)], caret at the END of the msup; the digit glued into the run (no 502mm reorder)', () => {
+    const { controller, container } = make({ v: 1, root: null });
     press(container, '5');
+    press(container, '0');
     press(container, 'm');
     press(container, 'm');
-    press(container, 'Tab'); // box open
-    const rows = [...box.children] as HTMLElement[];
-    const i = rows.findIndex((r) => r.textContent!.includes('mm2'));
-    expect(i).toBeGreaterThan(-1);
-    rows[i].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    press(container, '2'); // digit-glue: the run is one symbol `mm2`, NOT settled into a unit first
     expect(controller.getEnvelope().root).toEqual({
       type: 'op',
       op: 'multiply',
-      args: [{ type: 'num', value: 5 }, { type: 'pow', base: sym('mm'), exp: { type: 'num', value: 2 } }],
+      args: [{ type: 'num', value: 50 }, sym('mm2')],
+      implicit: true,
+    });
+    expect(controller.suggestionOpen()).toBe(true); // prefix "mm2" — the pow-unit alias match
+    press(container, 'Tab'); // single match: confirm directly
+    expect(controller.getEnvelope().root).toEqual({
+      type: 'op',
+      op: 'multiply',
+      args: [{ type: 'num', value: 50 }, { type: 'pow', base: sym('mm'), exp: { type: 'num', value: 2 } }],
       implicit: true,
     });
     expect(controller.getState().caret).toEqual({ kind: 'node', path: [1], side: 'right' });
@@ -487,7 +500,7 @@ describe('fixing round 2026-12-12: quadratic/cubic units are AST superscripts (p
     expect(controller.getEnvelope().root).toEqual({
       type: 'op',
       op: 'multiply',
-      args: [{ type: 'num', value: 5 }, sym('mm')],
+      args: [{ type: 'num', value: 50 }, sym('mm2')],
       implicit: true,
     });
   });
@@ -600,6 +613,63 @@ describe('fixing round 2 (2026-12-12): msup caret + no placeholder after an expl
     const s2 = { ...initSession({ v: 1, root: addRoot as never }), caret: { kind: 'token', path: [1], index: 2 } as never };
     const n2 = insertSuggestion(s2, { type: 'unit', value: null, unit: 'mm' } as never, { at: 'slot', slot: 'value' });
     expect(n2.root!.toJSON()).toEqual({ type: 'op', op: 'add', args: [sym('N'), { type: 'unit', value: null, unit: 'mm' }] });
+  });
+});
+
+describe('chunk 1 (2026-12-12) Fix 1: unit/pow confirms insert NO □ — caret behind the element; a value typed later lands as an implicit-× sibling, never inside the base', () => {
+  const powMm2 = { type: 'pow', base: { type: 'unit', value: null, unit: 'mm' }, exp: { type: 'num', value: 2 } } as const;
+
+  it('engine: a valueless pow-unit confirm with the node-end spec lands the caret behind the whole msup; the render has no □; typing 10 after pairs it via implicit ×', () => {
+    const solo = initSession({ v: 1, root: sym('mm2') });
+    const s0 = { ...solo, caret: { kind: 'token', path: [], index: 3 } as never };
+    const n0 = insertSuggestion(s0, powMm2 as never, { at: 'node-end' });
+    expect(n0.root!.toJSON()).toEqual(powMm2);
+    expect(n0.caret).toEqual({ kind: 'node', path: [], side: 'right' });
+    expect(n0.log.length).toBe(1);
+    expect(toMathML(n0.root)).not.toContain('□');
+    // a value typed later lands as a sibling via implicit × — never inside the base
+    const n1 = typeToken(typeToken(n0, { t: 'leaf', node: { type: 'num', value: 1 } }), { t: 'leaf', node: { type: 'num', value: 0 } });
+    expect(n1.root!.toJSON()).toEqual({
+      type: 'op',
+      op: 'multiply',
+      args: [powMm2, { type: 'num', value: 10 }],
+      implicit: true,
+    });
+  });
+
+  it('engine: a valueless unit confirm with the token-end spec lands at the label end; no □ in the render', () => {
+    const solo = initSession({ v: 1, root: sym('mm') });
+    const s0 = { ...solo, caret: { kind: 'token', path: [], index: 2 } as never };
+    const n0 = insertSuggestion(s0, { type: 'unit', value: null, unit: 'mm' } as never, { at: 'token-end' });
+    expect(n0.root!.toJSON()).toEqual({ type: 'unit', value: null, unit: 'mm' });
+    expect(n0.caret).toEqual({ kind: 'token', path: [], index: 2 });
+    expect(toMathML(n0.root)).not.toContain('□');
+    expect(toMathML(n0.root)).toBe('<math><mi mathvariant="normal">mm</mi></math>');
+  });
+
+  it('controller: mm2 + Tab inserts pow{unit mm, 2} with the caret behind the msup, no □; hand-typed mm2 without a confirm stays an ordinary symbol run', () => {
+    const { controller, container } = make({ v: 1, root: null });
+    press(container, 'm');
+    press(container, 'm');
+    press(container, '2');
+    expect(controller.getEnvelope().root).toEqual(sym('mm2')); // digit-glued run, one symbol
+    press(container, 'Tab'); // the pow-unit alias match confirms
+    expect(controller.getEnvelope().root).toEqual(powMm2);
+    expect(controller.getState().caret).toEqual({ kind: 'node', path: [], side: 'right' });
+    expect(container.querySelector('mi')!.textContent).not.toBe('□');
+    expect(toMathML(fromJSON(controller.getEnvelope())!)).not.toContain('□');
+
+    // Tab ignored: arrows treat the run like any other symbol (Friction1-style)
+    const c2 = make({ v: 1, root: null });
+    press(c2.container, 'm');
+    press(c2.container, 'm');
+    press(c2.container, '2');
+    press(c2.container, 'ArrowRight'); // leaves the run — but mm2 is no unit: no conversion
+    expect(c2.controller.getEnvelope().root).toEqual(sym('mm2'));
+    expect(c2.controller.getState().caret).toEqual({ kind: 'token', path: [], index: 3 });
+    press(c2.container, 'x'); // letters keep gluing into the symbol name
+    expect(c2.controller.getEnvelope().root).toEqual(sym('mm2x'));
+    c2.controller.destroy();
   });
 });
 

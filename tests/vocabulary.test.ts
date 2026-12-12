@@ -102,10 +102,13 @@ describe('default units match what the expression parser actually resolves', () 
     }
   });
 
-  it('no mathjs-derivable prefix×unit candidate is missing (parser-shadowed ones excepted)', () => {
+  it('no mathjs-derivable prefix×unit candidate is missing (parser-shadowed and square/cube ones excepted)', () => {
     // Exhaustive cross-check against the mathjs prefix tables: every
     // valueless-unit candidate is in the list, unless the expression parser
-    // resolves it as a function/constant first (the deliberate filter).
+    // resolves it as a function/constant first (the deliberate filter) or it
+    // ends in a digit — the m2/m3 square/cube convention (m2, mm2, cm3, …) is
+    // BLOCKED as a unit by owner ruling 2026-12-12 (such runs are ordinary
+    // symbols like Friction1, never flat unit labels).
     const math = create(all) as unknown as {
       Unit: { UNITS: Record<string, { prefixes?: Record<string, unknown> }>; isValuelessUnit: (s: string) => boolean };
     };
@@ -118,12 +121,25 @@ describe('default units match what the expression parser actually resolves', () 
     for (const symbol of Object.keys(math.Unit.UNITS)) {
       for (const prefix of prefixes) {
         const candidate = prefix + symbol;
-        if (!vocab.has(candidate) && math.Unit.isValuelessUnit(candidate) && !isParserShadowed(candidate)) {
+        if (!vocab.has(candidate) && math.Unit.isValuelessUnit(candidate) && !isParserShadowed(candidate) && !/\d$/.test(candidate)) {
           missing.push(candidate);
         }
       }
     }
     expect(missing).toEqual([]);
+  });
+
+  it('owner ruling 2026-12-12: no default unit ends in a digit (the square/cube convention is blocked); mid-string digits stay (mmH2O)', () => {
+    expect(defaultStaticVocabulary.units.filter((u) => /\d$/u.test(u))).toEqual([]);
+    for (const blocked of ['m2', 'm3', 'mm2', 'mm3', 'cm2', 'nm3']) {
+      expect(defaultStaticVocabulary.units).not.toContain(blocked);
+    }
+    expect(defaultStaticVocabulary.units).toContain('mmH2O');
+    expect(defaultStaticVocabulary.units).toContain('mm');
+    // the fromJSON default gate follows the same list: a flat mm2 unit label is rejected
+    expect(() => fromJSON({ v: 1, root: { type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm2' } })).toThrow(
+      /not a unit in the vocabulary/,
+    );
   });
 
   it('every parser-shadowed valueless-unit candidate is excluded from the list', () => {

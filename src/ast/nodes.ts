@@ -621,9 +621,14 @@ export class UnitNode extends MathNode {
     // Engineering convention: the unit symbol is upright, separated from the
     // value by a thin mspace (implicit multiply, no × glyph). An empty unit
     // string is the incomplete state — empty upright mi, and no separator
-    // (nothing to separate).
+    // (nothing to separate). A NULL value renders the BARE label — no □
+    // placeholder (owner ruling 2026-12-12, Fix 1: the valueless state carries
+    // it; a dangling unit declines evaluation).
     if (this.unit === '') {
-      return `${this.childMathml(this.value)}<mi mathvariant="normal"></mi>`;
+      return `${this.value === null ? '' : this.childMathml(this.value)}<mi mathvariant="normal"></mi>`;
+    }
+    if (this.value === null) {
+      return `<mi mathvariant="normal">${escapeMathml(this.unit)}</mi>`;
     }
     return `${this.childMathml(this.value)}${UNIT_SPACE}<mi mathvariant="normal">${escapeMathml(this.unit)}</mi>`;
   }

@@ -177,8 +177,11 @@ describe('toMathML: incomplete trees render, never throw (display, not evaluatio
     expect(new OperatorNode('add', [new NumberNode(5), null]).toMathML()).toBe(
       M`<math><mrow><mn>5</mn><mo>+</mo></mrow></math>`,
     );
+    // Fix 1 (owner ruling 2026-12-12): a VALUELESS unit is the exception — it
+    // renders its bare label, no □ (the valueless state carries it; a dangling
+    // unit declines evaluation). □ stays 2D-slot territory.
     expect(new UnitNode(null, 'mm').toMathML()).toBe(
-      M`<math><mrow>${SLOT}<mspace width="0.1667em"/><mi mathvariant="normal">mm</mi></mrow></math>`,
+      M`<math><mi mathvariant="normal">mm</mi></math>`,
     );
   });
 
@@ -260,9 +263,9 @@ describe('toMathML: incomplete trees render, never throw (display, not evaluatio
         M`<math><mfrac><mi>□</mi><mrow><mn>50</mn><mspace width="0.1667em"/><mi mathvariant="normal">mm</mi></mrow></mfrac></math>`,
       ],
       [
-        'unit with a null value in a pow-op exponent slot',
+        'unit with a null value in a pow-op exponent slot (Fix 1: bare label, no □)',
         { v: 1, root: { type: 'op', op: 'pow', args: [{ type: 'sym', name: 'x' }, { type: 'unit', value: null, unit: 'mm' }] } },
-        M`<math><msup><mi>x</mi><mrow><mi>□</mi><mspace width="0.1667em"/><mi mathvariant="normal">mm</mi></mrow></msup></math>`,
+        M`<math><msup><mi>x</mi><mi mathvariant="normal">mm</mi></msup></math>`,
       ],
       [
         'empty-string unit in a fraction numerator',
@@ -453,7 +456,7 @@ describe('toMathML: fixed-arity slots wrap multi-element fragments in a single m
   // double-wrapped (single-element controls below).
   const fragments: [string, MathNode, boolean][] = [
     ['unit 50 mm (value + mspace + label)', unit50mm(), true],
-    ['unit with null value (placeholder + mspace + label)', new UnitNode(null, 'mm'), true],
+    ['unit with null value (bare label — no placeholder, Fix 1)', new UnitNode(null, 'mm'), false],
     ['unit with empty unit string (value + empty label)', new UnitNode(new NumberNode(50), ''), true],
     ['unit with a group value (nested row stays intact)', new UnitNode(new GroupNode(new OperatorNode('add', [new NumberNode(5), new NumberNode(3)])), 'mm'), true],
     ['number', new NumberNode(50), false],
