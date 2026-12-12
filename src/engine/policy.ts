@@ -1302,6 +1302,44 @@ function spaceKey(ctx: Ctx, station: Station): EditingState {
 //           operand to its left (`a+|`) or juxtaposes before the right
 //           cell at a row start.
 
+/** HARD RULE (owner, 2026-12-12): an exponent's base is NEVER a multi-glyph
+ *  node. A unit carrying a value is the only whole-node grab that renders as
+ *  several glyphs (value + label), and under an msup it would square the
+ *  value too — `50mm^2` read as (50mm)². A grabbed unit-with-value therefore
+ *  splits: the value returns as a preceding sibling and the pow's base
+ *  becomes the bare unit symbol — `50mm^2` → 50·mm². Parens stay the only way
+ *  to exponentiate a product: `(50mm)^2` grabs the group — one node. Null
+ *  when the base needs no split. */
+function powBaseSplit(base: NodeJson): { readonly value: NodeJson; readonly sym: NodeJson } | null {
+  if (base.type !== 'unit' || base.value === null || base.unit === '') return null;
+  return { value: base.value, sym: symFromText(base.unit) };
+}
+
+/** Place a pow whose base was split per the hard rule: [value, pow] as one
+ *  implicit pair. Inside an implicit-multiply row the two splice in flat as
+ *  sibling cells; everywhere else (root, slot, a cell of an explicit row or
+ *  fn) the pair nests as the single replacement of the base node. The caret
+ *  lands in the pow's exponent slot. One place op = one undo unit. */
+function placeSplitPow(
+  ctx: Ctx,
+  split: { readonly value: NodeJson; readonly sym: NodeJson },
+  exp: NodeJson | null,
+  baseRef: Ref,
+): EditingState {
+  const powNode = { type: 'pow', base: split.sym, exp } as NodeJson;
+  const expCaret = (powPath: Path): Caret => ({ kind: 'slot', path: powPath, slot: 'exp' });
+  if (baseRef.at === 'cell') {
+    const row = nodeAt(ctx.env, baseRef.path);
+    if (row !== null && row.type === 'op' && rowImplicit(row)) {
+      const cells = rowArgs(row);
+      const i = baseRef.index;
+      const newCells = [...cells.slice(0, i), split.value, powNode, ...cells.slice(i + 1)];
+      return place(ctx, rowClone(row, newCells), replacePosOf(refOfPath(baseRef.path)), expCaret([...baseRef.path, i + 1]));
+    }
+  }
+  return place(ctx, implicitPair(split.value, powNode), replacePosOf(baseRef), expCaret([...pathOf(baseRef), 1]));
+}
+
 function structureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow'): EditingState {
   const mk = (a: NodeJson | null, b: NodeJson | null): NodeJson =>
     kind === 'divide' ? ({ type: 'frac', num: a, den: b } as NodeJson) : ({ type: 'pow', base: a, exp: b } as NodeJson);
@@ -1324,6 +1362,12 @@ function structureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow'): Editi
       // as whole-node grabs for the T7 split instead, interior label offsets
       // are silent no-ops (the halves below cannot represent them).
       if ((node.type === 'unit' || node.type === 'sub') && (offset === 0 || offset === text.length)) {
+        // Hard rule: the whole-node grab at the unit's END is the pow's base —
+        // a valued unit splits (value out, bare symbol as base).
+        if (kind === 'pow' && offset === text.length) {
+          const split = powBaseSplit(node);
+          if (split !== null) return placeSplitPow(ctx, split, null, ref);
+        }
         const structPath = base;
         const to: Caret = offset === 0
           ? node.type === 'unit'
@@ -1351,12 +1395,19 @@ function structureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow'): Editi
             !pairLegalJson(args[i] as NodeJson, args[i + 1] as NodeJson);
           if (rightEdge || leftEdge) {
             const lo = rightEdge ? i - 1 : i;
-            const struct = rightEdge ? mk(args[lo] as NodeJson, node) : mk(node, args[lo + 1] as NodeJson);
-            const cells = [...args.slice(0, lo), struct, ...args.slice(lo + 2)];
+            // Hard rule: a valued-unit base at the gap splits — value cell in
+            // front of the struct, bare symbol as the struct's base.
+            const split = kind === 'pow' && rightEdge ? powBaseSplit(args[lo] as NodeJson) : null;
+            const struct = rightEdge
+              ? mk(split !== null ? split.sym : (args[lo] as NodeJson), node)
+              : mk(node, args[lo + 1] as NodeJson);
+            const cells = split !== null
+              ? [...args.slice(0, lo), split.value, struct, ...args.slice(lo + 2)]
+              : [...args.slice(0, lo), struct, ...args.slice(lo + 2)];
             const rowRef = refOfPath(ref.path);
             const promoted = cells.length === 1;
             const newNode = promoted ? struct : rowClone(row, cells);
-            const structPath = promoted ? pathOf(rowRef) : [...ref.path, lo];
+            const structPath = promoted ? pathOf(rowRef) : [...ref.path, lo + (split !== null ? 1 : 0)];
             const to: Caret = rightEdge
               ? { kind: 'token', path: [...structPath, rightSlot], index: 0 }
               : { kind: 'token', path: [...structPath, leftSlot], index: text.length };
@@ -1388,6 +1439,11 @@ function structureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow'): Editi
       // as the left slot (T7's ruled `(a+b)|` grab); the LEFT flank mirrors
       // it — the structure becomes the RIGHT slot with a □ left slot and
       // the caret in it (the OA-both-halves uniform reading's edges).
+      // Hard rule: a valued unit grabbed as the pow's base splits.
+      if (!station.before && kind === 'pow') {
+        const split = powBaseSplit(station.node);
+        if (split !== null) return placeSplitPow(ctx, split, null, station.ref);
+      }
       return station.before
         ? place(ctx, mk(null, station.node), replacePosOf(station.ref), {
             kind: 'slot', path: pathOf(station.ref), slot: leftSlot,
@@ -1398,6 +1454,11 @@ function structureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow'): Editi
     case 'seam': {
       const seam = seamOf(ctx.env, station);
       if (seam.left !== null && seam.left.node !== null) {
+        // Hard rule: a valued unit grabbed as the pow's base splits.
+        if (kind === 'pow') {
+          const split = powBaseSplit(seam.left.node);
+          if (split !== null) return placeSplitPow(ctx, split, null, refOfPath(seam.left.path));
+        }
         return place(ctx, mk(seam.left.node, null), replacePosOf(refOfPath(seam.left.path)), {
           kind: 'slot', path: seam.left.path, slot: rightSlot,
         });
@@ -1797,11 +1858,13 @@ function valuePairAt(env: Envelope, station: TokenStation): { readonly value: No
 }
 
 /** Fold a left-adjacent value into a valueless-unit suggestion node: a plain
- *  unit takes the value directly; a pow (the mm2 form) takes it in its base
- *  unit. The caret lands at the label's end for a plain unit (the settle's
- *  mapping) and at the END OF THE WHOLE <msup> for a pow (owner ruling
- *  2026-12-12 — never between base and exponent). Anything else returns null
- *  — the caller inserts the node as-is. */
+ *  unit takes the value directly; a pow (the mm2 form) keeps the value OUTSIDE
+ *  the exponent — the pair becomes [num, pow(sym(unit), exp)] (HARD RULE,
+ *  owner 2026-12-12: an exponent's base is never a multi-glyph node, so
+ *  `50mm²` is 50·mm², never (50mm)²). The caret lands at the label's end for a
+ *  plain unit (the settle's mapping) and at the END OF THE WHOLE <msup> for a
+ *  pow (owner ruling 2026-12-12 — never between base and exponent). Anything
+ *  else returns null — the caller inserts the node as-is. */
 function mergedUnitInsert(
   env: Envelope,
   station: TokenStation,
@@ -1821,9 +1884,9 @@ function mergedUnitInsert(
     node.base.type === 'unit' && node.base.value === null && node.base.unit !== ''
   ) {
     return {
-      node: { type: 'pow', base: { type: 'unit', value: pair.value, unit: node.base.unit }, exp: node.exp },
+      node: implicitPair(pair.value, { type: 'pow', base: symFromText(node.base.unit), exp: node.exp } as NodeJson),
       pairPath: pair.pairPath,
-      caret: { kind: 'node', path: pair.pairPath, side: 'right' },
+      caret: { kind: 'node', path: [...pair.pairPath, 1], side: 'right' }, // end of the msup (the pair's last cell)
     };
   }
   return null;

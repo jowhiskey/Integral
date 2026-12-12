@@ -402,7 +402,7 @@ describe('fixing round 2026-12-12: quadratic/cubic units are AST superscripts (p
     expect(mm.caret).toEqual({ at: 'slot', slot: 'value' });
   });
 
-  it('confirming mm2 after a value merges into pow(unit{5, mm}, 2) — one op, caret at the END of the msup (not between base and exponent)', () => {
+  it('confirming mm2 after a value keeps the value OUTSIDE the exponent (HARD RULE): [5, pow(sym mm, 2)] — one op, caret at the END of the msup', () => {
     const { controller, container, box } = make({ v: 1, root: null });
     press(container, '5');
     press(container, 'm');
@@ -413,11 +413,12 @@ describe('fixing round 2026-12-12: quadratic/cubic units are AST superscripts (p
     expect(i).toBeGreaterThan(-1);
     rows[i].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     expect(controller.getEnvelope().root).toEqual({
-      type: 'pow',
-      base: { type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' },
-      exp: { type: 'num', value: 2 },
+      type: 'op',
+      op: 'multiply',
+      args: [{ type: 'num', value: 5 }, { type: 'pow', base: sym('mm'), exp: { type: 'num', value: 2 } }],
+      implicit: true,
     });
-    expect(controller.getState().caret).toEqual({ kind: 'node', path: [], side: 'right' });
+    expect(controller.getState().caret).toEqual({ kind: 'node', path: [1], side: 'right' });
     controller.undo();
     expect(controller.getEnvelope().root).toEqual({
       type: 'op',
@@ -474,7 +475,7 @@ describe('fixing round 2026-12-12: quadratic/cubic units are AST superscripts (p
 describe('fixing round 2 (2026-12-12): msup caret + no placeholder after an explicit ×', () => {
   const powMm2 = { type: 'pow', base: { type: 'unit', value: null, unit: 'mm' }, exp: { type: 'num', value: 2 } } as const;
 
-  it('a merged pow-unit confirm lands the caret at the END of the msup (node-end), not between base and exponent', () => {
+  it('a merged pow-unit confirm keeps the value outside the msup (HARD RULE): the pair becomes [5, pow(sym mm, 2)]; caret at the END of the msup (node-end)', () => {
     const pair = initSession({
       v: 1,
       root: { type: 'op', op: 'multiply', args: [{ type: 'num', value: 5 }, sym('mm2')], implicit: true },
@@ -482,11 +483,12 @@ describe('fixing round 2 (2026-12-12): msup caret + no placeholder after an expl
     const s = { ...pair, caret: { kind: 'token', path: [1], index: 3 } as never };
     const n = insertSuggestion(s, powMm2 as never, { at: 'slot', slot: 'value', via: 'base' });
     expect(n.root!.toJSON()).toEqual({
-      type: 'pow',
-      base: { type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' },
-      exp: { type: 'num', value: 2 },
+      type: 'op',
+      op: 'multiply',
+      args: [{ type: 'num', value: 5 }, { type: 'pow', base: { type: 'sym', name: 'mm' }, exp: { type: 'num', value: 2 } }],
+      implicit: true,
     });
-    expect(n.caret).toEqual({ kind: 'node', path: [], side: 'right' });
+    expect(n.caret).toEqual({ kind: 'node', path: [1], side: 'right' });
     expect(n.log.length).toBe(1);
   });
 

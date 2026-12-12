@@ -662,6 +662,94 @@ describe('T7 — the power key `^` creates a power over the preceding node', () 
   });
 });
 
+describe('HARD RULE 2026-12-12 — a pow base is never a multi-glyph node: a valued unit splits, the value stays outside the exponent', () => {
+  const unit50mm: NodeJson = { type: 'unit', value: num(50), unit: 'mm' };
+  const mm2 = pow(sym('mm'), num(2));
+
+  it('root valued unit, in-token end: `50mm|` + `^` → imp(50, pow(mm, □)), caret in the exponent; one op, undo restores the unit', () => {
+    const split = typeToken(at(unit50mm, tokc([], 2)), { t: 'pow' });
+    expectTree(split, imp(num(50), pow(sym('mm'), null)));
+    expect(split.caret).toEqual(slotc([1], 'exp'));
+    legal(split);
+    expect(split.log.length).toBe(1);
+    const back = undo(split);
+    expectTree(back, unit50mm);
+    legal(back);
+    const full = typeToken(split, d('2'));
+    expectTree(full, imp(num(50), mm2));
+    legal(full);
+    expect(isEvaluable(fromJSON(envelopeOf(full))!)).toBe(true);
+    expect(toMathML(fromJSON(envelopeOf(full))!)).toBe(
+      '<math><mrow><mn>50</mn><msup><mi>mm</mi><mn>2</mn></msup></mrow></math>',
+    );
+  });
+
+  it('evaluation pin: 50mm² + 50mm² folds to 100 mm^2 (the old pow(unit{50,mm},2) shape squared the value → 5000 mm^2)', () => {
+    const env = fromJSON({ v: 1, root: op('add', imp(num(50), mm2), imp(num(50), mm2)) });
+    const res = (env!.toMathNode() as unknown as { compile(): { evaluate(): unknown } }).compile().evaluate() as {
+      toString(): string;
+    };
+    expect(res.toString()).toBe('100 mm^2');
+  });
+
+  it('seam grab inside an EXPLICIT row nests the pair — `x+50mm|` + `^` → add(x, imp(50, pow(mm,□))): the + must not eat the value', () => {
+    const state = typeToken(at(op('add', sym('x'), unit50mm), rowc([], 2)), { t: 'pow' });
+    expectTree(state, op('add', sym('x'), imp(num(50), pow(sym('mm'), null))));
+    expect(state.caret).toEqual(slotc([1, 1], 'exp'));
+    legal(state);
+  });
+
+  it('seam grab inside an IMPLICIT row splices flat — imp(a, 50mm|) + `^` → imp(a, 50, pow(mm,□))', () => {
+    const state = typeToken(at(imp(sym('a'), unit50mm), rowc([], 2)), { t: 'pow' });
+    expectTree(state, imp(sym('a'), num(50), pow(sym('mm'), null)));
+    expect(state.caret).toEqual(slotc([2], 'exp'));
+    legal(state);
+  });
+
+  it('unit inside a structure slot: frac num = 50mm, `^` at its end → the num slot becomes imp(50, pow(mm,□))', () => {
+    const state = typeToken(at(frac(unit50mm, null), tokc(['num'], 2)), { t: 'pow' });
+    expectTree(state, frac(imp(num(50), pow(sym('mm'), null)), null));
+    expect(state.caret).toEqual(slotc(['num', 1], 'exp'));
+    legal(state);
+  });
+
+  it('illegal-pair gap edge (dogfood cluster): the valued unit collapses WITH the split — imp(50mm, 2|) + `^` at the 2’s start', () => {
+    const state = typeToken(at(imp(unit50mm, num(2)), tokc([1], 0)), { t: 'pow' });
+    expectTree(state, imp(num(50), pow(sym('mm'), num(2))));
+    expect(state.caret).toEqual(tokc([1, 'exp'], 0));
+    legal(state);
+  });
+
+  it('a VALUELESS unit still grabs whole — the □ form stays: pow(unit{□,mm}, □)', () => {
+    const state = typeToken(at({ type: 'unit', value: null, unit: 'mm' }, tokc([], 2)), { t: 'pow' });
+    expectTree(state, pow({ type: 'unit', value: null, unit: 'mm' }, null));
+    expect(state.caret).toEqual(slotc([], 'exp'));
+    legal(state);
+  });
+
+  it('division still takes the whole product: `50mm|` + `/` → frac(unit{50,mm}, □) — only the exponent splits', () => {
+    const state = typeToken(at(unit50mm, tokc([], 2)), { t: 'divide' });
+    expectTree(state, frac(unit50mm, null));
+    expect(state.caret).toEqual(slotc([], 'den'));
+    legal(state);
+  });
+
+  it('parens stay the only way to exponentiate a product: `(50mm)|` + `^` → pow(group(…), □) — one node', () => {
+    const g = group(imp(num(50), sym('mm')));
+    const state = typeToken(at(g, node([])), { t: 'pow' });
+    expectTree(state, pow(g, null));
+    expect(state.caret).toEqual(slotc([], 'exp'));
+    legal(state);
+  });
+
+  it('a subscript is one glyph group (msub) and grabs whole: `x₁|` + `^` → pow(sub, □)', () => {
+    const sub: NodeJson = { type: 'sub', base: 'x', sub: '1' };
+    const state = typeToken(at(sub, node([])), { t: 'pow' });
+    expectTree(state, pow(sub, null));
+    legal(state);
+  });
+});
+
 describe('T7 — undo: one structure key = one log entry (U2/S-083); redo mirrors', () => {
   it('undo unwinds the whole creation including the grab — `b` back in the row, caret restored; redo re-applies', () => {
     const seed = op('add', sym('a'), sym('b'));

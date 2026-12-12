@@ -77,6 +77,22 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     );
   });
 
+  it('`^` after the settled 50mm squares ONLY the unit — 50·mm², never (50mm)² (HARD RULE 2026-12-12)', () => {
+    const { controller, container } = make({ v: 1, root: null });
+    container.focus();
+    typeRun(container);
+    press(container, '^'); // leaves the run: the settle fires first, then the power grabs the unit
+    press(container, '2');
+    expect(j(envelopeOf(controller.getState()).root)).toBe(
+      j({
+        type: 'op',
+        op: 'multiply',
+        args: [num(50), { type: 'pow', base: sym('mm'), exp: num(2) }],
+        implicit: true,
+      }),
+    );
+  });
+
   it('blur leaves the run (the host reads a converted envelope)', () => {
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
