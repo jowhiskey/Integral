@@ -58,6 +58,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     typeRun(container);
     const logBefore = controller.getState().log.length;
     expect(logBefore).toBe(2); // the pair birth split the run: [`50`] [`mm`]
+    press(container, 'Escape'); // T9: dismiss the open suggestion band ("mm" matches) so the arrow reaches the run-leave
     press(container, 'ArrowRight'); // at the document end the MOVE no-ops — but the settle fired
     const state = controller.getState();
     expect(j(envelopeOf(state).root)).toBe(j({ type: 'unit', value: num(50), unit: 'mm' }));
@@ -120,6 +121,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
     typeRun(container);
+    press(container, 'Escape'); // T9: dismiss the open suggestion band ("mm" matches) so the arrow reaches the run-leave
     press(container, 'ArrowRight'); // the settle: joins the open run's unit, no new entry
     const state0 = controller.getState();
     expect(j(envelopeOf(state0).root)).toBe(j({ type: 'unit', value: num(50), unit: 'mm' }));
@@ -267,6 +269,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
     typeRun(container);
+    press(container, 'Escape'); // T9: dismiss the open suggestion band ("mm" matches) so the arrow reaches the run-leave
     press(container, 'ArrowRight'); // the settle: 50mm -> unit, joined into the run's unit
     expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'unit', value: num(50), unit: 'mm' }));
     // the host undo walk-back lands the pre-settle pair and reseeds the session

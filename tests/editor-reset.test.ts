@@ -87,7 +87,10 @@ describe('reset: in-place reseed (same instance, mount lifecycle not re-fired)',
     // the mount wiring is untouched: same caret div, styles not re-injected
     expect(container.querySelector('.integral-caret')).toBe(caretDiv);
     expect(document.head.querySelectorAll('style').length).toBe(styleCount);
-    expect(container.childElementCount).toBe(2);
+    // [math, caretDiv, suggest-band, suggest-box] — the overlays mount once
+    expect(container.childElementCount).toBe(4);
+    expect(container.querySelectorAll('.integral-suggest-band').length).toBe(1);
+    expect(container.querySelectorAll('.integral-suggest-box').length).toBe(1);
     // listeners stay live: a focused keydown still edits after the reset
     container.focus();
     press(container, '5');
@@ -105,7 +108,9 @@ describe('reset: in-place reseed (same instance, mount lifecycle not re-fired)',
     expect(container.querySelector('.integral-caret')).toBe(caretDiv);
     expect(document.head.querySelectorAll('style').length).toBe(styleCount);
     expect(container.getAttribute('tabindex')).toBe('0');
-    expect(container.childElementCount).toBe(2);
+    expect(container.childElementCount).toBe(4); // [math, caretDiv, band, box] — never duplicated
+    expect(container.querySelectorAll('.integral-suggest-band').length).toBe(1);
+    expect(container.querySelectorAll('.integral-suggest-box').length).toBe(1);
   });
 });
 

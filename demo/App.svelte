@@ -52,6 +52,9 @@
   let controller: EditorController | null = null;
   let recorder: Recorder | null = null;
   let activeId: string | null = $state(null);
+  /** Demo contextual vocabulary (defined names) — drives the variable pills
+   *  in the suggestion band/box and the green glyph classification. */
+  const DEMO_CONTEXTUAL = { names: ['Length', 'mmyVariable', 'x_max'] };
   /** Compact live line (kept from the old readouts, now inside the logger header). */
   let caretText = $state('—');
   let rejectionText = $state('—');
@@ -144,6 +147,7 @@
     caseContainer.replaceChildren();
     controller = new EditorController(caseContainer, {
       envelope,
+      contextual: DEMO_CONTEXTUAL,
       onStateChange: refresh,
     });
     controller.placeCaret(caret); // seed caret applied (validated, never logged)
@@ -344,6 +348,7 @@
     if (!caseContainer) return;
     controller = new EditorController(caseContainer, {
       envelope: { v: 1, root: null },
+      contextual: DEMO_CONTEXTUAL,
       onStateChange: refresh,
     });
     refresh(controller.getState());
@@ -359,7 +364,7 @@
       const caret = ctl.getState().caret; // blur must not move the caret
       ctl.destroy();
       caseContainer.replaceChildren();
-      controller = new EditorController(caseContainer, { envelope: committed, onStateChange: refresh });
+      controller = new EditorController(caseContainer, { envelope: committed, contextual: DEMO_CONTEXTUAL, onStateChange: refresh });
       if (caretResolvesIn(committed, caret)) controller.placeCaret(caret); // resume where the caret was
       refresh(controller.getState());
     });

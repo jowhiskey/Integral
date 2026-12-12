@@ -161,6 +161,7 @@ describe('session 5 — U1: run closers + a plain typing-run undo/redo walk', ()
     press(container, 'b'); // coalesced with a — ONE unit [a,b]
     expect(controller.getState().log.length).toBe(1);
     expect(controller.getState().log[0].ops.length).toBe(2);
+    press(container, 'Escape'); // T9: dismiss the open band ("ab" matches the ab* units) so the arrow reaches the run-close
     press(container, 'ArrowRight'); // closes the run (a no-op move at the end still closes)
     press(container, 'c'); // new unit
     expect(controller.getState().log.length).toBe(2);

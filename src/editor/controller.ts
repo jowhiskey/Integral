@@ -12,7 +12,7 @@
 
 import type { Envelope } from '../ast/json.js';
 import { toJSON } from '../ast/serialize.js';
-import type { ContextualVocabulary, StaticVocabulary } from '../ast/vocabulary.js';
+import { defaultStaticVocabulary, type ContextualVocabulary, type StaticVocabulary } from '../ast/vocabulary.js';
 
 import { ValidationError } from '../ast/validation.js';
 
@@ -28,6 +28,7 @@ import {
   initSession,
   insertRoot as engineInsertRoot,
   insertSubscript as engineInsertSubscript,
+  insertSuggestion as engineInsertSuggestion,
   nodeAt,
   redo as engineRedo,
   resolveBoundary,
@@ -46,11 +47,12 @@ import {
   type TypedToken,
 } from '../engine/index.js';
 
-import { updateCaretOverlay } from './caret-overlay.js';
+import { caretAnchor, updateCaretOverlay } from './caret-overlay.js';
 import { buildClassifier, CLASSIFY_CSS, variableNameOfJson } from './classify.js';
 import { caretFromHit, hitFromMouseEvent } from './click.js';
 import { charFromCode, classifyKey, deadComposedBase, deadCompositionBase, isTypingToken, KEYMAP } from './keys.js';
 import { buildMathML, pathKey, type RenderedMath } from './mathml-dom.js';
+import { candidatesFor, paintSuggestBand, paintSuggestBox, SUGGEST_CSS, suggestionPrefix, type Suggestion, type SuggestUIState } from './suggest.js';
 import { applyVerticalKey, wipeSideways, type VerticalMemory } from './vertical-memory.js';
 
 /** A typing op rejected by the reducer's fromJSON gate (session-5 rider):
@@ -129,7 +131,7 @@ export function ensureCaretStyles(doc: Document): void {
   if (styledDocs.has(doc)) return;
   styledDocs.add(doc);
   const style = doc.createElement('style');
-  style.textContent = CARET_CSS + CLASSIFY_CSS;
+  style.textContent = CARET_CSS + CLASSIFY_CSS + SUGGEST_CSS;
   doc.head.appendChild(style);
 }
 
@@ -189,6 +191,15 @@ export class EditorController {
   /** The variable name currently under the pointer (null = none) — the hover
    *  callback fires on CHANGE only. */
   private hoveredVariable: string | null = null;
+  /** Suggestion band + box (T9 keyboard path, ruled 2026-12-12): the live
+   *  suggestion state (prefix + matches + box/selection), null = no band.
+   *  Transient UI state — never logged, never serialized. */
+  private suggest: SuggestUIState | null = null;
+  private readonly bandDiv: HTMLElement;
+  private readonly boxDiv: HTMLElement;
+  /** Set by a confirm so the post-insert render does not immediately reopen
+   *  the band on the fresh token's own text; consumed by the next refresh. */
+  private suppressSuggest = false;
 
   constructor(container: HTMLElement, options: EditorControllerOptions = {}) {
     this.container = container;
@@ -203,6 +214,12 @@ export class EditorController {
     this.caretDiv = doc.createElement('div');
     this.caretDiv.className = 'integral-caret';
     container.appendChild(this.caretDiv);
+    this.bandDiv = doc.createElement('div');
+    this.bandDiv.className = 'integral-suggest-band';
+    container.appendChild(this.bandDiv);
+    this.boxDiv = doc.createElement('div');
+    this.boxDiv.className = 'integral-suggest-box';
+    container.appendChild(this.boxDiv);
     this.state = initSession(options.envelope, options.vocabulary);
     this.onStateChange = options.onStateChange;
     this.onCaretChange = options.onCaretChange;
@@ -272,6 +289,141 @@ export class EditorController {
     this.setHovered(null);
   };
 
+  // ——— Suggestion band + box (T9 keyboard path, ruled 2026-12-12) ———
+
+  /** Whether the suggestion band/box is currently open — the host seam: a
+   *  grid cell checks this BEFORE its own Enter/Tab/Escape interception, so
+   *  a confirm reaches the editor instead of committing the cell. */
+  suggestionOpen(): boolean {
+    return this.suggest !== null;
+  }
+
+  /** Recompute the suggestion state from (tree, caret) — called after every
+   *  render and every caret placement. Closes the UI when there is no
+   *  ≥MIN_PREFIX-char symbol prefix or no match. */
+  private refreshSuggestions(): void {
+    if (this.suppressSuggest) {
+      this.suppressSuggest = false;
+      this.closeSuggest();
+      return;
+    }
+    const prefix = suggestionPrefix(toJSON(this.state.root), this.state.caret);
+    if (prefix === null) {
+      this.closeSuggest();
+      return;
+    }
+    const matches = candidatesFor(prefix, this.state.vocabulary ?? defaultStaticVocabulary, this.contextual);
+    if (matches.length === 0) {
+      this.closeSuggest();
+      return;
+    }
+    const prev = this.suggest;
+    this.suggest = {
+      prefix,
+      matches,
+      boxOpen: prev?.boxOpen ?? false,
+      selected: prev !== null && prev.prefix === prefix ? Math.min(prev.selected, matches.length - 1) : 0,
+    };
+    this.paintSuggest();
+  }
+
+  private closeSuggest(): void {
+    this.suggest = null;
+    this.bandDiv.style.display = 'none';
+    this.boxDiv.style.display = 'none';
+  }
+
+  private paintSuggest(): void {
+    const s = this.suggest;
+    if (s === null) return;
+    const doc = this.container.ownerDocument;
+    paintSuggestBand(doc, this.bandDiv, s);
+    paintSuggestBox(doc, this.boxDiv, s);
+    this.updateSuggestOverlay();
+  }
+
+  /** Anchor the overlays at the caret, below the caret line; hidden while
+   *  unfocused or without a resolvable anchor. */
+  private updateSuggestOverlay(): void {
+    const s = this.suggest;
+    if (s === null || this.rendered === null || !this.focused) {
+      this.bandDiv.style.display = 'none';
+      this.boxDiv.style.display = 'none';
+      return;
+    }
+    const anchor = caretAnchor(toJSON(this.state.root), this.state.caret, this.rendered);
+    if (anchor === null) {
+      this.bandDiv.style.display = 'none';
+      this.boxDiv.style.display = 'none';
+      return;
+    }
+    const cr = this.container.getBoundingClientRect();
+    this.bandDiv.style.display = 'flex';
+    this.bandDiv.style.left = `${anchor.x - cr.left}px`;
+    this.bandDiv.style.top = `${anchor.y - cr.top + anchor.height + 4}px`;
+    if (s.boxOpen) {
+      const br = this.bandDiv.getBoundingClientRect();
+      this.boxDiv.style.display = 'flex';
+      this.boxDiv.style.left = `${anchor.x - cr.left}px`;
+      this.boxDiv.style.top = `${br.bottom - cr.top + 4}px`;
+    } else {
+      this.boxDiv.style.display = 'none';
+    }
+  }
+
+  /** One keydown while the suggestion UI is open. Returns true when
+   *  consumed: Esc dismisses; Tab/Enter confirm (box open → the selected
+   *  match; band with a single match → it directly; band with several →
+   *  opens the box); ↑↓ navigate an open box (wrap-around); all four arrows
+   *  are consumed while the band is open so the caret/prefix stays put. */
+  private handleSuggestKey(event: KeyboardEvent): boolean {
+    const s = this.suggest!;
+    const key = event.key;
+    if (key === 'Escape') {
+      event.preventDefault();
+      this.closeSuggest();
+      return true;
+    }
+    if (key === 'Tab' || key === 'Enter') {
+      event.preventDefault();
+      if (s.boxOpen) {
+        this.confirmSuggestion(s.matches[s.selected] ?? s.matches[0]);
+      } else if (s.matches.length === 1) {
+        this.confirmSuggestion(s.matches[0]);
+      } else {
+        this.suggest = { ...s, boxOpen: true, selected: 0 };
+        this.paintSuggest();
+      }
+      return true;
+    }
+    if (key === 'ArrowUp' || key === 'ArrowDown' || key === 'ArrowLeft' || key === 'ArrowRight') {
+      event.preventDefault();
+      if (s.boxOpen && (key === 'ArrowUp' || key === 'ArrowDown')) {
+        const n = s.matches.length;
+        const selected = (s.selected + (key === 'ArrowDown' ? 1 : -1) + n) % n;
+        this.suggest = { ...s, selected };
+        this.paintSuggest();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /** Confirm one suggestion: one insertSuggestion op = one undo unit; the
+   *  band closes and stays closed across the post-insert render (the fresh
+   *  token's own text must not immediately reopen it). */
+  private confirmSuggestion(s: Suggestion): void {
+    const next = this.tryEngine(() => engineInsertSuggestion(this.state, s.node, s.caret));
+    if (next === null || next === this.state) {
+      this.closeSuggest();
+      return;
+    }
+    this.lastAction = 'other'; // a suggestion insert is a non-typing action (U1)
+    this.suppressSuggest = true;
+    this.closeSuggest();
+    this.commitState(next);
+  }
+
   getState(): EditingState {
     return this.state;
   }
@@ -288,6 +440,7 @@ export class EditorController {
   private setCaretState(caret: Caret): void {
     this.state = { root: this.state.root, caret, log: this.state.log, redo: this.state.redo, vocabulary: this.state.vocabulary };
     this.updateCaret();
+    this.refreshSuggestions();
     this.onCaretChange?.(caret);
     this.onStateChange?.(this.state);
   }
@@ -399,6 +552,8 @@ export class EditorController {
     this.vmem = new Map();
     this.lastAction = 'other';
     this.lastRejection = null;
+    this.suppressSuggest = false;
+    this.closeSuggest();
     this.commitState(next);
   }
 
@@ -609,6 +764,7 @@ export class EditorController {
     this.mathEl = rendered.math;
     this.rendered = rendered;
     this.updateCaret();
+    this.refreshSuggestions();
   }
 
   /** Re-anchor the caret overlay against the current rendered tree (e.g. after a
@@ -622,6 +778,7 @@ export class EditorController {
       return;
     }
     updateCaretOverlay(this.caretDiv, this.container, toJSON(this.state.root), this.state.caret, this.rendered);
+    this.updateSuggestOverlay();
   }
 
   private readonly handleClick = (event: MouseEvent): void => {
@@ -674,6 +831,7 @@ export class EditorController {
   commit(): Envelope {
     this.pendingDeadPow = false;
     this.takeHighlight(); // blur is not the confirming BS (D5)
+    this.closeSuggest(); // the band dies with the session
     if (this.state.log.length > 0) this.settle(); // S-051: blur leaves a TYPED run — the conversion lands first
     this.lastAction = 'other'; // blur closes the run (U1)
     return envelopeOf(this.state);
@@ -740,6 +898,11 @@ export class EditorController {
 
   private readonly handleKeydown = (event: KeyboardEvent): void => {
     if (this.container.ownerDocument.activeElement !== this.container) return; // only while focused
+    // Suggestion guard (T9, ruled 2026-12-12): while the band/box is open,
+    // Tab/Enter/Escape/arrows belong to it — consumed BEFORE the S-051
+    // leave-settle and the K2/K3 commit, so a confirm reaches the editor
+    // instead of converting the letter run or committing+blurring.
+    if (this.suggest !== null && this.handleSuggestKey(event)) return;
     this.settleIfLeaving(event); // S-051: leaving fires the conversion first
     // D5: any input that is not the confirming BS clears the armed highlight
     // (behaving as if it never happened) — the BS key consumes it as the

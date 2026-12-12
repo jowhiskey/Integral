@@ -1,0 +1,278 @@
+// Suggestion band + box (the T9 keyboard path). Pure candidate logic lives
+// here (prefix extraction, matching over the static vocabulary + contextual
+// names + the command set); the DOM painters build the two HTML overlays.
+// Data in, decisions in Integral: the host supplies the vocabularies, the
+// matching and the insertion node/caret per candidate are decided here.
+//
+// Behavior (owner-ruled 2026-12-12, T9): from the 2nd typed character the
+// band opens under the caret; a single match confirms directly on Tab/Enter,
+// multiple matches open the box on Tab (↑↓ navigate, Enter/Tab insert, Esc
+// dismisses). The typed prefix stays an ordinary symbol until the confirm —
+// insertSuggestion (engine) REPLACES it in one op = one undo unit.
+
+import type { Envelope, NodeJson } from '../ast/json.js';
+import { defaultStaticVocabulary, type ContextualVocabulary, type StaticVocabulary } from '../ast/vocabulary.js';
+import { nodeAt, tokenText, type Caret } from '../engine/index.js';
+import type { SuggestionCaret } from '../engine/index.js';
+
+import { inlineIcon, type IconName } from './assets/icons.js';
+import { cssVar } from './tokens.js';
+
+/** The band triggers from the 2nd typed character. */
+export const MIN_PREFIX = 2;
+
+export type SuggestionKind = 'variable' | 'constant' | 'unit' | 'command';
+
+export interface Suggestion {
+  readonly kind: SuggestionKind;
+  /** Match key + display text (the candidate's name / unit label / command id). */
+  readonly label: string;
+  /** The node a confirm inserts (replacing the typed token). */
+  readonly node: NodeJson;
+  /** Where the caret lands after the insert. */
+  readonly caret: SuggestionCaret;
+  /** Command icons (structures); functions/variables/units/constants show text. */
+  readonly icon?: IconName;
+}
+
+/** The prefix being typed at the caret: the in-token text left of a token
+ *  caret on a plain sym (the band's only trigger — letter runs build syms).
+ *  Null below MIN_PREFIX, on non-token carets, on sub labels, and on
+ *  non-symbol tokens. */
+export function suggestionPrefix(env: Envelope, caret: Caret): string | null {
+  if (caret.kind !== 'token' || caret.label !== undefined) return null;
+  const node = nodeAt(env, caret.path);
+  if (node === null || node.type !== 'sym') return null;
+  const text = tokenText(node);
+  if (caret.index < MIN_PREFIX || caret.index > text.length) return null;
+  return text.slice(0, caret.index);
+}
+
+interface CommandSuggestion {
+  readonly label: string;
+  readonly icon: IconName;
+  readonly aliases: readonly string[];
+  readonly node: NodeJson;
+  readonly caret: SuggestionCaret;
+}
+
+/** The structure commands (T9's insertion vocabulary, same as the palette):
+ *  fresh templates a confirm drops in place of the typed prefix. Functions
+ *  fold into the same Commands group (owner ruling: sin() is the same group
+ *  as fraction) — they match by their function name and insert an fn with
+ *  one □ argument. */
+export const COMMAND_SUGGESTIONS: readonly CommandSuggestion[] = [
+  {
+    label: 'frac',
+    icon: 'fraction',
+    aliases: ['frac', 'fraction', 'divide'],
+    node: { type: 'frac', num: null, den: null },
+    caret: { at: 'slot', slot: 'num' },
+  },
+  {
+    label: 'sqrt',
+    icon: 'squareroot',
+    aliases: ['sqrt', 'squareroot', 'sq'],
+    node: { type: 'root', radicand: null },
+    caret: { at: 'slot', slot: 'radicand' },
+  },
+  {
+    label: 'root',
+    icon: 'root',
+    aliases: ['root', 'nthroot', 'nth'],
+    node: { type: 'root', radicand: null, index: null, mroot: true },
+    caret: { at: 'slot', slot: 'radicand' },
+  },
+  {
+    label: 'sub',
+    icon: 'subscript',
+    aliases: ['sub', 'subscript'],
+    node: { type: 'sub', base: '', sub: '' },
+    caret: { at: 'label', label: 'base' },
+  },
+  {
+    label: 'sup',
+    icon: 'superscript',
+    aliases: ['sup', 'superscript', 'pow'],
+    node: { type: 'pow', base: null, exp: null },
+    caret: { at: 'slot', slot: 'base' },
+  },
+];
+
+/** All candidates for `prefix`: contextual names (variables — a name with
+ *  `_` inserts its subscript form), static constants, units (a VALUELESS
+ *  unit — the □ value slot is the landing spot), functions (Commands group),
+ *  and the structure commands by alias. Exact label match sorts first, then
+ *  label codepoint order (the design box is alphabetical). */
+export function candidatesFor(
+  prefix: string,
+  vocabulary: StaticVocabulary = defaultStaticVocabulary,
+  contextual?: ContextualVocabulary,
+): Suggestion[] {
+  const out: Suggestion[] = [];
+  for (const name of contextual?.names ?? []) {
+    if (!name.startsWith(prefix)) continue;
+    const underscore = name.indexOf('_');
+    if (underscore > 0) {
+      const base = name.slice(0, underscore);
+      const sub = name.slice(underscore + 1);
+      out.push({
+        kind: 'variable',
+        label: name,
+        node: { type: 'sub', base, sub },
+        caret: { at: 'label', label: 'sub', index: sub.length },
+      });
+    } else {
+      out.push({ kind: 'variable', label: name, node: { type: 'sym', name }, caret: { at: 'token-end' } });
+    }
+  }
+  for (const name of vocabulary.constants) {
+    if (name.startsWith(prefix)) {
+      out.push({ kind: 'constant', label: name, node: { type: 'sym', name }, caret: { at: 'token-end' } });
+    }
+  }
+  for (const unit of vocabulary.units) {
+    if (unit.startsWith(prefix)) {
+      out.push({ kind: 'unit', label: unit, node: { type: 'unit', value: null, unit }, caret: { at: 'slot', slot: 'value' } });
+    }
+  }
+  // Functions fold into the Commands group (owner ruling 2026-12-12). A
+  // function whose name is also a structure command's label (sqrt) is dropped:
+  // the command entry (with its icon) owns the label — one box row per label.
+  const commandLabels = new Set(COMMAND_SUGGESTIONS.map((c) => c.label));
+  for (const name of vocabulary.functions) {
+    if (name.startsWith(prefix) && !commandLabels.has(name)) {
+      out.push({ kind: 'command', label: name, node: { type: 'fn', name, args: [null] }, caret: { at: 'arg' } });
+    }
+  }
+  for (const c of COMMAND_SUGGESTIONS) {
+    if (c.aliases.some((a) => a.startsWith(prefix))) {
+      out.push({ kind: 'command', label: c.label, node: c.node, caret: c.caret, icon: c.icon });
+    }
+  }
+  out.sort((a, b) => {
+    if (a.label === prefix && b.label !== prefix) return -1;
+    if (b.label === prefix && a.label !== prefix) return 1;
+    return a.label < b.label ? -1 : a.label > b.label ? 1 : 0;
+  });
+  return out;
+}
+
+/** The live suggestion-UI state the painters render. */
+export interface SuggestUIState {
+  readonly prefix: string;
+  readonly matches: readonly Suggestion[];
+  readonly boxOpen: boolean;
+  readonly selected: number;
+}
+
+const iconSpan = (doc: Document, name: IconName): HTMLElement => {
+  const span = doc.createElement('span');
+  span.className = 'integral-suggest-icon';
+  span.appendChild(inlineIcon(doc, name));
+  return span;
+};
+
+const kindClass = (kind: SuggestionKind): string => `kind-${kind}`;
+
+/** The band: [tab icon] "Tab for" + either the single match's kind pill (icon
+ *  for commands, label otherwise) or "N suggestions". Rebuilt per paint. */
+export function paintSuggestBand(doc: Document, band: HTMLElement, state: SuggestUIState): void {
+  band.replaceChildren();
+  band.appendChild(iconSpan(doc, 'tab'));
+  const hint = doc.createElement('span');
+  hint.className = 'integral-suggest-hint';
+  hint.textContent = 'Tab for';
+  band.appendChild(hint);
+  if (state.matches.length === 1) {
+    const m = state.matches[0];
+    const pill = doc.createElement('span');
+    pill.className = `integral-suggest-pill ${kindClass(m.kind)}`;
+    if (m.icon !== undefined) pill.appendChild(iconSpan(doc, m.icon));
+    const label = doc.createElement('span');
+    label.textContent = m.label;
+    pill.appendChild(label);
+    band.appendChild(pill);
+  } else {
+    const n = doc.createElement('span');
+    n.className = 'integral-suggest-hint';
+    n.textContent = `${state.matches.length} suggestions`;
+    band.appendChild(n);
+  }
+}
+
+/** The box: one row per match (icon for commands, label, kind tag); the
+ *  selected row carries the `selected` class (kind-tinted background).
+ *  Empty when the box is closed. */
+export function paintSuggestBox(doc: Document, box: HTMLElement, state: SuggestUIState): void {
+  box.replaceChildren();
+  if (!state.boxOpen) return;
+  state.matches.forEach((m, i) => {
+    const row = doc.createElement('div');
+    row.className = `integral-suggest-entry ${kindClass(m.kind)}${i === state.selected ? ' selected' : ''}`;
+    if (m.icon !== undefined) row.appendChild(iconSpan(doc, m.icon));
+    const name = doc.createElement('span');
+    name.className = 'integral-suggest-name';
+    name.textContent = m.label;
+    row.appendChild(name);
+    const tag = doc.createElement('span');
+    tag.className = 'integral-suggest-tag';
+    tag.textContent = m.kind;
+    row.appendChild(tag);
+    box.appendChild(row);
+  });
+}
+
+/** The suggestion-overlay stylesheet (injected with the caret styles).
+ *  Geometry follows the Penpot frames (2px radius, 1px border, tab icon +
+ *  "Tab for" hint, kind pill / entry list, selected row tinted by kind);
+ *  colors come from the host's custom properties with Integral's fallbacks.
+ *  The overlays are pointer-transparent: the keyboard path owns them this
+ *  session (the mouse palette is the separate surface). */
+export const SUGGEST_CSS = `
+.integral-suggest-band, .integral-suggest-box {
+  position: absolute;
+  z-index: 101;
+  pointer-events: none;
+  display: none;
+  background: ${cssVar('surface-panel')};
+  border: 1px solid ${cssVar('border-default')};
+  border-radius: 2px;
+  box-shadow: ${cssVar('shadow-popup')};
+  color: ${cssVar('graphite-900')};
+  font-size: 0.85em;
+  line-height: 20px;
+}
+.integral-suggest-band {
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.integral-suggest-box {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 2px;
+  min-width: 120px;
+  max-height: 168px;
+  overflow-y: auto;
+}
+.integral-suggest-hint { white-space: nowrap; }
+.integral-suggest-pill, .integral-suggest-entry {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 2px;
+  padding: 0 6px;
+}
+.integral-suggest-icon { display: inline-flex; }
+.integral-suggest-icon svg { width: 16px; height: 16px; display: block; }
+.integral-suggest-pill.kind-variable { background: ${cssVar('variable-tint')}; color: ${cssVar('variable-text')}; }
+.integral-suggest-pill.kind-unit { background: ${cssVar('unit-tint')}; color: ${cssVar('unit-text')}; }
+.integral-suggest-pill.kind-constant { background: ${cssVar('graphite-100')}; color: ${cssVar('constant-text')}; }
+.integral-suggest-pill.kind-command { background: ${cssVar('accent-tint')}; color: ${cssVar('graphite-900')}; }
+.integral-suggest-entry.selected { background: ${cssVar('surface-hover')}; }
+.integral-suggest-entry.selected.kind-variable { background: ${cssVar('variable-tint')}; color: ${cssVar('variable-text')}; }
+.integral-suggest-entry.selected.kind-unit { background: ${cssVar('unit-tint')}; color: ${cssVar('unit-text')}; }
+.integral-suggest-tag { margin-left: auto; padding-left: 8px; opacity: 0.65; font-size: 0.9em; }
+`;

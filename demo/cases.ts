@@ -102,6 +102,7 @@ export const CATEGORIES: readonly CatalogCategory[] = [
   { key: 'P', title: 'Known-suspect probes' },
   { key: 'V', title: 'Contract rendering states (rework session 1: bare rows, implicit juxtaposition, movable fences)' },
   { key: 'A', title: 'Assignment — the `=` key (rules A1–A7, 2026-11-11)' },
+  { key: 'G', title: 'Suggestion band + box (T9 keyboard path, 2026-12-12)' },
 ];
 
 // ——— the catalog ———
@@ -2075,5 +2076,43 @@ export const CASES: readonly CatalogCase[] = [
     keys: '5m=',
     envelope: EMPTY_ENV,
     caret: EMPTY,
+  },
+
+  // ——— G: suggestion band + box (T9 keyboard path) ———
+  {
+    id: 'G-01',
+    rules: ['T9'],
+    category: 'G',
+    label: 'typed `mm` — multiple matches (units + the demo variables)',
+    stress: 'The band opens at the 2nd char with a match count. Tab opens the box; ↑↓ navigate (wrap); Enter/Tab inserts the selected match; Esc dismisses; typing extends the prefix and repaints.',
+    envelope: env(sym('mm')),
+    caret: tk([], 2),
+  },
+  {
+    id: 'G-02',
+    rules: ['T9'],
+    category: 'G',
+    label: 'typed `phi` — single match (the constant)',
+    stress: 'Single match: the band shows the kind pill directly — Tab inserts it in one op (one undo unit) without opening the box.',
+    envelope: env(sym('phi')),
+    caret: tk([], 3),
+  },
+  {
+    id: 'G-03',
+    rules: ['T9', 'S-051'],
+    category: 'G',
+    label: 'typed `50·mm` — confirming a unit inserts the VALUELESS unit',
+    stress: 'After a number, the band still opens on the letter run; confirming the `mm` unit replaces the symbol with a valueless unit (□ value slot — the caret lands there). The guard runs before the S-051 settle: Tab must not convert the run first. One Ctrl+Z removes the insert whole.',
+    envelope: env(jmp(num(50), sym('mm'))),
+    caret: tk([1], 2),
+  },
+  {
+    id: 'G-04',
+    rules: ['T9'],
+    category: 'G',
+    label: 'typed `sq` — the sqrt command (icon entry, shadows the same-named function)',
+    stress: 'Commands match by alias and show their icon; Tab → box → Enter inserts the √□ template, caret in the radicand. Also try `frac`, `sub`, `sup`, `root`.',
+    envelope: env(sym('sq')),
+    caret: tk([], 2),
   },
 ];

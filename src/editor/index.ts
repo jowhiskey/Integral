@@ -6,6 +6,7 @@
 export * from './mathml-dom.js';
 export * from './caret-overlay.js';
 export * from './classify.js';
+export * from './suggest.js';
 export * from './tokens.js';
 export * from './assets/icons.js';
 export * from './click.js';

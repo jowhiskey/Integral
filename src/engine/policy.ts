@@ -1770,6 +1770,68 @@ export function insertSubscript(state: EditingState): EditingState {
     }
   }
 }
+/** Where a suggestion confirm puts the caret after the inserted node — the
+ *  caller (editor suggestion surface) picks the useful landing spot per kind:
+ *  the in-token end of a fresh symbol, a structure's first empty slot, the
+ *  fn's first argument, a sub label, or the whole-structure after-station. */
+export type SuggestionCaret =
+  | { readonly at: 'token-end' }
+  | { readonly at: 'slot'; readonly slot: SlotName }
+  | { readonly at: 'arg' }
+  | { readonly at: 'label'; readonly label: SubLabel; readonly index?: number }
+  | { readonly at: 'node-end' };
+
+/**
+ * Suggestion insertion (the T9 keyboard path's confirm): the typed prefix
+ * stays an ordinary symbol until the conversion — confirming REPLACES the
+ * token at the caret with the suggested node in ONE place op = one undo
+ * unit. The result caret is the suggestion's caret spec resolved against the
+ * inserted node's path. Stations that are not a token (the band normally
+ * guarantees a sym token, but hosts may call with any caret) insert at the
+ * station's own position: void → fill, seam → a fresh row cell, after →
+ * the forward cell, else a glyph-less juxtaposition pair.
+ */
+export function insertSuggestion(state: EditingState, node: NodeJson, caret: SuggestionCaret): EditingState {
+  const env = envelopeOf(state);
+  if (!caretResolvesIn(env, state.caret)) {
+    throw new EngineError('not-a-typing-point', `caret does not resolve in this envelope (${JSON.stringify(state.caret)})`);
+  }
+  const ctx: Ctx = { env, state, caret: state.caret, flagged: state.caret.boundary === true, coalesce: false };
+  const caretAt = (base: Path): Caret => {
+    switch (caret.at) {
+      case 'token-end':
+        return { kind: 'token', path: base, index: tokenText(node).length };
+      case 'slot':
+        return { kind: 'slot', path: base, slot: caret.slot };
+      case 'arg':
+        return { kind: 'row', path: [...base, 0], index: 0 };
+      case 'label':
+        return { kind: 'token', path: base, index: caret.index ?? 0, label: caret.label };
+      case 'node-end':
+        return { kind: 'node', path: base, side: 'right' };
+    }
+  };
+  const station = stationOf(env, state.caret);
+  switch (station.kind) {
+    case 'tok':
+      return place(ctx, node, replacePosOf(station.ref), caretAt(station.path));
+    case 'void':
+      return place(ctx, node, posOf(station.ref), caretAt(pathOf(station.ref)));
+    case 'after': {
+      const fwd = forwardCellOf(env, station.ref);
+      if (fwd !== null) {
+        const at: Position = fwd.drop
+          ? { at: 'fill', path: fwd.path, index: fwd.index }
+          : { at: 'row', path: fwd.path, index: fwd.index };
+        return place(ctx, node, at, caretAt([...fwd.path, fwd.index]));
+      }
+      return place(ctx, implicitPair(station.node, node), replacePosOf(station.ref), caretAt([...pathOf(station.ref), 1]));
+    }
+    case 'seam':
+      return place(ctx, node, { at: 'row', path: station.path, index: station.index }, caretAt([...station.path, station.index]));
+  }
+}
+
 // ——— The typing surface ———
 
 /** Whether typing `token` at the current caret BIRTHS a glyph-less implicit
