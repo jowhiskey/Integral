@@ -41,7 +41,9 @@ describe('structural precedence survives the fold', () => {
       type: 'op',
       op: 'multiply',
       args: [
-        { type: 'op', op: 'subtract', args: [{ type: 'num', value: 5 }, { type: 'num', value: 3 }] },
+        // 2026-12-13 operand hard rule: an unfenced subtract row can no longer
+        // stand as a multiply operand — the group is the required fence.
+        { type: 'group', parens: 'always', child: { type: 'op', op: 'subtract', args: [{ type: 'num', value: 5 }, { type: 'num', value: 3 }] } },
         { type: 'num', value: 2 },
       ],
     },
@@ -52,6 +54,20 @@ describe('structural precedence survives the fold', () => {
     // 5-3*2 in text is -1; structurally the AST is (5-3)*2 = 4. The fold
     // carries the args, so evaluation agrees with the structure.
     expectFoldMatchesOracle(ast, '(5 - 3) * 2');
+  });
+
+  it('an UNFENCED subtract row as a multiply operand is rejected at the boundary (the 20-vs-14 cheat)', () => {
+    expect(() => fromJSON({
+      v: 1,
+      root: {
+        type: 'op',
+        op: 'multiply',
+        args: [
+          { type: 'op', op: 'subtract', args: [{ type: 'num', value: 5 }, { type: 'num', value: 3 }] },
+          { type: 'num', value: 2 },
+        ],
+      },
+    })).toThrowError(/multiply operand must be a single node/);
   });
 
   it('the folded tree toString() re-parses to the same value (display parity)', () => {

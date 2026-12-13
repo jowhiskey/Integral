@@ -16,6 +16,7 @@
 import type { Envelope, NodeJson } from '../ast/json.js';
 import type { MathNode } from '../ast/nodes.js';
 import { fromJSON, toJSON } from '../ast/serialize.js';
+import { unfencedOperandViolation } from '../ast/validation.js';
 import type { StaticVocabulary } from '../ast/vocabulary.js';
 import {
   adjustRowCaret,
@@ -369,6 +370,15 @@ function applyMutatingRaw<T extends InsertOp | DeleteAtOp | PlaceOp>(
   const before = toJSON(state.root);
   const env = cloneEnvelope(before);
   transform(env, op);
+  // Operand hard-rule backstop (2026-12-13): no op may produce an unfenced
+  // multi-node pow base / multiply operand — the same predicate the fromJSON
+  // boundary enforces on untrusted input. A violation is a typed rejection:
+  // the state is unchanged and nothing is logged (the controller treats it as
+  // a defined no-op), so no caret path can ever sneak the cheat shape in.
+  const operandViolation = unfencedOperandViolation(env.root, 'root');
+  if (operandViolation !== null) {
+    throw new EngineError('contract-rejected', `applyOps: the op would produce ${operandViolation}`);
+  }
   const root = fromJSON(env, state.vocabulary);
   const caret = relocateCaret(state.caret, op, env, before);
   if (!caretResolvesIn(env, caret)) {

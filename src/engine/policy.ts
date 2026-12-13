@@ -76,6 +76,7 @@ import {
   firstEmpty,
   type EditingState,
   type Op,
+  type PlaceOp,
   type Position,
 } from './ops.js';
 
@@ -414,14 +415,28 @@ const place = (
       const rebuilt = { ...(owner as unknown as Record<string, unknown>) };
       delete rebuilt.mroot;
       rebuilt.index = node;
-      return apply1(
-        ctx,
-        { op: 'place', node: rebuilt as NodeJson, at: replacePosOf(refOfPath(at.path)), to },
-        opts,
-      );
+      return applyPlace(ctx, { op: 'place', node: rebuilt as NodeJson, at: replacePosOf(refOfPath(at.path)), to }, opts);
     }
   }
-  return apply1(ctx, { op: 'place', node, at, to }, opts);
+  return applyPlace(ctx, { op: 'place', node, at, to }, opts);
+};
+
+/** place through the reducer, with the operand hard-rule backstop folded in:
+ *  an op that would produce an unfenced multi-node pow base / multiply
+ *  operand is a defined silent no-op here (the same state object back, nothing
+ *  logged) — the reducer's EngineError('contract-rejected') is caught; every
+ *  other error propagates. */
+const applyPlace = (
+  ctx: Ctx,
+  op: PlaceOp,
+  opts?: { readonly structural?: boolean },
+): EditingState => {
+  try {
+    return apply1(ctx, op, opts);
+  } catch (e) {
+    if (e instanceof EngineError && e.code === 'contract-rejected') return ctx.state;
+    throw e;
+  }
 };
 
 /** OA-token-end (rework 4a): the in-token end state of a freshly typed
@@ -475,6 +490,22 @@ interface FlankPair {
  *  (cell 0). */
 function pairAgainst(ctx: Ctx, station: { readonly node: NodeJson; readonly ref: Ref } & FlankPair, newTok: NodeJson, caretAt: (cell: number) => Caret): EditingState {
   const at = replacePosOf(station.ref);
+  // HARD RULE (2026-12-13): juxtaposition onto a multi-cell row pairs with the
+  // row's EDGE cell only — the row is never an unfenced multiply operand
+  // (`2+3` flank + `5` → add[2, imp(3,5)], never imp{add(2,3), 5}).
+  if (station.node.type === 'op') {
+    const split = mulRowEdgeSplit(station.node, station.before === true);
+    if (split !== null) {
+      const pair = station.before === true
+        ? implicitPair(newTok, split.edge)
+        : implicitPair(split.edge, newTok);
+      const cells = [...split.cells.slice(0, split.index), pair, ...split.cells.slice(split.index + 1)];
+      const newNode = cells.length === 1 ? pair : rowClone(station.node, cells);
+      const base = pathOf(station.ref);
+      const pairPath = cells.length === 1 ? base : [...base, split.index];
+      return place(ctx, newNode, at, pairCaret(pairPath, station.before === true ? 0 : 1, newTok));
+    }
+  }
   return station.before
     ? place(ctx, implicitPair(newTok, station.node), at, caretAt(0))
     : place(ctx, implicitPair(station.node, newTok), at, caretAt(1));
@@ -917,69 +948,14 @@ function dotKey(ctx: Ctx, station: Station): EditingState {
 }
 
 // ——— Operator glyphs (T1) ———
-
-/** The pow whose exponent slot's right edge the station sits at, or null.
- *  The exp slot's right edge IS the msup's right edge — every station kind can
- *  address it: the exp content token's end (a slot ref, or the last cell of
- *  the exp content row), the exp content row's end seam, an after-station on
- *  the exp's whole content (not the left flank), and the exp row's trailing
- *  pending cell. An EMPTY exp slot is not a right edge (no content yet — the
- *  void natural-continue fills it). */
-function expRightEdgePow(env: Envelope, station: Station): { readonly node: NodeJson; readonly path: Path } | null {
-  let expPath: Path | null = null;
-  switch (station.kind) {
-    case 'tok': {
-      if (station.offset !== stationText(station).length) return null;
-      const ref = station.ref;
-      if (ref.at === 'slot' && ref.slot === 'exp') expPath = pathOfRef(ref);
-      else if (ref.at === 'cell' && ref.path[ref.path.length - 1] === 'exp') {
-        const row = nodeAt(env, ref.path);
-        if (row !== null && isRowNode(row) && ref.index === rowArgs(row).length - 1) expPath = ref.path;
-      }
-      break;
-    }
-    case 'seam':
-      if (station.index === station.args.length && station.path[station.path.length - 1] === 'exp') expPath = station.path;
-      break;
-    case 'after': {
-      if (station.before === true) return null;
-      const ref = station.ref;
-      if (ref.at === 'slot' && ref.slot === 'exp') expPath = pathOfRef(ref);
-      else if (ref.at === 'cell' && ref.path[ref.path.length - 1] === 'exp') {
-        const row = nodeAt(env, ref.path);
-        if (row !== null && isRowNode(row) && ref.index === rowArgs(row).length - 1) expPath = ref.path;
-      }
-      break;
-    }
-    case 'void': {
-      const ref = station.ref;
-      if (ref.at === 'cell' && ref.path[ref.path.length - 1] === 'exp') {
-        const row = nodeAt(env, ref.path);
-        if (row !== null && isRowNode(row) && ref.index === rowArgs(row).length - 1) expPath = ref.path;
-      }
-      break;
-    }
-  }
-  if (expPath === null || expPath.length === 0 || expPath[expPath.length - 1] !== 'exp') return null;
-  const powPath = expPath.slice(0, -1);
-  const powNode = nodeAt(env, powPath);
-  if (powNode === null || powNode.type !== 'pow') return null;
-  return { node: powNode, path: powPath };
-}
+//
+// No exponent breakout (owner correction 2026-12-13, superseding the chunk-2
+// Fix 2 of 2026-12-12): an operator typed at an exponent's right edge stays
+// INSIDE the exponent — `2^3|` + `+` → pow(2, add[3, □]) (the nested 128
+// reading), never a sibling of the whole msup. The only premature jump out of
+// an exponent is a pow-unit confirm from the suggestion band/list (chunk 1).
 
 function opKey(ctx: Ctx, station: Station, fn: OperatorFn): EditingState {
-  // Operator breakout at an exponent's right edge (Fix 2, 2026-12-12): an
-  // operator typed at the exp slot's right edge lands OUTSIDE the exponent, as
-  // a sibling of the whole pow (`2^3|` + `+` → add[pow(2,3), □] — the
-  // mathjs-parity 12 reading; never the nested pow(2, add[3,□]) = 128).
-  // Every right-edge station re-dispatches to the pow's own after-station,
-  // which wraps the pow — or, per the 4a twin, the whole implicit pair when the
-  // pow is a pair cell. Nested exps chain outward (the inner msup's right edge
-  // is the outer msup's right edge): the recursion terminates one level up.
-  const edge = expRightEdgePow(ctx.env, station);
-  if (edge !== null) {
-    return opKey(ctx, { kind: 'after', node: edge.node, ref: refOfPath(edge.path), path: edge.path, before: false }, fn);
-  }
   switch (station.kind) {
     case 'void': {
       // A null args cell of a SAME-op parent row extends the flat chain:
@@ -1081,6 +1057,44 @@ function opKey(ctx: Ctx, station: Station, fn: OperatorFn): EditingState {
             args: rowArgs(parent),
           }, fn);
         }
+        // HARD RULE (2026-12-13): a cell of an EXPLICIT multiply row is never
+        // wrapped in place — an operator nested there would put a row inside a
+        // multiply operand unfenced. `*` extends the row flat (same-op seam);
+        // any other glyph lifts out and wraps the whole multiply row
+        // (`2×(3)|` + `+` → add[mul(2,(3)), □], never mul(2, add((3),□))).
+        if (parent.type === 'op' && !rowImplicit(parent) && (parent as { op: string }).op === 'multiply') {
+          if (fn === 'multiply') {
+            return opKey(ctx, {
+              kind: 'seam',
+              row: parent,
+              path: station.ref.path,
+              index: station.before === true ? station.ref.index : station.ref.index + 1,
+              args: rowArgs(parent),
+            }, fn);
+          }
+          return opKey(ctx, {
+            kind: 'after',
+            node: parent,
+            ref: refOfPath(station.ref.path),
+            path: station.ref.path,
+            before: false,
+          }, fn);
+        }
+      }
+      // HARD RULE: a multi-cell row grabbed whole as a multiply operand
+      // splits at the row's edge — the edge cell becomes the operand, the
+      // remaining prefix stays a sibling (`2+3` flank + `*` → add[2, mul(3,□)],
+      // never mul{add(2,3), □} = the 20 reading).
+      if (fn === 'multiply' && station.node.type === 'op') {
+        const split = mulRowEdgeSplit(station.node, station.before === true);
+        if (split !== null) {
+          const newNode = split.cells.length === 1 ? split.cells[0] : rowClone(station.node, split.cells);
+          const base = pathOf(station.ref);
+          const cellPath = split.cells.length === 1 ? base : [...base, split.index];
+          return place(ctx, newNode, replacePosOf(station.ref), {
+            kind: 'row', path: cellPath, index: station.before === true ? 0 : 1,
+          });
+        }
       }
       // 4b-1 OA-flank-stations: at the left flank the glyph template gets a
       // null LEFT cell (the structure rides as its right operand, the glyph
@@ -1109,6 +1123,30 @@ function opKey(ctx: Ctx, station: Station, fn: OperatorFn): EditingState {
   }
 }
 
+/** HARD RULE split for a multiply glyph at a row seam/flank (2026-12-13): the
+ *  multiply's operand is the single cell adjacent to the station — never the
+ *  whole multi-cell row. Returns the row's cells with the new
+ *  `multiply[operand, □]` (right edge) resp. `multiply[□, operand]` (left
+ *  edge) cell spliced in at the edge position, or null when the row is not
+ *  a splittable multi-cell row (single cells, nested rows, all-pending rows —
+ *  those fall through to the generic wrap and the contract gate). */
+function mulRowEdgeSplit(
+  row: NodeJson,
+  left: boolean,
+): { readonly cells: (NodeJson | null)[]; readonly index: number; readonly edge: NodeJson } | null {
+  if (row.type !== 'op') return null;
+  const args = rowArgs(row);
+  if (args.length < 2) return null; // a single-cell row is one node and grabs whole
+  let i = left ? 0 : args.length - 1;
+  const step = left ? 1 : -1;
+  while (i >= 0 && i < args.length && args[i] === null) i += step;
+  if (i < 0 || i >= args.length) return null;
+  const edge = args[i] as NodeJson;
+  if (edge.type === 'op') return null; // nested row cell: not a splittable edge here
+  const mul = left ? opRow('multiply', [null, edge]) : opRow('multiply', [edge, null]);
+  return { cells: [...args.slice(0, i), mul, ...args.slice(i + 1)], index: i, edge };
+}
+
 /** A different-op glyph at a seam wraps: the row's left part becomes the
  *  glyph's left operand, the right part (carrying the station's own
  *  separator as a leading pending cell — S-006: the glyph inserts BEFORE an
@@ -1116,6 +1154,28 @@ function opKey(ctx: Ctx, station: Station, fn: OperatorFn): EditingState {
  *  relocate: their juxtaposed pairs simply fall apart into the segments. */
 function wrapAtSeam(ctx: Ctx, station: SeamStation, fn: OperatorFn): EditingState {
   const { row, path, index, args } = station;
+  // HARD RULE (2026-12-13): `*` at a seam never wraps a multi-cell segment row
+  // as an operand — when the generic wrap below would put a multi-cell row into
+  // the multiply, the adjacent single cell takes the glyph instead and the row
+  // stays flat around the new mul cell (`2+3|` + `*` → add[2, mul(3,□)] = the
+  // 14 reading; `|` + `*` on `2+3` → add[mul(□,2), 3]). Single-cell segments keep
+  // the ordinary wrap (their operands are single nodes already).
+  if (fn === 'multiply' && row.type === 'op') {
+    const leftMulti = index === args.length ? args.length >= 2 : index >= 2;
+    const rightMulti = rowImplicit(row) ? args.length - index >= 2 : index < args.length;
+    if (leftMulti || rightMulti) {
+      const left = index > 0 && args[index - 1] !== null ? index - 1 : -1;
+      const right = index < args.length && args[index] !== null ? index : -1;
+      const i = left >= 0 ? left : right;
+      if (i >= 0 && (args[i] as NodeJson).type !== 'op') {
+        const mul = left >= 0 ? opRow('multiply', [args[i], null]) : opRow('multiply', [null, args[i]]);
+        const cells = [...args.slice(0, i), mul, ...args.slice(i + 1)];
+        return place(ctx, rowClone(row, cells), replacePosOf(refOfPath(path)), {
+          kind: 'row', path: [...path, i], index: left >= 0 ? 1 : 0,
+        });
+      }
+    }
+  }
   const rowRef = refOfPath(path);
   const rowAt = replacePosOf(rowRef);
   const rowPath = pathOf(rowRef);
@@ -1433,6 +1493,30 @@ function powBaseRowSplit(base: NodeJson): { readonly edge: NodeJson; readonly pr
   return { edge: last, prefix: promoteRow(base, cells) };
 }
 
+/** HARD RULE (2026-12-13): an after-station grabbing a multi-cell row whole
+ *  as a pow base splits at the row's right edge — the last content cell becomes
+ *  the base, the remaining cells stay a flat sibling row around the fresh
+ *  pow. Null when the grabbed node is not a splittable multi-cell row (the
+ *  generic whole-node grab / the contract gate handles those). */
+function placePowRowGrab(ctx: Ctx, station: AfterStation): EditingState | null {
+  const row = station.node;
+  if (row.type !== 'op') return null;
+  const args = rowArgs(row);
+  let i = args.length - 1;
+  while (i >= 0 && args[i] === null) i -= 1;
+  if (i < 0) return null;
+  const edge = args[i] as NodeJson;
+  if (edge.type === 'op') return null; // nested row cell: not a shallow edge split
+  const others = args.slice(0, i).some((c) => c !== null) || args.slice(i + 1).some((c) => c !== null);
+  if (!others) return null; // single-cell row: one node, grabs whole
+  const powNode = { type: 'pow', base: edge, exp: null } as NodeJson;
+  const cells = [...args.slice(0, i), powNode, ...args.slice(i + 1)];
+  const newNode = cells.length === 1 ? powNode : rowClone(row, cells);
+  const base = pathOf(station.ref);
+  const powPath = cells.length === 1 ? base : [...base, i];
+  return place(ctx, newNode, replacePosOf(station.ref), { kind: 'slot', path: powPath, slot: 'exp' });
+}
+
 /** Place a pow whose base was split per the hard rule: [value, pow] as one
  *  implicit pair. Inside an implicit-multiply row the two splice in flat as
  *  sibling cells; everywhere else (root, slot, a cell of an explicit row or
@@ -1576,6 +1660,11 @@ function structureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow'): Editi
       if (!station.before && kind === 'pow') {
         const split = powBaseSplit(station.node);
         if (split !== null) return placeSplitPow(ctx, split, null, station.ref);
+        // Hard rule: a multi-cell row grabbed whole as the pow's base splits at
+        // its right edge — the edge cell becomes the base, the prefix stays a
+        // sibling (`2+3` flank + `^` → add[2, pow(3, □)], never pow{add(2,3), □}).
+        const rowGrab = placePowRowGrab(ctx, station);
+        if (rowGrab !== null) return rowGrab;
       }
       return station.before
         ? place(ctx, mk(null, station.node), replacePosOf(station.ref), {

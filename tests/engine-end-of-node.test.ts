@@ -261,17 +261,17 @@ describe('relocation carries the end-of-node stations', () => {
 });
 
 describe('a different-op glyph at the end seam wraps the whole segment (one op, one log entry)', () => {
-  it('× at the end seam of a+b+c| wraps the row: multiply[add(row), null], caret after the glyph', () => {
+  it('× at the end seam of a+b+c| splits at the row’s right edge (hard rule 2026-12-13): add[a, b, mul(c, null)] — never multiply[add(row), null]', () => {
     let s = at(seed({ type: 'op', op: 'add', args: [sym('a'), sym('b'), sym('c')] }), rowc([], 3));
     s = typeToken(s, times);
     expect(j(envelopeOf(s).root)).toBe(
       j({
         type: 'op',
-        op: 'multiply',
-        args: [{ type: 'op', op: 'add', args: [sym('a'), sym('b'), sym('c')] }, null],
+        op: 'add',
+        args: [sym('a'), sym('b'), { type: 'op', op: 'multiply', args: [sym('c'), null] }],
       }),
     );
-    expect(s.caret).toEqual({ kind: 'row', path: [], index: 1 }); // directly after the × glyph
+    expect(s.caret).toEqual({ kind: 'row', path: [2], index: 1 }); // in the × glyph’s pending cell
     expect(s.log.length).toBe(2); // the moveCaret seed + one structural op
     legalEndState(s);
   });

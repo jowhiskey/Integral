@@ -195,11 +195,13 @@ describe('typing', () => {
     const ev = press(container, '*');
     expect(ev.defaultPrevented).toBe(true);
     expect(controller.getState().log.length).toBe(1); // one key = one op = one log entry
+    // 2026-12-13 operand hard rule: `*` at the seam never wraps the right
+    // segment row as an operand — the adjacent cell takes the glyph and the
+    // row stays flat: add[mul(a,□), b] (the 14 reading, never a·(□+b)).
     expect(j(controller.getEnvelope().root)).toBe(
-      j({ type: 'op', op: 'multiply', args: [sym('a'), { type: 'op', op: 'add', args: [null, sym('b')] }] }),
+      j({ type: 'op', op: 'add', args: [{ type: 'op', op: 'multiply', args: [sym('a'), null] }, sym('b')] }),
     );
-    // 2026-12-08 (rec-mxf2lmxk-2): the right segment's left-entry station (its pending cell) — the raw outer seam is that spot's twin
-    expect(j(controller.getState().caret)).toBe(j(row([1], 0)));
+    expect(j(controller.getState().caret)).toBe(j(row([0], 1)));
   });
 
   it('a letter at a row seam glues into the right token (N2/T3): one op, caret inside the glued token', () => {

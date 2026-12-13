@@ -526,13 +526,21 @@ describe('chunk 1 (2026-12-12): square/cube runs alias-match a pow-unit entry; m
     expect(dangling).not.toBeNull();
     expect(isEvaluable(dangling)).toBe(false);
     expect(() => dangling.toMathNode()).toThrow();
-    const valued = fromJSON(
+    // 2026-12-13 operand hard rule: a VALUED unit as pow base is rejected —
+    // the value is a separate factor and stays outside the exponent.
+    expect(() => fromJSON(
       { v: 1, root: { type: 'pow', base: { type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' }, exp: { type: 'num', value: 2 } } } as never,
+      defaultStaticVocabulary,
+    )).toThrowError(/valued unit/);
+    // the legal valued shape is the implicit pair with the BARE unit symbol
+    // (the merged-confirm form): 5·mm² folds to a Unit
+    const valued = fromJSON(
+      { v: 1, root: { type: 'op', op: 'multiply', implicit: true, args: [{ type: 'num', value: 5 }, { type: 'pow', base: { type: 'sym', name: 'mm' }, exp: { type: 'num', value: 2 } }] } } as never,
       defaultStaticVocabulary,
     )!;
     expect(isEvaluable(valued)).toBe(true);
     const res = (valued.toMathNode() as unknown as { compile: () => { evaluate: () => unknown } }).compile().evaluate() as { type: string };
-    expect(res.type).toBe('Unit'); // (5 mm)^2
+    expect(res.type).toBe('Unit'); // 5 mm^2
   });
 
   it('insertSuggestion: the via-slot caret lands inside the pow base unit value slot; a left value merges (one op); without a pair the insert stays valueless', () => {

@@ -12,7 +12,11 @@ export type EngineErrorCode =
   | 'slot-empty'
   | 'index-out-of-range'
   | 'caret-invalid'
-  | 'not-a-typing-point';
+  | 'not-a-typing-point'
+  // The op would produce a tree the operand hard rules reject (an unfenced
+  // multi-node pow base / multiply operand) — a defined no-op at the typing
+  // surface; fromJSON rejects the same shapes loudly at the contract boundary.
+  | 'contract-rejected';
 
 /** An op could not be applied to the state it was given. The state is
  *  unchanged and nothing was logged. */

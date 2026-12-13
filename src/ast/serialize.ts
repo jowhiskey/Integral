@@ -29,7 +29,7 @@ import {
   UnitNode,
 } from './nodes.js';
 import { defaultStaticVocabulary, isParserShadowed, isUnitSymbolShape, type StaticVocabulary } from './vocabulary.js';
-import { AST_LIMITS, ValidationError, ValidationLimitError } from './validation.js';
+import { AST_LIMITS, unfencedOperandViolation, ValidationError, ValidationLimitError } from './validation.js';
 
 export function toJSON(root: MathNode | null): Envelope {
   return { v: 1, root: root === null ? null : root.toJSON() };
@@ -95,6 +95,14 @@ export function fromJSON(envelope: unknown, vocabulary?: StaticVocabulary): Math
   const allowedUnits = allowedUnitsFor(vocabulary);
   validateBudgets(root);
   validateFencePairs(root);
+  // Operand hard rules (2026-12-13): a pow base and a multiply operand must be
+  // single nodes — no unfenced multi-cell rows, no valued units as a pow base.
+  // The editing reducer applies the same predicate as a no-op backstop on
+  // every op result, so a stored/reseeded tree can never carry the cheat shape.
+  const operandViolation = unfencedOperandViolation(root, 'root');
+  if (operandViolation !== null) {
+    throw new ValidationError(`fromJSON: ${operandViolation}`);
+  }
   return parseNode(root, 'root', allowedUnits) as MathNode;
 }
 

@@ -692,6 +692,16 @@ function spliceAssignSides(
     const largs = rowArgs(lhs);
     const last = largs[largs.length - 1];
     if (largs.length >= 2 && last !== null) {
+      // HARD RULE (2026-12-13): the pair's right side is a single node — an
+      // explicit non-multiply rhs row pairs its FIRST cell; its remaining
+      // cells splice in after the pair (never an unfenced row operand).
+      if (extendableRow(rhs) && !rowIsImplicit(rhs) && rowArgs(rhs).length >= 2 && rowArgs(rhs)[0] !== null) {
+        const rargs = rowArgs(rhs);
+        return {
+          node: rowClone(lhs, [...largs.slice(0, -1), implicitPair(last, rargs[0] as NodeJson), ...rargs.slice(1)]),
+          splice: { kind: 'pair', at: [largs.length - 1] },
+        };
+      }
       return {
         node: rowClone(lhs, [...largs.slice(0, -1), implicitPair(last, rhs)]),
         splice: { kind: 'pair', at: [largs.length - 1] },
@@ -711,6 +721,17 @@ function spliceAssignSides(
   }
   if (extendableRow(lhs)) {
     const largs = rowArgs(lhs);
+    // HARD RULE (2026-12-13): an explicit non-multiply rhs row never lands as
+    // an absorb cell — the lhs edge cell pairs with the rhs's FIRST cell, the
+    // rhs's remaining cells follow the pair.
+    if (extendableRow(rhs) && !rowIsImplicit(rhs) && rowArgs(rhs).length >= 2 && rowArgs(rhs)[0] !== null && largs.length >= 2 && largs[largs.length - 1] !== null) {
+      const rargs = rowArgs(rhs);
+      const last = largs[largs.length - 1];
+      return {
+        node: rowClone(lhs, [...largs.slice(0, -1), implicitPair(last as NodeJson, rargs[0] as NodeJson), ...rargs.slice(1)]),
+        splice: { kind: 'pair', at: [largs.length - 1] },
+      };
+    }
     return { node: rowClone(lhs, [...largs, rhs]), splice: { kind: 'seam', index: largs.length } };
   }
   if (extendableRow(rhs)) {

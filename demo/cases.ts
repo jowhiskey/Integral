@@ -750,7 +750,9 @@ export const CASES: readonly CatalogCase[] = [
     category: 'S',
     label: 'a×(b + c), seam on the ×',
     stress: 'Mid-row seam with a nested row as the right operand — type `+` at the seam.',
-    envelope: env(op('multiply', sym('a'), op('add', sym('b'), sym('c')))),
+    // 2026-12-13 operand hard rule: an unfenced add row can no longer stand as
+    // the multiplier — the parens (group) are the required fence.
+    envelope: env(op('multiply', sym('a'), group(op('add', sym('b'), sym('c'))))),
     caret: rw([], 1),
   },
   {
@@ -1158,9 +1160,11 @@ export const CASES: readonly CatalogCase[] = [
     id: 'B-40',
     rules: ['OA-promote-row-end', 'D2', 'D5', 'OA-visual-trumps'],
     category: 'B',
-    label: '2·(1 + √50 +) — the dangling trailing + inside a row cell (log rec-mwe11hta-1, row-container extension)',
-    stress: 'Backspace at the trailing pending cell (row [1] #3) or at the parent seam behind the row cell (row [] #2) — the caret rests at the row END behind the ·√50, never inside the radicand; Backspace again — the root highlights red; once more — it deletes with content.',
-    envelope: env(jmp(num(2), op('add', num(1), jmp(null, root(num(50))), null))),
+    label: '2×(1·√50·) — the dangling trailing × inside a × row cell (log rec-mwe11hta-1, row-container extension)',
+    stress: 'Backspace at the trailing pending cell (row [1] #3) or at the parent seam behind the row cell (row [] #2) — the caret rests at the row END behind the ×√50, never inside the radicand; Backspace again — the root highlights red; once more — it deletes with content.',
+    // 2026-12-13 operand hard rule: an unfenced add row can no longer be a pair
+    // cell — the nested row is a × row (same caret topology).
+    envelope: env(jmp(num(2), op('multiply', num(1), jmp(null, root(num(50))), null))),
     caret: rw([1], 3),
   },
 
@@ -1197,9 +1201,11 @@ export const CASES: readonly CatalogCase[] = [
     rules: ['N5', 'S-043', 'S-044'],
     category: 'M',
     label: '(x+y)², caret after y in the base row',
-    stress: 'Power with a row base — Right, Left, Up, Down around the base/exp edge.',
-    envelope: env(pow(op('add', sym('x'), sym('y')), num(2))),
-    caret: tk(['base', 1], 1), // 4a reseed
+    stress: 'Power with a fenced base — Right, Left, Up, Down around the base/exp edge.',
+    // 2026-12-13 operand hard rule: a pow base row must be fenced in a group —
+    // the unfenced pow{add(x,y), 2} seed is rejected at the contract boundary.
+    envelope: env(pow(group(op('add', sym('x'), sym('y'))), num(2))),
+    caret: tk(['base', 'child', 1], 1), // 4a reseed
   },
   {
     id: 'M-05',
@@ -1689,8 +1695,9 @@ export const CASES: readonly CatalogCase[] = [
     category: 'P',
     label: '(a+b)², caret after b in the base row',
     stress: 'Probe: Right out of the base row’s last cell (the row is nested in a power).',
-    envelope: env(pow(op('add', sym('a'), sym('b')), num(2))),
-    caret: tk(['base', 1], 1), // 4a reseed
+    // 2026-12-13 operand hard rule: the pow base row is fenced in a group.
+    envelope: env(pow(group(op('add', sym('a'), sym('b'))), num(2))),
+    caret: tk(['base', 'child', 1], 1), // 4a reseed
   },
   {
     id: 'P-04',

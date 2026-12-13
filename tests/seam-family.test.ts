@@ -285,10 +285,10 @@ describe('OA-seam-family (6): gap deletion per the merge table (BS at the right-
     expect(st.caret).toEqual(tok([], 2));
   });
 
-  it('glyph-glyph → the adjacent-glyph row state (`+ *` → `+*`, the S-001 typing shape)', () => {
-    const pair = imp(op('add', null, null), op('multiply', null, null));
+  it('glyph-glyph → the adjacent-glyph row state (`* *` pair → `*[*]` merge, the S-001 typing shape; 2026-12-13: the seed uses multiply rows because an unfenced non-multiply row can no longer stand as an implicit-pair cell)', () => {
+    const pair = imp(op('multiply', null, null), op('multiply', null, null));
     const st = backspace(at(pair, rowc([], 1)));
-    expect(j(envelopeOf(st).root)).toBe(j(op('add', null, op('multiply', null, null))));
+    expect(j(envelopeOf(st).root)).toBe(j(op('multiply', null, op('multiply', null, null))));
     expect(st.caret).toEqual(rowc([], 1)); // the splice seam inside the merged row
   });
 

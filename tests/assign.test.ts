@@ -397,10 +397,10 @@ describe('A4 — BS/Del at the `=` glyph removes it and splices the sides into o
     const rhsRow = backspace(at(asg(sym('x'), add(sym('c'), sym('d'))), { kind: 'row', path: ['rhs'], index: 0 }));
     expectTree(rhsRow, add(imp(sym('x'), sym('c')), sym('d')));
     expect(rhsRow.caret).toEqual({ kind: 'token', path: [0, 1], index: 0 });
-    // both explicit op rows: the lhs's edge cell pairs with the rhs as a whole
+    // both explicit op rows: the lhs's edge cell pairs with the rhs's FIRST cell (hard rule 2026-12-13 — an unfenced row is never a pair operand), the rhs's rest splices after
     const both = backspace(at(asg(add(sym('a'), sym('b')), add(sym('c'), sym('d'))), { kind: 'row', path: ['rhs'], index: 0 }));
-    expectTree(both, add(sym('a'), imp(sym('b'), add(sym('c'), sym('d')))));
-    expect(both.caret).toEqual({ kind: 'row', path: [1], index: 1 });
+    expectTree(both, add(sym('a'), imp(sym('b'), sym('c')), sym('d')));
+    expect(both.caret).toEqual({ kind: 'token', path: [1, 1], index: 0 });
     // an implicit row absorbs (its junction is already an implicit seam)
     const implicit = backspace(at(asg(imp(sym('x'), sym('y')), sym('c')), { kind: 'token', path: ['rhs'], index: 0 }));
     expectTree(implicit, imp(sym('x'), sym('y'), sym('c')));
