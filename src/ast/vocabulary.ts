@@ -2,7 +2,7 @@
 // Symbol classification comes from host-provided data at use time: data in,
 // decisions stay in Integral. Both layers are plain data — no host callbacks.
 
-import { all, create } from 'mathjs';
+import { all, create, createUnit, Unit } from 'mathjs';
 
 /** Static vocabulary: constants, units, built-in functions. Passed once at editor init. */
 export interface StaticVocabulary {
@@ -94,3 +94,88 @@ export const defaultStaticVocabulary: StaticVocabulary = {
     .filter((key) => typeof math[key] === 'function' && /^[a-z]/.test(key))
     .sort(),
 };
+
+/** Host-defined compound units per mathjs instance (Unit class → name →
+ *  definition). Keyed on the instance's Unit class (each mathjs instance has
+ *  its own class object) through a globalThis registry, so the bookkeeping
+ *  survives this module being loaded twice in one process (e.g. a linked
+ *  package resolved through two paths in a test/bundle graph) while staying
+ *  strictly per-instance: a fresh `create(all)` copy never sees host units.
+ *  This is what makes a repeat defineUnits call idempotent and keeps a stock
+ *  mathjs unit from being silently overwritten. */
+const HOST_UNITS_KEY = Symbol.for('integral.defineUnits.hostUnits');
+type HostUnitRegistry = Map<object, Map<string, string>>;
+
+function hostUnitsOf(unitClass: object): Map<string, string> {
+  const g = globalThis as unknown as Record<symbol, unknown>;
+  let perInstance = g[HOST_UNITS_KEY] as HostUnitRegistry | undefined;
+  if (perInstance === undefined) {
+    perInstance = new Map();
+    g[HOST_UNITS_KEY] = perInstance;
+  }
+  let map = perInstance.get(unitClass);
+  if (map === undefined) {
+    map = new Map();
+    perInstance.set(unitClass, map);
+  }
+  return map;
+}
+
+/**
+ * Host-facing compound-unit registration (owner decision 2026-12-12, units &
+ * exponents hardening chunk 3): defines compound units (e.g. `Nm` =
+ * `'1 N*m'` — a single named token whose quantity is a product of base
+ * units) on the mathjs instance the AST's `toMathNode()` output evaluates with
+ * — the default instance the node classes belong to. mathjs units are
+ * per-instance, so this is the ONLY way a host-defined unit resolves at
+ * evaluation; registering on any other instance (e.g. a `create(all)` copy)
+ * would not reach the eval fold.
+ *
+ * Purely additive to the versioned vocabulary contract: `defaultStaticVocabulary`
+ * is NOT extended (standalone Integral is unaffected); the host serves its own
+ * static vocabulary listing the returned names, which is what the editor,
+ * autocomplete, highlighting, and the fromJSON unit gate then accept.
+ *
+ * Guards mirror the fromJSON unit gate plus the 2026-12-12 square/cube ruling:
+ * identifier-shaped names only, never a parser-shadowed name (a function or
+ * constant resolves first), never a trailing-digit name, and never a stock
+ * mathjs unit (`createUnit` would silently overwrite it). Re-registering the
+ * same name with the same definition is a no-op; a different definition
+ * throws. Matching stays case-SENSITIVE, aligning with mathjs (`Nm` torque
+ * is not `nm` nanometer).
+ *
+ * Returns the registered names in definition order.
+ */
+export function defineUnits(definitions: Readonly<Record<string, string>>): string[] {
+  const registered: string[] = [];
+  const hostUnits = hostUnitsOf(Unit);
+  for (const [name, definition] of Object.entries(definitions)) {
+    if (!isUnitSymbolShape(name)) {
+      throw new Error(`defineUnits: ${JSON.stringify(name)} is not a unit symbol (identifier letters/digits only)`);
+    }
+    if (/\d$/u.test(name)) {
+      throw new Error(
+        `defineUnits: ${JSON.stringify(name)} ends in a digit — the square/cube convention is blocked as a unit (owner ruling 2026-12-12)`,
+      );
+    }
+    if (isParserShadowed(name)) {
+      throw new Error(
+        `defineUnits: ${JSON.stringify(name)} is resolved by the expression parser as a function or constant, not a unit`,
+      );
+    }
+    const existing = hostUnits.get(name);
+    if (existing !== undefined) {
+      if (existing !== definition) {
+        throw new Error(`defineUnits: ${JSON.stringify(name)} is already registered with a different definition`);
+      }
+      continue; // idempotent re-registration
+    }
+    if (Unit.isValuelessUnit(name)) {
+      throw new Error(`defineUnits: ${JSON.stringify(name)} is already a stock mathjs unit — refusing to overwrite it`);
+    }
+    createUnit(name, definition);
+    hostUnits.set(name, definition);
+    registered.push(name);
+  }
+  return registered;
+}

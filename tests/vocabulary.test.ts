@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { Unit, create, all, evaluate, parse } from 'mathjs';
 import {
   defaultStaticVocabulary,
+  defineUnits,
   fromJSON,
   isParserShadowed,
   isUnitSymbolShape,
   type ContextualVocabulary,
+  type Envelope,
   type StaticVocabulary,
 } from '../src/ast/index.js';
 
@@ -185,5 +187,54 @@ describe('unit gate integrity (ported pins)', () => {
     expect(() =>
       fromJSON({ v: 1, root: { type: 'unit', value: { type: 'num', value: 5 }, unit } }),
     ).toThrow();
+  });
+});
+
+describe('defineUnits — host compound units (units & exponents hardening, chunk 3, 2026-12-13)', () => {
+  const NM_ENV: Envelope = { v: 1, root: { type: 'unit', value: { type: 'num', value: 5 }, unit: 'Nm' } };
+  const NM_VOCAB: StaticVocabulary = { constants: [], units: ['Nm', 'nm'], functions: [] };
+
+  it('registers a compound unit on the evaluating mathjs instance: 5 Nm folds via toMathNode and evaluates equal to 5 N*m', () => {
+    expect(defineUnits({ Nm: '1 N*m' })).toEqual(['Nm']);
+    expect(Unit.isValuelessUnit('Nm')).toBe(true);
+    // The fromJSON unit gate is vocabulary-scoped: the default list rejects Nm,
+    // a host vocabulary listing it accepts.
+    expect(() => fromJSON(NM_ENV)).toThrow(/not a unit in the vocabulary/);
+    const ast = fromJSON(NM_ENV, NM_VOCAB);
+    expect(ast).not.toBeNull();
+    const value = ast!.toMathNode().evaluate({}) as Unit;
+    expect(value.isUnit).toBe(true);
+    expect(value.toNumber('Nm')).toBeCloseTo(5, 12);
+    // Same quantity as the derived expression 5 N*m — a compound unit is a
+    // single named token, not a coalesced expression.
+    expect(value.equals(Unit.parse('5 N*m'))).toBe(true);
+  });
+
+  it('matching is case-sensitive, aligning with mathjs: Nm (torque) is not nm (nanometer), nM is no unit', () => {
+    expect(Unit.isValuelessUnit('nm')).toBe(true); // stock nanometer — a distinct entry
+    expect(Unit.isValuelessUnit('nM')).toBe(false);
+    const nmEnv: Envelope = { v: 1, root: { type: 'unit', value: { type: 'num', value: 5 }, unit: 'nm' } };
+    const nmValue = fromJSON(nmEnv, NM_VOCAB)!.toMathNode().evaluate({}) as Unit;
+    expect(nmValue.toNumber('m')).toBeCloseTo(5e-9, 12);
+    const nmTokValue = fromJSON(NM_ENV, NM_VOCAB)!.toMathNode().evaluate({}) as Unit;
+    expect(nmTokValue.toNumber('Nm')).toBeCloseTo(5, 12);
+    expect(nmTokValue.equals(nmValue)).toBe(false);
+  });
+
+  it('guards: identifier shape, no trailing digit, no parser-shadowed name, no stock-unit overwrite; idempotent same-definition re-registration', () => {
+    expect(() => defineUnits({ 'N/m': '1 N/m' })).toThrow(/not a unit symbol/);
+    expect(() => defineUnits({ mm2: '1 mm^2' })).toThrow(/ends in a digit/);
+    expect(() => defineUnits({ min: '1 min' })).toThrow(/parser/);
+    expect(() => defineUnits({ mm: '1e-3 m' })).toThrow(/stock mathjs unit/);
+    expect(defineUnits({ Nm: '1 N*m' })).toEqual([]); // already registered above — idempotent
+    expect(() => defineUnits({ Nm: '2 N*m' })).toThrow(/different definition/);
+  });
+
+  it('standalone Integral is unaffected: the default vocabulary and other mathjs instances never see host units', () => {
+    expect(defaultStaticVocabulary.units).not.toContain('Nm');
+    const fresh = create(all) as unknown as { Unit: { isValuelessUnit: (s: string) => boolean } };
+    expect(fresh.Unit.isValuelessUnit('Nm')).toBe(false); // registration is per-instance
+    // The default fromJSON gate still rejects the host unit after registration.
+    expect(() => fromJSON(NM_ENV)).toThrow(/not a unit in the vocabulary/);
   });
 });

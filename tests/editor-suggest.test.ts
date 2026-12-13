@@ -9,7 +9,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { defaultStaticVocabulary, fromJSON, toMathML } from '../src/ast/index.js';
+import { defaultStaticVocabulary, fromJSON, toMathML, type StaticVocabulary } from '../src/ast/index.js';
 import { isEvaluable } from '../src/ast/evaluable.js';
 import { UNDEFINED_CLASS, VARIABLE_CLASS } from '../src/editor/classify.js';
 import { EditorController, ensureCaretStyles } from '../src/editor/controller.js';
@@ -730,5 +730,17 @@ describe('fixing round 5 (2026-12-12): a name-list confirm paints immediately', 
     press(container, '1'); // root = qqOne + 1, caret in the num
     expect(cls()).toBe(VARIABLE_CLASS); // caret out → painted by the ordinary rule
     controller.destroy();
+  });
+});
+
+describe('candidatesFor — case-sensitive matching (chunk 3, 2026-12-13: nm is not Nm)', () => {
+  it('prefix Nm offers only the Nm unit (never nm); prefix nM offers nothing; the Nm entry inserts a valueless unit', () => {
+    const vocab: StaticVocabulary = { constants: [], units: ['nm', 'Nm'], functions: [] };
+    const upper = candidatesFor('Nm', vocab);
+    expect(upper.map((c) => c.label)).toEqual(['Nm']);
+    expect(upper[0].kind).toBe('unit');
+    expect(upper[0].node).toEqual({ type: 'unit', value: null, unit: 'Nm' });
+    expect(candidatesFor('nm', vocab).map((c) => c.label)).toEqual(['nm']);
+    expect(candidatesFor('nM', vocab)).toEqual([]);
   });
 });

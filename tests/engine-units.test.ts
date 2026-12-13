@@ -372,3 +372,15 @@ describe('chunk 1 (2026-12-12): the square/cube convention is blocked as a unit 
     expectTree(valued, unitn(num(502), 'mm')); // OA-unit-single-seam: the digit continues the VALUE
   });
 });
+
+describe('chunk 3 (2026-12-13): case-sensitive unit matching — nm is not Nm', () => {
+  it('a session vocabulary listing both converts each run to its OWN case; an unmatched case stays a symbol (Set membership is case-sensitive)', () => {
+    const vocab = { constants: [], units: ['nm', 'Nm'], functions: [] };
+    const nmRun = initSession({ v: 1, root: imp(num(5), sym('nm')) }, vocab);
+    expectTree(settleUnits(nmRun), unitn(num(5), 'nm'));
+    const NmRun = initSession({ v: 1, root: imp(num(5), sym('Nm')) }, vocab);
+    expectTree(settleUnits(NmRun), unitn(num(5), 'Nm'));
+    const nMRun = initSession({ v: 1, root: imp(num(5), sym('nM')) }, vocab);
+    expect(settleUnits(nMRun)).toBe(nMRun); // no conversion — the leave-settle never case-folds
+  });
+});
