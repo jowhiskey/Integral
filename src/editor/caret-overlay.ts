@@ -398,8 +398,24 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
               const r = rectOf(bare.glyphEl);
               return { x: bare.side === 'right' ? r.right : r.left, y: r.top, height: r.height };
             }
-            // Glyph-less row (all-null/operand-less): the row owner's left
-            // edge; the <math> rect supplies a visible height.
+            // No flanking separator glyph (an implicit row, or the row's
+            // border): anchor at the nearest FILLED cell's facing edge —
+            // 2026-12-13 (rec-mxls1ktq-3) a bare gap cell paints at the
+            // previous cell's right edge, not the row owner's left edge.
+            // Only an all-null (glyph-less) row keeps that fallback; the
+            // <math> rect supplies a visible height there.
+            let k = caret.index - 1;
+            while (k >= 0 && args[k] === null) k--;
+            if (k >= 0) {
+              const pr = extentRect(rendered, [...caret.path, k]);
+              if (pr !== null) return { x: pr.right, y: pr.top, height: pr.height };
+            }
+            k = caret.index + 1;
+            while (k < args.length && args[k] === null) k++;
+            if (k < args.length) {
+              const nr = extentRect(rendered, [...caret.path, k]);
+              if (nr !== null) return { x: nr.left, y: nr.top, height: nr.height };
+            }
             const rowR = rectOf(bare.rowEl);
             const mathR = rectOf(rendered.math);
             return { x: rowR.left, y: mathR.top, height: mathR.height };
@@ -432,15 +448,28 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
         }
         return { x: r.left, y: r.top, height: r.height };
       }
-      // the seam after the last cell
-      if (args.length === 0) {
+      // the seam after the last cell — behind TRAILING nulls too
+      // (2026-12-13, rec-mxls1ktq-3: a trailing pending cell renders nothing,
+      // so the end seam anchors at the last FILLED cell's right edge)
+      let last = args.length - 1;
+      while (last >= 0 && args[last] === null) last--;
+      if (last < 0) {
         const owner = rendered.elementByPath.get(pathKey(caret.path));
         if (!owner) return null;
         const r = rectOf(owner);
         return { x: r.left, y: r.top, height: r.height };
       }
-      const r = extentRect(rendered, [...caret.path, args.length - 1]);
-      return r === null ? null : { x: r.right, y: r.top, height: r.height };
+      const r = extentRect(rendered, [...caret.path, last]);
+      if (r === null) return null;
+      // 2026-12-13 (rec-mxlslofl-8): a trailing pending cell renders the gap
+      // marker — the end seam paints at the marker's RIGHT edge (the gap's
+      // end), not the last filled cell's own edge.
+      const gapEl = rendered.gapBySeam.get(`${pathKey(caret.path)}/${last + 1}`);
+      if (gapEl !== undefined) {
+        const g = rectOf(gapEl);
+        return { x: g.right, y: g.top, height: g.height };
+      }
+      return { x: r.right, y: r.top, height: r.height };
     }
     case 'token': {
       // in-token: the character boundary within the token's rect — measured

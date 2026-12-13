@@ -344,6 +344,65 @@ describe('4b-1 — the twin-elimination corollary (the nav-key corollary, OA-vis
   });
 });
 
+describe('2026-12-13 testlog cluster — the pow base flank stations (rec-mxlrx7w5-2 / rec-mxls8hvk-5)', () => {
+  const imp5x = { type: 'op', op: 'multiply', args: [num(5), sym('x')], implicit: true };
+  const fencedPow = { type: 'pow', base: { type: 'group', parens: 'always', child: imp5x }, exp: num(2) };
+  const tokenPow = { type: 'pow', base: sym('x'), exp: num(2) };
+
+  it('rec-mxlrx7w5-2: exiting a fenced pow base never rests at the base-slot flank — → rides the base→exp edge into the exponent, ← climbs out (N3 at a lone root)', () => {
+    expect(envMoved(fencedPow, tok(['base', 'child', 1], 1), 'right')).toEqual(tok(['exp'], 0)); // was node{['base'], right}
+    // was node{['base'], left}; was null (N3 at the lone root) — now the lone
+    // root's LEFT BORDER, which a container base owns (rec-mxlwd403-2, same
+    // cluster 2); only a bare-token base keeps the retired T-11 twin
+    expect(envMoved(fencedPow, tok(['base', 'child', 0], 0), 'left')).toEqual(node([], 'left'));
+  });
+
+  it('a container-base pow mid-row keeps its cell flank (a distinct pixel — the D5/typing seat); only the base-SLOT flank is retired', () => {
+    const root = MID_ROW(fencedPow);
+    expect(envMoved(root, tok([1, 'base', 'child', 0], 0), 'left')).toEqual(node([1], 'left')); // was node{[1,'base'], left}
+    expect(envMoved(root, tok([1, 'base', 'child', 1], 1), 'right')).toEqual(tok([1, 'exp'], 0)); // was node{[1,'base'], right}
+  });
+
+  it('rec-mxls8hvk-5: `5+x²+10` — a token-base pow\'s left cell flank is the pixel twin of base@0: skipped in both directions', () => {
+    const root = { type: 'op', op: 'add', args: [num(5), tokenPow, num(10)] };
+    expect(envMoved(root, tok([1, 'base'], 0), 'left')).toEqual(tok([0], 1)); // was node{[1], left} — the mechanical noop
+    expect(envMoved(root, tok([0], 1), 'right')).toEqual(tok([1, 'base'], 0)); // was node{[1], left}
+  });
+
+  it('control: a container-base pow mid-row still rests at its left cell flank on the way in', () => {
+    const root = { type: 'op', op: 'add', args: [num(5), fencedPow, num(10)] };
+    expect(envMoved(root, tok([0], 1), 'right')).toEqual(node([1], 'left'));
+    expect(envMoved(root, node([1], 'left'), 'right')).toEqual(tok([1, 'base', 'child', 0], 0));
+  });
+});
+
+describe('2026-12-13 testlog cluster 2 — rec-mxlwd403-2: a lone pow with a CONTAINER base owns its left border station (only the bare-token base’s twin stays retired, T-11)', () => {
+  const imp5x = { type: 'op', op: 'multiply', args: [num(5), sym('x')], implicit: true };
+  const fencedPow = { type: 'pow', base: { type: 'group', parens: 'always', child: imp5x }, exp: num(2) };
+  const tokenPow = { type: 'pow', base: sym('x'), exp: num(2) };
+
+  it('recording replay: tok ["base","child",0] @1 ← → @0 ← → node [] left ← → null (N3); → from the border dives back in', () => {
+    expect(envMoved(fencedPow, tok(['base', 'child', 0], 1), 'left')).toEqual(tok(['base', 'child', 0], 0));
+    expect(envMoved(fencedPow, tok(['base', 'child', 0], 0), 'left')).toEqual(node([], 'left'));
+    expect(envMoved(fencedPow, node([], 'left'), 'left')).toBe(null); // N3 region start
+    expect(envMoved(fencedPow, node([], 'left'), 'right')).toEqual(tok(['base', 'child', 0], 0));
+  });
+
+  it('controls: the bare-token base keeps the retired before-station (T-11); the right border and the mid-row cell flank are unchanged', () => {
+    expect(envMoved(tokenPow, tok(['base'], 0), 'left')).toBe(null); // T-11 stays
+    expect(envMoved(fencedPow, tok(['exp'], 1), 'right')).toEqual(node([], 'right')); // right border stays
+    const root = { type: 'op', op: 'add', args: [num(5), fencedPow, num(10)] };
+    expect(envMoved(root, tok([0], 1), 'right')).toEqual(node([1], 'left')); // mid-row cell flank stays
+  });
+
+  it('typing at node [] left pairs BEFORE the pow: `5` → mul[5, (5x)²]', () => {
+    const st = typeToken(seed(fencedPow, node([], 'left')), { t: 'leaf', node: { type: 'num', value: 5 } });
+    expect(j(st.root)).toBe(
+      j({ type: 'op', op: 'multiply', args: [num(5), fencedPow], implicit: true }),
+    );
+  });
+});
+
 describe('4b-1 — OA-index-horizontal: the mroot index joins the horizontal step-through', () => {
   it('the EMPTY mroot index is reachable by ←/→ AND ↑/↓ (the □ is real geography)', () => {
     const root = { type: 'op', op: 'add', args: [sym('x'), { type: 'root', radicand: sym('a'), mroot: true }] };

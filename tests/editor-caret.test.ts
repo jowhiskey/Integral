@@ -71,6 +71,43 @@ describe('caretAnchor per caret kind (stubbed rects)', () => {
     expect(caretAnchor(emptyRowEnv, { kind: 'row', path: [], index: 0 }, emptyRow)).toEqual({ x: 3, y: 4, height: 12 });
   });
 
+  it('2026-12-13 (rec-mxls1ktq-3 + rec-mxlslofl-8): a bare null cell in an implicit row renders the gap marker and anchors AT it — the marker’s right edge when it flanks the cell’s left (the gap’s end); the end seam behind a trailing null anchors at that marker’s right edge too (was: the last filled cell’s edge / no paint); an all-null row (no marker) keeps the row-left fallback', () => {
+    // jmp(x, null) — the trailing pending null renders the gap marker at boundary 1
+    const env: Envelope = { v: 1, root: { type: 'op', op: 'multiply', args: [sym('x'), null], implicit: true } };
+    const rendered = buildMathML(fromJSON(env), document);
+    const stub = stubRects();
+    stub.setMath({ left: 0, top: 0, width: 30, height: 10 });
+    stub.syncPath(rendered, {
+      '[]': { left: 0, top: 0, width: 30, height: 10 },
+      '[0]': { left: 0, top: 0, width: 10, height: 10 },
+    });
+    const gap1 = [...rendered.seamGaps.entries()].find(([, g]) => g.index === 1)![0];
+    stub.set(gap1, { left: 10, top: 0, width: 5, height: 10 });
+    expect(caretAnchor(env, { kind: 'row', path: [], index: 1 }, rendered)).toEqual({ x: 15, y: 0, height: 10 }); // the gap marker's right edge
+    expect(caretAnchor(env, { kind: 'row', path: [], index: 2 }, rendered)).toEqual({ x: 15, y: 0, height: 10 }); // end seam behind the trailing null: same marker edge
+
+    // a middle null anchors at the marker flanking its left
+    const env2: Envelope = { v: 1, root: { type: 'op', op: 'multiply', args: [sym('x'), null, sym('y')], implicit: true } };
+    const r2 = buildMathML(fromJSON(env2), document);
+    stub.syncPath(r2, {
+      '[]': { left: 0, top: 0, width: 40, height: 10 },
+      '[0]': { left: 0, top: 0, width: 10, height: 10 },
+      '[2]': { left: 30, top: 0, width: 10, height: 10 },
+    });
+    const m1 = [...r2.seamGaps.entries()].find(([, g]) => g.index === 1)![0];
+    const m2 = [...r2.seamGaps.entries()].find(([, g]) => g.index === 2)![0];
+    stub.set(m1, { left: 10, top: 0, width: 5, height: 10 });
+    stub.set(m2, { left: 20, top: 0, width: 5, height: 10 });
+    expect(caretAnchor(env2, { kind: 'row', path: [], index: 1 }, r2)).toEqual({ x: 15, y: 0, height: 10 });
+
+    // all-null row: no marker renders — the glyph-less fallback (row owner's left edge) stands
+    const env3: Envelope = { v: 1, root: { type: 'op', op: 'multiply', args: [null, null], implicit: true } };
+    const r3 = buildMathML(fromJSON(env3), document);
+    expect(r3.seamGaps.size).toBe(0);
+    stub.syncPath(r3, { '[]': { left: 3, top: 4, width: 10, height: 12 } });
+    expect(caretAnchor(env3, { kind: 'row', path: [], index: 0 }, r3)).toEqual({ x: 3, y: 0, height: 10 });
+  });
+
   it('unit node caret → left edge of the whole fragment (value first), not the label', () => {
     const env: Envelope = { v: 1, root: { type: 'unit', value: num(50), unit: 'mm' } };
     const rendered = buildMathML(fromJSON(env), document);

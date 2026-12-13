@@ -376,6 +376,33 @@ function legalSeamRedirect(env: Envelope, station: TokenStation): SeamStation | 
   return null;
 }
 
+/** 2026-12-13 testlog cluster 2 (rec-mxlw8pmu-1): a token edge at offset 0 of
+ *  a pow's BASE slot — with a bare-token base and the pow itself in a row
+ *  cell — is the pixel twin of the pow cell's left seam (that flank station
+ *  was retired in the same cluster's chunk 2), so every typed key
+ *  re-dispatches to the seam, where the key class decides the channel
+ *  (digit → juxtapose before the pow cell, operator → the flat row splice,
+ *  Space → the eager gap). Guards: offset 0 only, no sub label, bare-token
+ *  base only, cell-ref pow only (a lone-root / in-slot pow has no seam to
+ *  redirect to — its base@0 keeps the in-token behavior). */
+function powBaseSeamRedirect(env: Envelope, station: TokenStation): SeamStation | null {
+  const ref = station.ref;
+  if (ref.at !== 'slot' || ref.slot !== 'base' || station.offset !== 0 || station.label !== undefined) return null;
+  const pow = nodeAt(env, ref.path);
+  if (pow === null || pow.type !== 'pow') return null;
+  const base = slotValue(pow, 'base');
+  if (base === null || !isTokenNode(base)) return null;
+  const powRef = refOfPath(ref.path);
+  if (powRef.at !== 'cell') return null;
+  const row = nodeAt(env, powRef.path);
+  if (row === null || (row.type !== 'op' && row.type !== 'fn')) return null;
+  return { kind: 'seam', row, path: powRef.path, index: powRef.index, args: rowArgs(row) };
+}
+
+/** The token-edge → row-seam redirects, in precedence order. */
+const tokenSeamRedirect = (env: Envelope, station: TokenStation): SeamStation | null =>
+  legalSeamRedirect(env, station) ?? powBaseSeamRedirect(env, station);
+
 // ——— Dispatch context and emission helpers ———
 
 interface Ctx {
@@ -1013,6 +1040,26 @@ function opKey(ctx: Ctx, station: Station, fn: OperatorFn): EditingState {
           }
         }
       }
+      // HARD RULE twin (2026-12-13, rec-mxlrvbn0-1): a token edge in a cell of
+      // an EXPLICIT multiply row is the cell flank's twin — a different glyph
+      // lifts out and wraps the WHOLE multiply row, exactly like the
+      // after-station's lift-out (`5N×m|` + `+` → add[mul(5N,m), □]). The
+      // generic in-cell place below would nest the row inside the multiply
+      // cell, which the contract gate rejects (a defined silent noop).
+      // `*` keeps the same-op flat extend above; the before-side edge wraps
+      // as add[□, mul].
+      if (ref.at === 'cell' && (offset === 0 || offset === text.length)) {
+        const parent = nodeAt(ctx.env, ref.path) as NodeJson;
+        if (parent.type === 'op' && !rowImplicit(parent) && (parent as { op: string }).op === 'multiply' && fn !== 'multiply') {
+          return opKey(ctx, {
+            kind: 'after',
+            node: parent,
+            ref: refOfPath(ref.path),
+            path: ref.path,
+            before: offset === 0,
+          }, fn);
+        }
+      }
       if (offset === 0) {
         return place(ctx, opRow(fn, [null, node]), at, { kind: 'row', path: pathOf(ref), index: 1 });
       }
@@ -1358,7 +1405,12 @@ function closeKey(ctx: Ctx, station: Station): EditingState {
       if (seam.right !== null && seam.right.node !== null) {
         return juxtaposeRight(ctx, seam.right, fence, { kind: 'row', path: seam.right.path, index: 1 });
       }
-      return spliceCell(ctx, station, fence, (p) => ({ kind: 'row', path: p, index: station.index + 1 }));
+      // The dangling fence splices in as a fresh cell; the caret rests at the
+      // seam right after it (the ROW's end, not the new cell's path — the cell
+      // itself is the fence, not a row; 2026-12-13 rec-mxlslofl-8 exposed the
+      // end seam behind a trailing pending null, where the old landing did
+      // not resolve).
+      return spliceCell(ctx, station, fence, () => ({ kind: 'row', path: station.path, index: station.index + 1 }));
     }
   }
 }
@@ -1409,10 +1461,25 @@ function spaceKey(ctx: Ctx, station: Station): EditingState {
           kind: 'row', path: pathOf(ref), index: 1,
         });
       }
-      return armed(ctx); // at a token edge: arm the boundary — never logged
+      // Token edge (2026-12-13, rec-mxlslofl-8): the gap is created AT the
+      // keypress — one logged place op (its own undo unit, structural), the
+      // caret at the gap's right end; the red seam marker renders
+      // immediately (the renderers carry a pending null adjacent to
+      // content). Root and row-cell tokens only; a slot token edge (unit
+      // value, sub labels, slot contents) keeps the armed boundary.
+      if (ref.at === 'slot') return armed(ctx); // slot token edge: arm the boundary — never logged
+      if (ref.at === 'root') {
+        return offset === 0
+          ? place(ctx, implicitPair(null, node), replacePosOf(ref), { kind: 'row', path: pathOf(ref), index: 1 }, { structural: true })
+          : place(ctx, implicitPair(node, null), replacePosOf(ref), { kind: 'row', path: pathOf(ref), index: 2 }, { structural: true });
+      }
+      const at = offset === 0 ? ref.index : ref.index + 1;
+      return place(ctx, null, { at: 'row', path: ref.path, index: at }, { kind: 'row', path: ref.path, index: at + 1 }, { structural: true });
     }
     case 'seam':
-      return armed(ctx); // separations apply at the shared gap too
+      // The shared gap too (2026-12-13, rec-mxlslofl-8): a pending null cell
+      // splices in at the seam, caret at its right end — one logged op.
+      return place(ctx, null, { at: 'row', path: station.path, index: station.index }, { kind: 'row', path: station.path, index: station.index + 1 }, { structural: true });
     default:
       return ctx.state; // a void/after has nothing to separate
   }
@@ -2242,7 +2309,7 @@ export function birthsImplicitPair(state: EditingState, token: TypedToken): bool
   const env = envelopeOf(state);
   if (!caretResolvesIn(env, state.caret)) return false;
   const station0 = stationOf(env, state.caret);
-  const station = station0.kind === 'tok' ? (legalSeamRedirect(env, station0) ?? station0) : station0;
+  const station = station0.kind === 'tok' ? (tokenSeamRedirect(env, station0) ?? station0) : station0;
   if (station.kind !== 'tok') return false;
   if (token.node.type === 'sym') {
     if (station.node.type !== 'num') return false;
@@ -2280,7 +2347,7 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
   const station0 = stationOf(env, state.caret);
   // OA-seam-family (2): at a legal implicit pair's gap the token edge IS the
   // seam — the typed key decides the channel via the row seam's rules.
-  const station = station0.kind === 'tok' ? (legalSeamRedirect(env, station0) ?? station0) : station0;
+  const station = station0.kind === 'tok' ? (tokenSeamRedirect(env, station0) ?? station0) : station0;
   switch (token.t) {
     case 'space':
       return spaceKey(ctx, station);

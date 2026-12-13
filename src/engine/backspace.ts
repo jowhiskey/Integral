@@ -327,15 +327,15 @@ function tokenDeath(env: Envelope, path: Path, station?: Caret): BackspaceDecisi
     const death = invisibleRowDeath(env, ref.path, ref.index);
     if (death !== null) return death;
   }
-  // Dogfood cluster 2026-11-11 (rec-mwcm8ovm-0 / rec-mwcmjcwr-3 / rec-mwcmw6mq-9):
-  // emptying a cell whose LEFT neighbor in an implicit row is a filled token
-  // lands at that token's right edge ("after the 5" / "after the a") — the row
-  // seam is that token end's twin there.
-  const leftCell = ref.index > 0 ? rowArgs(row)[ref.index - 1] : null;
-  const freed: Caret =
-    rowIsImplicit(row) && leftCell !== null && isTokenNode(leftCell)
-      ? { kind: 'token', path: [...ref.path, ref.index - 1], index: tokenText(leftCell).length }
-      : { kind: 'row', path: ref.path, index: ref.index };
+  // 2026-12-13 testlog cluster 2 (rec-mxlw4ywv-0): in an IMPLICIT row the freed
+  // caret lands at the gap's RIGHT-edge seam (index + 1) — since the Space-gap
+  // chunk the pending null renders the red seam marker, so the left token's
+  // right edge is the gap's LEFT edge, and the end seam paints at the marker's
+  // right edge. The 2026-11-11 "after the 5" twin premise (rec-mwcm8ovm-0
+  // family) died with the marker rendering.
+  const freed: Caret = rowIsImplicit(row)
+    ? { kind: 'row', path: ref.path, index: ref.index + 1 }
+    : { kind: 'row', path: ref.path, index: ref.index };
   return { kind: 'token-death', ops: [{ op: 'place', node: rowClone(row, cells), at: replacePosOfRef(refOfPath(ref.path)), to: freed }], caret: freed };
 }
 
@@ -1128,6 +1128,24 @@ function rowSeam(env: Envelope, rowPath: Path, index: number, station: Caret, ct
     return glyphBond(env, rowPath, index - 1);
   }
 
+  // 2026-12-13 testlog cluster (rec-mxls1ktq-3): in an IMPLICIT (glyph-less)
+  // row the pending null cell is itself the deletable gap object — BS at
+  // EITHER of the seam's facing edges splices the null away through the same
+  // machinery as the explicit rows above (glyphSplice: splice / one-cell unwrap
+  // / landing): the left edge (the caret in the null cell, args[index] ===
+  // null), the right edge (args[index-1] === null — rec-mxlw4ywv-0, where
+  // the freed caret lands since the gap renders the red marker), or the row
+  // end behind a trailing null.
+  if (row.type === 'op' && rowIsImplicit(row) && index > 0) {
+    const nullIndex = atEnd
+      ? (args[args.length - 1] === null ? args.length - 1 : -1)
+      : (args[index] === null ? index : args[index - 1] === null ? index - 1 : -1);
+    if (nullIndex >= 0) {
+      const d = glyphSplice(env, rowPath, nullIndex, station);
+      return { ...d, kind: 'gap' };
+    }
+  }
+
   // An empty fn argument left of the seam: the argument cell (and its comma)
   // collapse (the argCollapse helper — the owner's B-23 ruling).
   if (fn && index > 0 && args[index - 1] === null) {
@@ -1188,6 +1206,18 @@ function stationLeftOf(env: Envelope, caret: Caret, ctx: BsCtx): BackspaceDecisi
       // A4 (2026-11-11): BS at the rhs start (a token's offset 0 landing
       // here) is the `=` glyph zone — the glyph rule fires.
       return assignGlyphDelete(env, ref.path, caret);
+    }
+    if (parent.type === 'pow' && ref.slot === 'base') {
+      // 2026-12-13 testlog cluster 2 (rec-mxlw8pmu-1): the base token's
+      // offset-0 edge (this function is only reached at a content start) is
+      // the pixel twin of the pow cell's left seam — BS there fires the row
+      // seam's rule (the binding glyph / gap), not a noop. Guards: bare-token
+      // base, cell-ref pow only.
+      const base = slotValue(parent, 'base');
+      const powRef = refOfPath(ref.path);
+      if (base !== null && isTokenNode(base) && powRef.at === 'cell') {
+        return rowSeam(env, powRef.path, powRef.index, caret, ctx);
+      }
     }
   }
   return noopDecision(caret); // D4 pattern (region start)

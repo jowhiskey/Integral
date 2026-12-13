@@ -392,17 +392,20 @@ describe('fixing round 2026-12-12 (owner live check): trigger provenance, keys, 
     expect(controller.suggestionOpen()).toBe(false); // burned: "mmy" would match, but stays closed
   });
 
-  it('Space cancels the band and still does its ordinary job (arm the gap boundary)', () => {
+  it('Space cancels the band and still does its ordinary job (the gap splices at keypress — 2026-12-13, rec-mxlslofl-8)', () => {
     const { controller, container, band } = make({ v: 1, root: null });
     press(container, 'm');
     press(container, 'm');
     expect(controller.suggestionOpen()).toBe(true);
+    const logsBefore = controller.getState().log.length;
     const ev = press(container, ' ');
     expect(controller.suggestionOpen()).toBe(false);
     expect(visible(band)).toBe(false);
     expect(ev.defaultPrevented).toBe(true); // handled by the ordinary type path, not swallowed
-    expect(controller.getEnvelope().root).toEqual(sym('mm')); // the gap arms — nothing logged
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: [], index: 2, boundary: true });
+    // the gap cell exists AT the keypress — one logged op, caret at the gap's right end
+    expect(controller.getEnvelope().root).toEqual({ type: 'op', op: 'multiply', args: [sym('mm'), null], implicit: true });
+    expect(controller.getState().log.length).toBe(logsBefore + 1);
+    expect(controller.getState().caret).toEqual({ kind: 'row', path: [], index: 2 });
   });
 
   it('the band and box are mouse-operable: band click = Tab, hover selects a row, row click confirms it', () => {

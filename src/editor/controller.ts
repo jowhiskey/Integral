@@ -569,7 +569,7 @@ export class EditorController {
     }
     if (key === ' ') {
       // Space inserts the gap as usual — the band cancels and stays closed
-      // across the arming render; the key itself is not consumed here.
+      // across the gap render; the key itself is not consumed here.
       this.suppressSuggest = true;
       this.closeSuggest();
       return false;

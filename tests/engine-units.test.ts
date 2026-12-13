@@ -279,10 +279,19 @@ describe('integration — the leave chain through the controller-shaped flow', (
     expectLegal(leave);
   });
 
-  it('`50mm` then SPACE: the settle fires before the boundary arm', () => {
-    const leave = typeToken(settleUnits(typedRun()), space);
-    expectTree(leave, unitn(num(50), 'mm'));
-    expect((leave.caret as { boundary?: true }).boundary).toBe(true);
+  it('`50mm` then SPACE: the settle fires first, then the gap splices in at keypress (2026-12-13, rec-mxlslofl-8)', () => {
+    const settled = settleUnits(typedRun());
+    const leave = typeToken(settled, space);
+    expectTree(leave, imp(unitn(num(50), 'mm'), null)); // the unit wrapped in the pending gap
+    expect(leave.log.length).toBe(settled.log.length + 1); // the gap is one logged op
+    expect(leave.caret).toEqual({ kind: 'row', path: [], index: 2 }); // the gap's right end
+    expect((leave.caret as { boundary?: true }).boundary).toBeUndefined();
+    expectLegal(leave);
+    // a letter after the gap fills it — the same stored state as a typed juxtaposition
+    const filled = typeToken(leave, s('x'));
+    expectTree(filled, imp(unitn(num(50), 'mm'), sym('x')));
+    expect(filled.caret).toEqual({ kind: 'token', path: [1], index: 1 });
+    expectLegal(filled);
   });
 
   it('a custom vocabulary drives the conversion (session units, never the default)', () => {

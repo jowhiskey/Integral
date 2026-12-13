@@ -72,10 +72,12 @@ const SLOTS: Readonly<Record<NodeJson['type'], readonly SlotName[]>> = {
  *               exactly for sub nodes; its absence addresses the plain token
  *               text of num/sym/unit). Function heads stay atomic.
  * - `boundary` — pure additive flag (on every non-empty kind): armed by the
- *               Space key at a token edge (S-021/S-022); the NEXT same-type
- *               input starts a new node instead of gluing; no visible mark,
- *               never serialized. Any caret relocation or movement produces
- *               fresh carets without the flag, disarming it.
+ *               Space key at a SLOT token edge (unit value, sub labels —
+ *               2026-12-13, rec-mxlslofl-8: root/row-cell edges and row
+ *               seams now splice the gap cell eagerly instead); the NEXT
+ *               same-type input starts a new node instead of gluing; no
+ *               visible mark, never serialized. Any caret relocation or
+ *               movement produces fresh carets without the flag, disarming it.
  */
 export interface CaretBoundary {
   readonly boundary?: true;

@@ -131,6 +131,10 @@ export interface RenderedMath {
    *  index-1 and index). Click target for the gap: legal pair → the single
    *  seam station; illegal split → the two edge stations (wide red gap). */
   readonly seamGaps: ReadonlyMap<Element, { readonly path: Path; readonly index: number }>;
+  /** Seam key (`pathKey(rowPath)/index`) → the seam-marker element at that
+   *  boundary (the gap carrier; includes pending-null gaps, 2026-12-13
+   *  rec-mxlslofl-8). */
+  readonly gapBySeam: ReadonlyMap<string, Element>;
   /** 4b-1 (OA-seam-caret-height): seam key (`pathKey(rowPath)/index`) → the
    *  separator element rendered AT that boundary — the left-adjacent
    *  element whose height a seam station's caret paints at. */
@@ -185,6 +189,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
   const placeholderByCaret = new Map<string, Element>();
   const separators = new Map<Element, { path: Path; index: number }>();
   const seamGaps = new Map<Element, { path: Path; index: number }>();
+  const gapBySeam = new Map<string, Element>();
   const separatorBySeam = new Map<string, Element>();
   const bareAnchors = new Map<string, BareAnchor>();
   const subLabels = new Map<string, { base: Element; script: Element }>();
@@ -258,16 +263,19 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
   /** Anchor a bare op-row null cell after the row is fully built: the glyph
    *  before the cell wins (caret right after it), then the glyph after it
    *  (caret at its left edge), then the glyph-less fallback (the row owner's
-   *  left edge; the <math> rect supplies a visible height). */
+   *  left edge; the <math> rect supplies a visible height). Seam-marker
+   *  elements (implicit-row gap carriers, 2026-12-13 rec-mxlslofl-8) count as
+   *  glyphs: a pending gap cell anchors at the marker's facing edge. */
   const anchorBareCells = (
     path: Path,
     rowEl: Element,
     bareCells: number[],
     sepEls: (Element | undefined)[],
+    gapEls: (Element | undefined)[] = [],
   ): void => {
     for (const i of bareCells) {
-      const left = sepEls[i];
-      const right = i + 1 < sepEls.length ? sepEls[i + 1] : undefined;
+      const left = sepEls[i] ?? gapEls[i];
+      const right = (i + 1 < sepEls.length ? sepEls[i + 1] : undefined) ?? gapEls[i + 1];
       bareAnchors.set(caretKey({ kind: 'row', path, index: i }), {
         glyphEl: left ?? right ?? null,
         side: left !== undefined ? 'right' : 'left',
@@ -280,24 +288,33 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
    *  T7 split, live): a null cell renders BARE (no placeholder element); the
    *  separator glyphs disappear entirely on implicit multiply rows; an
    *  ILLEGAL pair (not implicitPairLegal) renders the classed seam mspace —
-   *  the wide red carrier, registered as the gap's click target. */
+   *  the wide red carrier, registered as the gap's click target. A PENDING null
+   *  cell adjacent to content carries the marker too (2026-12-13,
+   *  rec-mxlslofl-8): the Space-created gap renders at keypress. */
   const rowTokens = (node: OperatorNode, path: Path, rowEl: Element): Element[] => {
     const display = OP_DISPLAY[node.op] ?? node.op;
     const args: (MathNode | null)[] = node.args;
     const sepEls: (Element | undefined)[] = [];
+    const gapEls: (Element | undefined)[] = [];
     const bareCells: number[] = [];
     const out: Element[] = [];
     args.forEach((arg, i) => {
       const prev = i > 0 ? args[i - 1] : null;
-      if (node.implicit && i > 0 && prev !== null && arg !== null && !implicitPairLegal(prev, arg)) {
-        const seam = el('mspace');
-        seam.setAttribute('class', SEAM_CLASS);
-        seam.setAttribute('width', SEAM_WIDTH);
-        seam.setAttribute('height', SEAM_HEIGHT);
-        seam.setAttribute('depth', SEAM_DEPTH);
-        seam.setAttribute('style', SEAM_STYLE);
-        seamGaps.set(seam, { path, index: i });
-        out.push(seam);
+      if (node.implicit && i > 0) {
+        const illegal = prev !== null && arg !== null && !implicitPairLegal(prev, arg);
+        const pending = (prev !== null) !== (arg !== null); // exactly one side pending
+        if (illegal || pending) {
+          const seam = el('mspace');
+          seam.setAttribute('class', SEAM_CLASS);
+          seam.setAttribute('width', SEAM_WIDTH);
+          seam.setAttribute('height', SEAM_HEIGHT);
+          seam.setAttribute('depth', SEAM_DEPTH);
+          seam.setAttribute('style', SEAM_STYLE);
+          seamGaps.set(seam, { path, index: i });
+          gapBySeam.set(`${pathKey(path)}/${i}`, seam);
+          gapEls[i] = seam;
+          out.push(seam);
+        }
       }
       if (i > 0 && !node.implicit) {
         const sep = mo(display, false);
@@ -308,7 +325,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
       if (arg === null) bareCells.push(i);
       else out.push(...fragment(arg, [...path, i]));
     });
-    anchorBareCells(path, rowEl, bareCells, sepEls);
+    anchorBareCells(path, rowEl, bareCells, sepEls, gapEls);
     return out;
   };
 
@@ -554,5 +571,5 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
     }
   }
 
-  return { math, uidByPath, pathByUid, elementByPath, extents, placeholders, placeholderByCaret, separators, seamGaps, separatorBySeam, bareAnchors, subLabels, fenceGlyphs, fencesMissingClose, fnHeads, assignGlyphs };
+  return { math, uidByPath, pathByUid, elementByPath, extents, placeholders, placeholderByCaret, separators, seamGaps, gapBySeam, separatorBySeam, bareAnchors, subLabels, fenceGlyphs, fencesMissingClose, fnHeads, assignGlyphs };
 }

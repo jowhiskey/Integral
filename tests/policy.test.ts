@@ -14,6 +14,7 @@ import { parse } from 'mathjs';
 import { fromJSON, isEvaluable, toJSON, toMathML, unfencedOperandViolation, type Envelope, type NodeJson } from '../src/ast/index.js';
 import {
   applyOp,
+  backspace,
   caretResolvesIn,
   envelopeOf,
   initSession,
@@ -307,12 +308,14 @@ describe('T3 — letters glue, different-type splits, digit-glue, juxtaposition,
     const ss = typeToken(at(sym('ab'), tokc([], 1)), space);
     expectTree(ss, imp(sym('a'), sym('b')));
     legal(ss);
-    // at a token edge: no tree change, no log entry — the boundary flag arms
+    // at a token edge (2026-12-13, rec-mxlslofl-8): the gap splices in AT the
+    // keypress — one logged op, caret at the gap's right end, no arming flag
     const armed1 = typeToken(at(sym('ab'), node([])), space);
-    expectTree(armed1, sym('ab'));
-    expect(armed1.log.length).toBe(0);
-    expect((armed1.caret as { boundary?: true }).boundary).toBe(true);
-    // the NEXT same-type input starts a new node instead of gluing
+    expectTree(armed1, imp(sym('ab'), null));
+    expect(armed1.log.length).toBe(1);
+    expect(armed1.caret).toEqual(rowc([], 2));
+    // the NEXT same-type input fills the gap — the same stored state as a
+    // typed juxtaposition (no glue across the gap)
     const sec = typeToken(armed1, s('c'));
     expectTree(sec, imp(sym('ab'), sym('c')));
     // continued typing glues into the new node
@@ -324,6 +327,73 @@ describe('T3 — letters glue, different-type splits, digit-glue, juxtaposition,
     expectTree(spaced, imp(num(5), num(7)));
     expect(isEvaluable(fromJSON(envelopeOf(spaced))!)).toBe(false);
     legal(spaced);
+  });
+});
+
+// ——— 2026-12-13 testlog cluster — rec-mxlslofl-8: Space eagerly splices the gap cell ———
+
+describe('2026-12-13 testlog cluster — rec-mxlslofl-8: Space creates the gap AT keypress (one logged op)', () => {
+  it('root token edge: `abc` + Space → multiply[abc, null] immediately, caret at the gap’s right end, red seam renders; the next letter fills the gap (rec seq 4→5)', () => {
+    let st = typeSeq([s('a'), s('b'), s('c')]);
+    expectTree(st, sym('abc'));
+    const logsBefore = st.log.length;
+    st = typeToken(st, space);
+    expectTree(st, imp(sym('abc'), null)); // the gap cell exists AT the keypress
+    expect(st.log.length).toBe(logsBefore + 1); // one logged place op
+    expect(st.caret).toEqual(rowc([], 2)); // the gap's right end
+    expect((st.caret as { boundary?: true }).boundary).toBeUndefined(); // no arming flag at edges anymore
+    legal(st);
+    expect(toMathML(fromJSON(envelopeOf(st))!)).toContain('integral-seam'); // the red gap renders immediately
+    // the next input fills the pending cell — the same stored state as the typed juxtaposition
+    const filled = typeToken(st, s('e'));
+    expectTree(filled, imp(sym('abc'), sym('e')));
+    expect(filled.caret).toEqual(tokc([1], 1)); // rec seq 5's landing
+    legal(filled);
+    // the gap is its own undo unit
+    expectTree(undo(filled), imp(sym('abc'), null));
+    expectTree(undo(undo(filled)), sym('abc'));
+  });
+
+  it('root token start: Space at offset 0 → multiply[null, abc], caret row#1; the next letter fills the leading gap', () => {
+    let st = typeToken(at(sym('abc'), tokc([], 0)), space);
+    expectTree(st, imp(null, sym('abc')));
+    expect(st.caret).toEqual(rowc([], 1));
+    legal(st);
+    st = typeToken(st, s('e'));
+    expectTree(st, imp(sym('e'), sym('abc')));
+    expect(st.caret).toEqual(tokc([0], 1));
+    legal(st);
+  });
+
+  it('row-cell token edge: `a+b|` + Space → add[a, b, null] (row-level splice), caret row#3; the next letter fills', () => {
+    let st = typeToken(at(op('add', sym('a'), sym('b')), tokc([1], 1)), space);
+    expectTree(st, op('add', sym('a'), sym('b'), null));
+    expect(st.caret).toEqual(rowc([], 3));
+    legal(st);
+    st = typeToken(st, s('c'));
+    expectTree(st, op('add', sym('a'), sym('b'), sym('c')));
+    expect(st.caret).toEqual(tokc([2], 1));
+    legal(st);
+  });
+
+  it('seam station: Space splices a pending null at the seam (the legal pair’s edge twin redirects to the same splice)', () => {
+    let st = typeToken(at(imp(num(5), sym('x')), rowc([], 1)), space);
+    expectTree(st, imp(num(5), null, sym('x')));
+    expect(st.caret).toEqual(rowc([], 2));
+    legal(st);
+    st = typeToken(at(imp(num(5), sym('x')), tokc([0], 1)), space); // legalSeamRedirect → seam 1
+    expectTree(st, imp(num(5), null, sym('x')));
+    expect(st.caret).toEqual(rowc([], 2));
+    legal(st);
+  });
+
+  it('unchanged stations: a slot token edge keeps the armed boundary; a void stays a no-op', () => {
+    // frac numerator's end (a slot token edge) — the armed flag path stays
+    const inSlot = typeToken(at(frac(sym('a'), num(2)), tokc(['num'], 1)), space);
+    expectTree(inSlot, frac(sym('a'), num(2)));
+    expect(inSlot.log.length).toBe(0);
+    expect((inSlot.caret as { boundary?: true }).boundary).toBe(true);
+    expectNoop(initSession(), space); // empty formula void
   });
 });
 
@@ -977,10 +1047,15 @@ describe('OPERAND HARD RULES (2026-12-13, owner ruling) — no unfenced multi-no
     expectTree(state, built);
     state = applyOp(state, { op: 'move', dir: 'left' });
     state = applyOp(state, { op: 'move', dir: 'left' });
-    state = applyOp(state, { op: 'move', dir: 'right' }); // node{['base'], right} — the sneaky flank
-    expect(state.caret).toEqual({ kind: 'node', path: ['base'], side: 'right' });
-    const before = j([envelopeOf(state), state.caret, state.log.length]);
-    const afterPlus = typeToken(state, plus);
+    state = applyOp(state, { op: 'move', dir: 'right' });
+    // 2026-12-13 (rec-mxlrx7w5-2): the base-slot flank is no longer a station —
+    // → out of the fenced base rides the base→exp edge straight into the exponent
+    expect(state.caret).toEqual({ kind: 'token', path: ['exp'], index: 0 });
+    // the flank itself stays force-placeable; typing there is still
+    // contract-rejected (defined no-op, nothing logged)
+    const atFlank = at(built, { kind: 'node', path: ['base'], side: 'right' });
+    const before = j([envelopeOf(atFlank), atFlank.caret, atFlank.log.length]);
+    const afterPlus = typeToken(atFlank, plus);
     // the would-be add-inside-base is contract-rejected: silent no-op, nothing logged
     expect(j([envelopeOf(afterPlus), afterPlus.caret, afterPlus.log.length])).toBe(before);
     const after5 = typeToken(afterPlus, d('5'));
@@ -1042,6 +1117,30 @@ describe('OPERAND HARD RULES (2026-12-13, owner ruling) — no unfenced multi-no
     legal(lifted);
   });
 
+  it('testlog rec-mxlrvbn0-1 repro — a token edge in an explicit multiply cell is the cell flank’s twin: `5N×m|` + `+` lifts out to add[mul(5N,m), □] (was a contract-rejected silent noop); `−` lifts out too, the left edge wraps before-side, a nested multiply row lifts out in place, and `*` still extends flat', () => {
+    const unit5N: NodeJson = { type: 'unit', value: num(5), unit: 'N' };
+    const seed = op('multiply', unit5N, sym('m'));
+    const end = typeToken(at(seed, tokc([1], 1)), plus);
+    expectTree(end, op('add', seed, null));
+    expect(end.caret).toEqual(rowc([], 1));
+    legal(end);
+    const sub = typeToken(at(seed, tokc([1], 1)), minus);
+    expectTree(sub, op('subtract', seed, null));
+    legal(sub);
+    const head = typeToken(at(seed, tokc([1], 0)), plus);
+    expectTree(head, op('add', null, seed));
+    legal(head);
+    const nested = op('add', num(2), op('multiply', num(3), sym('x')));
+    const lifted = typeToken(at(nested, tokc([1, 1], 1)), plus);
+    expectTree(lifted, op('add', num(2), op('add', op('multiply', num(3), sym('x')), null)));
+    expect(lifted.caret).toEqual(rowc([1], 1));
+    legal(lifted);
+    const flat = typeToken(at(seed, tokc([1], 1)), times);
+    expectTree(flat, op('multiply', unit5N, sym('m'), null));
+    expect(flat.caret).toEqual(rowc([], 2));
+    legal(flat);
+  });
+
   it('parens still fence: `(5x)` + ArrowRight + `^` + `2` → pow{group{imp(5,x)}, 2} — the ONE legal multi-node base', () => {
     let state = typeSeq([open, d('5'), s('x')]);
     state = applyOp(state, { op: 'move', dir: 'right' });
@@ -1056,6 +1155,47 @@ describe('OPERAND HARD RULES (2026-12-13, owner ruling) — no unfenced multi-no
     const state = typeSeq([d('2'), times, d('5'), s('x')]);
     expectTree(state, op('multiply', num(2), imp(num(5), sym('x'))));
     legal(state);
+  });
+});
+
+// ——— 2026-12-13 testlog cluster 2 (integral-testlog-cluster-2026-12-13T13-47-41-456Z) ———
+
+describe('2026-12-13 testlog cluster 2 — rec-mxlw8pmu-1: the pow base token’s offset-0 edge re-dispatches to the pow cell’s left seam (digit / BS / operator all fire there)', () => {
+  // add[5, x^2], caret at the base token's left edge — the recording's seq-0 state
+  const seed = () => op('add', num(5), pow(sym('x'), num(2)));
+  const base0 = tokc([1, 'base'], 0);
+
+  it('reachability: ArrowRight from after the 5 lands at tok [1,"base"] @0 (the cell flank was retired in chunk 2)', () => {
+    const st = at(seed(), tokc([0], 1));
+    const moved = applyOp(st, { op: 'move', dir: 'right' });
+    expect(moved.caret).toEqual(base0);
+  });
+
+  it('recording replay: `5` → add[5, 5·x²] (only the x is squared); `+` → flat add[5, □, x²]; BS → the `+` glyph bonds 5 and x² into an implicit pair', () => {
+    // seq 1: digit at the base token's left edge — juxtaposes BEFORE the pow cell
+    const five = typeToken(at(seed(), base0), d('5'));
+    expectTree(five, op('add', num(5), imp(num(5), pow(sym('x'), num(2)))));
+    legal(five);
+    // seq 3: operator at the base token's left edge — the same-op flat splice at the seam
+    const plusSt = typeToken(at(seed(), base0), plus);
+    expectTree(plusSt, op('add', num(5), null, pow(sym('x'), num(2))));
+    legal(plusSt);
+    // seq 2: BS at the base token's left edge — the row seam's binding glyph deletes
+    const bs = backspace(at(seed(), base0));
+    expectTree(bs, imp(num(5), pow(sym('x'), num(2))));
+    legal(bs);
+  });
+
+  it('guards: the base token’s RIGHT edge is untouched (digit glues into the base name, `+` stays the T7 contract-noop); a lone-root pow base@0 has no seam and keeps the in-token behavior', () => {
+    const seedState = seed();
+    const rightDigit = typeToken(at(seedState, tokc([1, 'base'], 1)), d('5'));
+    expectTree(rightDigit, op('add', num(5), pow(sym('x5'), num(2)))); // digit-glue, unchanged control
+    const rightPlus = typeToken(at(seedState, tokc([1, 'base'], 1)), plus);
+    expectTree(rightPlus, seedState); // T7: contract-rejected silent no-op
+    const lone = at(pow(sym('x'), num(2)), tokc(['base'], 0));
+    const loneDigit = typeToken(lone, d('5'));
+    expectTree(loneDigit, pow(sym('x'), num(2))); // unchanged silent no-op — no cell seam to redirect to
+    expect(backspace(lone)).toBe(lone); // D4 pattern
   });
 });
 
@@ -1111,7 +1251,7 @@ describe('the standing rejection pattern: rejected keys are silent no-ops', () =
 // ——— One op per typed token; undo steps one token back ———
 
 describe('discipline: one typed token = one op = one undo step; movement never logs', () => {
-  it('a long mixed sequence logs exactly one op per non-Space token (Space never logs)', () => {
+  it('a long mixed sequence logs exactly one op per token (2026-12-13: Space at an edge/seam logs its gap op too; a Space in a void still never logs — pinned above)', () => {
     const flow: TypedToken[] = [d('5'), plus, s('x'), space, s('y'), times, open, d('2'), close];
     let state = initSession();
     let ops = 0;
@@ -1124,7 +1264,7 @@ describe('discipline: one typed token = one op = one undo step; movement never l
       // every intermediate state is fromJSON-legal with a resolving caret
       legal(state);
     }
-    expect(ops).toBe(flow.length - countSpaces(flow));
+    expect(ops).toBe(flow.length); // the Space here sits at a row-cell token edge → its gap op logs too
     expect(state.log.length).toBe(ops);
   });
 
@@ -1153,11 +1293,6 @@ describe('discipline: one typed token = one op = one undo step; movement never l
     expect(moved.log).toBe(state.log);
   });
 });
-
-/** Count of space tokens in a flow (the boundary arming never logs). */
-function countSpaces(flow: readonly TypedToken[]): number {
-  return flow.filter((t) => t.t === 'space').length;
-}
 
 /** fromJSON/toJSON round-trip identity for a state's envelope. */
 function expectJSONRoundTrip(state: EditingState): void {

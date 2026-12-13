@@ -168,6 +168,26 @@ describe('OA-seam-family (1)/(2) rendering: bifurcation on implicitPairLegal, bo
       expect(shape(built.math)).toBe(shape(parsed));
     }
   });
+
+  it('2026-12-13 (rec-mxlslofl-8): a pending null cell adjacent to content renders the seam marker in BOTH renderers — the Space-created gap is visible at keypress', () => {
+    const cases: [NodeJson, number][] = [
+      [imp(sym('abc'), null), 1], // trailing gap
+      [imp(null, sym('abc')), 1], // leading gap
+      [imp(num(5), null, sym('x')), 2], // interior gap: both flanks carry the marker
+    ];
+    for (const [root, gaps] of cases) {
+      expect(mathOf(root)).toContain(SEAM);
+      const built = buildMathML(fromJSON(envRoot(root))!, document);
+      expect(built.seamGaps.size).toBe(gaps);
+      // parity with the string renderer (tags+text)
+      const parsed = new DOMParser().parseFromString(mathOf(root), 'text/html').body.firstElementChild!;
+      expect(shape(built.math)).toBe(shape(parsed));
+    }
+    // an all-null row renders no marker (nothing to separate)
+    const allNull = buildMathML(fromJSON(envRoot(imp(null, null)))!, document);
+    expect(allNull.seamGaps.size).toBe(0);
+    expect(toMathML(fromJSON(envRoot(imp(null, null)))!)).not.toContain('integral-seam');
+  });
 });
 
 // ——— (2) the typed key decides the channel at the legal seam ———
@@ -401,19 +421,21 @@ describe('OA-seam-family (3): the unit→symbol conversion double seam resolves 
 // Each pin cites its rec- id. The recorded comments are the owner's rulings.
 
 describe('dogfood cluster 2026-11-11: seam landings + walk twins (rec- ids cited)', () => {
-  it('rec-mwcm8ovm-0 / rec-mwcmjcwr-3 / rec-mwcmw6mq-9: BS emptying the right cell of an implicit pair lands at the LEFT cell’s right edge ("after the 5" / "after the a"), not the row seam', () => {
+  it('2026-12-13 cluster 2 re-pin (rec-mxlw4ywv-0, supersedes the 2026-11-11 rec-mwcm8ovm-0 / rec-mwcmjcwr-3 / rec-mwcmw6mq-9 "after the 5" landing): BS emptying the right cell of an implicit pair lands at the gap’s RIGHT-edge seam (row [] #2) — the gap renders the seam marker — and the next BS deletes the gap, promoting the left cell', () => {
     let st = backspace(at(imp(num(5), sym('ab')), tok([1], 2)));
     expect(j(envelopeOf(st).root)).toBe(j(imp(num(5), sym('a'))));
     expect(st.caret).toEqual(tok([1], 1));
     st = backspace(st);
     expect(j(envelopeOf(st).root)).toBe(j(imp(num(5), null)));
-    expect(st.caret).toEqual(tok([0], 1)); // after the 5
+    expect(st.caret).toEqual(rowc([], 2)); // the gap's right edge
     st = backspace(at(imp(sym('a'), sym('a')), tok([1], 1)));
     expect(j(envelopeOf(st).root)).toBe(j(imp(sym('a'), null)));
-    expect(st.caret).toEqual(tok([0], 1)); // right edge of the left "a"
+    expect(st.caret).toEqual(rowc([], 2));
     st = backspace(at(imp(sym('a'), sym('b')), tok([1], 1)));
     expect(j(envelopeOf(st).root)).toBe(j(imp(sym('a'), null)));
-    expect(st.caret).toEqual(tok([0], 1));
+    expect(st.caret).toEqual(rowc([], 2));
+    st = backspace(st); // the gap deletes — the left "a" promotes bare to the root
+    expect(j(envelopeOf(st).root)).toBe(j(sym('a')));
     expect(backspace(st).caret).toEqual({ kind: 'empty' });
   });
 
@@ -442,11 +464,13 @@ describe('dogfood cluster 2026-11-11: seam landings + walk twins (rec- ids cited
     expect(envMoved(envelopeOf(st).root, rowc([], 1), 'left')).toEqual(tok([0], 1));
   });
 
-  it('rec-mwcmzfd6-b: ← from the row end of an illegal pair lands at the last cell’s left edge ("left of the second 5") — not locked', () => {
-    let st = typeToken(at(num(5), tok([], 1)), space);
-    st = typeToken(st, d('5'));
-    expect(j(envelopeOf(st).root)).toBe(j(imp(num(5), num(5))));
+  it('rec-mwcmzfd6-b (re-pinned 2026-12-13, rec-mxlslofl-8): ← from the second 5’s end — the Space-then-digit landing — lands at its left edge ("left of the second 5") — not locked', () => {
+    let st = typeToken(at(num(5), tok([], 1)), space); // the gap splices in at keypress
+    expect(j(envelopeOf(st).root)).toBe(j(imp(num(5), null)));
     expect(st.caret).toEqual(rowc([], 2));
+    st = typeToken(st, d('5')); // the digit fills the pending gap cell
+    expect(j(envelopeOf(st).root)).toBe(j(imp(num(5), num(5))));
+    expect(st.caret).toEqual(tok([1], 1)); // the fresh number's in-token end (was the row end before the eager gap)
     expect(envMoved(envelopeOf(st).root, st.caret, 'left')).toEqual(tok([1], 0));
   });
 

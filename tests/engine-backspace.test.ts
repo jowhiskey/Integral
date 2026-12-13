@@ -895,18 +895,24 @@ describe('OA-invisible-death — an all-null implicit (glyph-less) row renders n
     expect(s.caret).toEqual(tokc([1, 1], 1));
     s = backspace(s); // the emptied symbol → the pending null cell (D1 token-death)
     expect(j(envelopeOf(s).root)).toBe(j(jmp(null, jmp(num(50), null))));
-    // dogfood cluster 2026-11-11 re-pin (rec-mwcm8ovm-0): the landing is the LEFT
-    // neighbor's right edge — after the 50 — not the row seam
-    expect(s.caret).toEqual(tokc([1, 0], 2));
+    // 2026-12-13 cluster 2 re-pin (rec-mxlw4ywv-0, supersedes the 2026-11-11
+    // rec-mwcm8ovm-0 "after the 50" landing): the gap renders the red seam
+    // marker, so the freed caret is the gap's RIGHT-edge seam, not the left
+    // neighbor's right edge
+    expect(s.caret).toEqual(rowc([1], 2));
     legal(s);
-    s = backspace(s); // 50 → 5 (ordinary in-token char drop now, caret at 5's end)
-    expect(j(envelopeOf(s).root)).toBe(j(jmp(null, jmp(num(5), null))));
-    expect(s.caret).toEqual(tokc([1, 0], 1));
-    s = backspace(s); // 5 dies → the inner row becomes all-null implicit → CASCADE kills the outer row too → EMPTY formula (OA-invisible-death)
+    s = backspace(s); // BS at the gap's right edge deletes the gap — the 50 promotes into the outer row's cell
+    expect(j(envelopeOf(s).root)).toBe(j(jmp(null, num(50))));
+    expect(s.caret).toEqual(rowc([], 2));
+    legal(s);
+    s = backspace(s); // 50 → 5 (ordinary in-token char drop; the station stays the row end seam — same pixel as 5's end)
+    expect(j(envelopeOf(s).root)).toBe(j(jmp(null, num(5))));
+    expect(s.caret).toEqual(rowc([], 2));
+    s = backspace(s); // 5 dies → the outer row becomes all-null implicit → CASCADE → EMPTY formula (OA-invisible-death)
     expect(j(envelopeOf(s).root)).toBe('null');
     expect(s.caret).toEqual({ kind: 'empty' });
     legal(s);
-    expect(s.log.length).toBe(logs0 + 5); // one undo unit per Backspace key — the cascade is a single op
+    expect(s.log.length).toBe(logs0 + 6); // one undo unit per Backspace key — the cascade is a single op
     expect(backspace(s)).toBe(s); // D4 silent no-op on the empty formula
   });
 
@@ -914,14 +920,18 @@ describe('OA-invisible-death — an all-null implicit (glyph-less) row renders n
     let s = at(jmp(sym('a'), jmp(num(5), sym('x'))), tokc([1, 1], 1));
     s = backspace(s); // x dies
     expect(j(envelopeOf(s).root)).toBe(j(jmp(sym('a'), jmp(num(5), null))));
-    // dogfood cluster 2026-11-11 re-pin (rec-mwcmw6mq-9): the landing is the
-    // left neighbor's right edge — after the 5
-    expect(s.caret).toEqual(tokc([1, 0], 1));
+    // 2026-12-13 cluster 2 re-pin (rec-mxlw4ywv-0, supersedes the 2026-11-11
+    // rec-mwcmw6mq-9 "after the 5" landing): the freed caret is the gap's
+    // RIGHT-edge seam
+    expect(s.caret).toEqual(rowc([1], 2));
+    legal(s);
+    s = { ...s, caret: tokc([1, 0], 1) }; // walk to the 5's end (movement, unlogged)
     s = backspace(s); // 5 dies → the inner row is all-null implicit → dies; the outer row keeps a → pending null at cell 1
     expect(j(envelopeOf(s).root)).toBe(j(jmp(sym('a'), null)));
-    // dogfood cluster 2026-11-11 re-pin (rec-mwcmw6mq-9): the cascade lands at
-    // the surviving left token's right edge — after the "a"
-    expect(s.caret).toEqual(tokc([0], 1));
+    // the cascade landing (OA-invisible-death → outrightDeath → tokenDeath)
+    // follows the same 2026-12-13 cluster 2 rule: the gap's right-edge seam
+    // row [] #2 (was "after the a" tok [0] @1)
+    expect(s.caret).toEqual(rowc([], 2));
     legal(s);
   });
 
@@ -1021,5 +1031,128 @@ describe('2026-11-13 micro-fix cluster — rec-mwe11hta-1 + rec-mwesfxub-7', () 
     expect(j(envelopeOf(s3).root)).toBe(j(sub('x', 'ab')));
     expect(s3.caret).toEqual(tokc([], 2, 'sub'));
     legal(s3);
+  });
+});
+
+// ——— 2026-12-13 testlog cluster (integral-testlog-cluster-2026-12-13T12-02-18-171Z) ———
+
+describe('2026-12-13 testlog cluster — rec-mxls1ktq-3: BS through a gapped implicit row is sequenced gap-first', () => {
+  // 5·[mm² x] (both rows implicit; the (pow, sym) pair is illegal → the red
+  // gap), caret after the x — the recording's seq-0 state
+  const seed = () => jmp(num(5), jmp(powNode(sym('mm'), num(2)), sym('x')));
+
+  it('the 4-press sequence: x dies to the gap station; BS#2 deletes the null gap (NOT the D5 highlight); BS#3 arms the highlight; BS#4 deletes the pow', () => {
+    let s = backspace(at(seed(), tokc([1, 1], 1)));
+    // BS#1: x dies → pending null; the freed caret is the gap's right-edge seam
+    // row [1] #2 (2026-12-13 cluster 2 re-pin, rec-mxlw4ywv-0 — was row [1] #1,
+    // the gap's left edge, before the gap rendered the seam marker)
+    expect(j(envelopeOf(s).root)).toBe(j(jmp(num(5), jmp(powNode(sym('mm'), num(2)), null))));
+    expect(s.caret).toEqual(rowc([1], 2));
+    legal(s);
+    // BS#2: the pending null IS the deletable gap — one splice op, the one-cell
+    // remainder promotes, caret right of mm² (was: tail → D5 highlight one
+    // press early)
+    const d2 = decideBackspace(envelopeOf(s), s.caret);
+    expect(d2.kind).toBe('gap');
+    expect(d2.ops.length).toBe(1);
+    s = backspace(s);
+    expect(j(envelopeOf(s).root)).toBe(j(jmp(num(5), powNode(sym('mm'), num(2)))));
+    expect(s.caret).toEqual(rowc([], 2));
+    legal(s);
+    // BS#3: only now the D5 highlight arms (ops empty — nothing applied/logged)
+    const d3 = decideBackspace(envelopeOf(s), s.caret);
+    expect(d3.kind).toBe('highlight');
+    expect(d3.target).toEqual([1]);
+    expect(d3.ops.length).toBe(0);
+    // BS#4: the confirm deletes the pow with content → [5, null]; the freed
+    // caret is the gap's right-edge seam row [] #2 (2026-12-13 cluster 2 re-pin,
+    // rec-mxlw4ywv-0 — was "after the 5" tok [0] @1)
+    s = backspace(s, { highlighted: [1] });
+    expect(j(envelopeOf(s).root)).toBe(j(jmp(num(5), null)));
+    expect(s.caret).toEqual(rowc([], 2));
+    legal(s);
+    // BS#5: at the gap's right edge the gap itself deletes — the 5 promotes bare
+    s = backspace(s);
+    expect(j(envelopeOf(s).root)).toBe(j(num(5)));
+    legal(s);
+    // BS#6: the 5 dies → the empty formula
+    s = backspace(s);
+    expect(j(envelopeOf(s).root)).toBe('null');
+    expect(s.caret).toEqual({ kind: 'empty' });
+    legal(s);
+  });
+
+  it('mid-row gap: BS in a pending null with filled cells on both sides splices just the null', () => {
+    const s = backspace(at(jmp(powNode(sym('mm'), num(2)), null, sym('x')), rowc([], 1)));
+    expect(j(envelopeOf(s).root)).toBe(j(jmp(powNode(sym('mm'), num(2)), sym('x'))));
+    expect(s.caret).toEqual(tokc([1], 0)); // spliceLand: the following cell's left entry
+    legal(s);
+  });
+
+  it('end-of-row behind a trailing null: BS deletes the trailing null too', () => {
+    const s = backspace(at(jmp(num(5), jmp(powNode(sym('mm'), num(2)), null)), rowc([1], 2)));
+    expect(j(envelopeOf(s).root)).toBe(j(jmp(num(5), powNode(sym('mm'), num(2)))));
+    expect(s.caret).toEqual(rowc([], 2));
+    legal(s);
+  });
+
+  it('re-pinned 2026-12-13 cluster 2 (rec-mxlw4ywv-0): a null LEFT of the seam (filled right cell) is the gap\'s RIGHT edge — BS there deletes the gap (the old silent-noop guard is retired: the gap renders the seam marker since the Space-gap chunk)', () => {
+    const s0 = at(jmp(null, sym('x')), rowc([], 1));
+    const d = decideBackspace(envelopeOf(s0), rowc([], 1));
+    expect(d.kind).toBe('gap');
+    const s = backspace(s0);
+    expect(j(envelopeOf(s).root)).toBe(j(sym('x'))); // the one-cell remainder promotes
+    legal(s);
+  });
+});
+
+// ——— 2026-12-13 testlog cluster 2 (integral-testlog-cluster-2026-12-13T13-47-41-456Z) ———
+
+describe('2026-12-13 testlog cluster 2 — rec-mxlw4ywv-0: BS emptying an implicit-row cell lands at the gap\'s RIGHT-edge seam, and the gap is deletable from both edges', () => {
+  // mul[ab, cd] implicit, caret after the d — the recording's seq-0 state
+  const seed = () => jmp(sym('ab'), sym('cd'));
+
+  it('recording replay: BS → mul[ab,c]; BS → mul[ab,null] with the caret at the gap\'s right-edge seam row [] #2 (NOT tok [0] @2); the next BS deletes the gap itself', () => {
+    let s = backspace(at(seed(), tokc([1], 2)));
+    expect(j(envelopeOf(s).root)).toBe(j(jmp(sym('ab'), sym('c'))));
+    expect(s.caret).toEqual(tokc([1], 1));
+    s = backspace(s);
+    expect(j(envelopeOf(s).root)).toBe(j(jmp(sym('ab'), null)));
+    // the freed caret is the gap's RIGHT edge (the end seam paints at the seam
+    // marker's right edge since the Space-gap chunk) — not the left token's end
+    expect(s.caret).toEqual(rowc([], 2));
+    legal(s);
+    const d3 = decideBackspace(envelopeOf(s), s.caret);
+    expect(d3.kind).toBe('gap');
+    expect(d3.ops.length).toBe(1);
+    s = backspace(s); // the gap deletes; the one-cell remainder promotes
+    expect(j(envelopeOf(s).root)).toBe(j(sym('ab')));
+    expect(s.caret).toEqual(tokc([], 2));
+    legal(s);
+    s = backspace(s); // b peels char-wise
+    expect(j(envelopeOf(s).root)).toBe(j(sym('a')));
+    expect(s.caret).toEqual(tokc([], 1));
+    s = backspace(s); // a dies → the all-null root row dies → the empty formula
+    expect(j(envelopeOf(s).root)).toBe('null');
+    expect(s.caret).toEqual({ kind: 'empty' });
+    legal(s);
+  });
+
+  it('mid-row gap is deletable from BOTH edge seams: right edge (args[index-1] === null) and left edge (args[index] === null) splice the same null', () => {
+    const g = () => jmp(sym('a'), null, sym('b'));
+    let s = backspace(at(g(), rowc([], 2))); // right edge of the gap
+    expect(j(envelopeOf(s).root)).toBe(j(jmp(sym('a'), sym('b'))));
+    expect(s.caret).toEqual(tokc([1], 0)); // spliceLand: the following cell's left entry
+    legal(s);
+    s = backspace(at(g(), rowc([], 1))); // left edge of the gap (chunk-3 branch)
+    expect(j(envelopeOf(s).root)).toBe(j(jmp(sym('a'), sym('b'))));
+    expect(s.caret).toEqual(tokc([1], 0));
+    legal(s);
+  });
+
+  it('a leading null (gap at the row start) is deletable from its right edge too — the stale null-left noop guard is retired', () => {
+    const s = backspace(at(jmp(null, sym('x')), rowc([], 1)));
+    expect(j(envelopeOf(s).root)).toBe(j(sym('x')));
+    legal(s);
   });
 });

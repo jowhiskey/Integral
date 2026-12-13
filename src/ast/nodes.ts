@@ -344,15 +344,19 @@ export class OperatorNode extends MathNode {
    * separator glyphs; an ILLEGAL pair (OA-seam-family (2): not
    * implicitPairLegal — num-num S-098, sym-before-X, fn/unit-before-X)
    * renders the wide red seam marker between the two nodes; legal pairs
-   * render plain glyph-less spacing with no marker.
+   * render plain glyph-less spacing with no marker. A PENDING null cell
+   * adjacent to content carries the marker too (2026-12-13, rec-mxlslofl-8):
+   * the Space-created gap renders at keypress, not on the next input.
    */
   private rowTokens(): string {
     const sep = this.implicit ? '' : `<mo>${this.opDisplay()}</mo>`;
     let out = '';
     this.args.forEach((arg, i) => {
       const prev = i > 0 ? this.args[i - 1] : null;
-      if (this.implicit && prev !== null && arg !== null && !implicitPairLegal(prev, arg)) {
-        out += SEAM_MARKER;
+      if (this.implicit && i > 0) {
+        const illegal = prev !== null && arg !== null && !implicitPairLegal(prev, arg);
+        const pending = (prev !== null) !== (arg !== null); // exactly one side pending
+        if (illegal || pending) out += SEAM_MARKER;
       }
       if (i > 0) out += sep;
       out += this.bareMathml(arg);

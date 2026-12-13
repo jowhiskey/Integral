@@ -287,14 +287,22 @@ function isFlankable(node: NodeJson): boolean {
 }
 
 /** The bare-root border station (4a's lone-root stations): right for
- *  group/fn/frac/pow/root, left for group/fn/frac/root (the lone pow's
- *  before-station is retired, T-11); null otherwise. */
+ *  group/fn/frac/pow/root, left for group/fn/frac/root — except the lone
+ *  pow, whose before-station is retired (T-11) only while the base is a
+ *  BARE TOKEN: there the border paints exactly at the base token's offset 0
+ *  (the twin). A container/empty base owns a distinct pixel (left of `(`),
+ *  so the border station exists there (2026-12-13 testlog cluster 2,
+ *  rec-mxlwd403-2). Null otherwise. */
 function loneRootBorder(node: NodeJson, dir: Side): Caret | null {
   const t = node.type;
   if (dir === 'right') {
     return t === 'group' || t === 'fn' || t === 'frac' || t === 'pow' || t === 'root'
       ? { kind: 'node', path: [], side: 'right' }
       : null;
+  }
+  if (t === 'pow') {
+    const base = slotValue(node, 'base');
+    return base === null || !isTokenNode(base) ? { kind: 'node', path: [], side: 'left' } : null;
   }
   return t === 'group' || t === 'fn' || t === 'frac' || t === 'root'
     ? { kind: 'node', path: [], side: 'left' }
@@ -363,6 +371,15 @@ function cellFlank(env: Envelope, cellPath: Path, side: Side): Caret | null {
   const cell = nodeAt(env, cellPath);
   if (row === null || cell === null || !isFlankable(cell)) return null;
   if (!hasSeparatorAt(row, ref.index, side)) return null;
+  // OA-pow-base-flank, cell side (testlog rec-mxls8hvk-5, 2026-12-13): a pow
+  // cell's LEFT flank with a bare-token base paints exactly at the base
+  // token's offset 0 (the T-11 twin elimination) — the flank is skipped, the
+  // in-token edge stays. A container base keeps the flank: there the pow's
+  // left edge is a distinct pixel (the D5/typing seat).
+  if (side === 'left' && cell.type === 'pow') {
+    const base = slotValue(cell, 'base');
+    if (base !== null && isTokenNode(base)) return null;
+  }
   return { kind: 'node', path: cellPath, side };
 }
 
@@ -383,7 +400,16 @@ function containerExitFlank(env: Envelope, owner: NodeJson, ownerPath: Path, dir
   // stations, OA-fence-flank); an args cell only when its boundary glyph
   // zone exists (the mid-row flanks), else the climb continues.
   const ref = refOfPath(ownerPath);
-  if (ref.at === 'slot') return { kind: 'node', path: ownerPath, side: dir };
+  if (ref.at === 'slot') {
+    // OA-pow-base-flank (testlog rec-mxlrx7w5-2, 2026-12-13): the pow's
+    // base-slot flank is NOT a station — insertion there is contract-rejected
+    // by ruling (the rec-mxlk6c42-0 base-flank squeeze noops), so the exit
+    // flows on: → rides the base→exp edge into the exponent, ← climbs to the
+    // parent geography.
+    const parent = nodeAt(env, ref.path);
+    if (parent !== null && parent.type === 'pow' && ref.slot === 'base') return null;
+    return { kind: 'node', path: ownerPath, side: dir };
+  }
   return cellFlank(env, ownerPath, dir);
 }
 
