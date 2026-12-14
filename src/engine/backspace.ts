@@ -127,7 +127,7 @@ import {
   unitOf,
   withRefSet,
 } from './internal.js';
-import { edgeStation, entryStation, NAV_PROFILES, rowEndStation } from './nav.js';
+import { edgeStation, entryStation, isExplicitUnaryOp, NAV_PROFILES, rowEndStation } from './nav.js';
 
 import { applyOps, envelopeOf, type EditingState, type Op, type Position } from './ops.js';
 
@@ -1136,6 +1136,18 @@ function rowSeam(env: Envelope, rowPath: Path, index: number, station: Caret, ct
     if (index > 0 && index < args.length && args[index] !== null && args[index - 1] === null) {
       return glyphSplice(env, rowPath, index - 1, station); // a glyph right after a pending cell
     }
+    if (index === 0 && args.length > 0 && isExplicitUnaryOp(row)) {
+      // 2026-12-14 testlog flag seq 345: the unary row's LEAD GLYPH stands left
+      // of the row-start seam (`(−|□)` paints after the `-`), so BS there takes
+      // the glyph — never the group's open fence. Pending operand: the glyph
+      // splices away with its cell (the row dies); filled operand: the glyph
+      // goes and the operand promotes at the row's spot.
+      if (args[0] === null) return glyphSplice(env, rowPath, 0, station, 'left');
+      const ref = refOfPath(rowPath);
+      const after = withRefSet(env, ref, args[0] as NodeJson);
+      const to = promoteLanding(after, ref, args[0] as NodeJson, 'left');
+      return { kind: 'glyph', ops: [{ op: 'place', node: args[0] as NodeJson, at: replacePosOfRef(ref), to }], caret: to };
+    }
   }
 
   // The binding glyph at the station (D2/S-077 + the owner's B-15 ruling):
@@ -1750,6 +1762,12 @@ function forwardGap(env: Envelope, caret: Caret, ctx: { ctrl: boolean; units: Re
         return flipCloseFwd(env, rowRef.path, group, caret);
       }
     }
+    if (next >= args.length && rowRef.at === 'cell') {
+      // 2026-12-14 testlog flag seq 378: the caret's own row ends here, but the
+      // forward gap continues in the ANCESTOR row past this cell (`(−b|+√…)` —
+      // Del removes the `+` ahead, it does not no-op).
+      return forwardGapAscend(env, caret, rowRef);
+    }
     return delNoop(caret); // a pending cell / row end — the forward glyph mirror is unruled (named)
   }
   const target = args[next] as NodeJson;
@@ -1763,6 +1781,56 @@ function forwardGap(env: Envelope, caret: Caret, ctx: { ctrl: boolean; units: Re
   }
   if (ctx.ctrl) return delTokenDeath(env, [...ref.path, next], caret);
   return forwardText(env, target, [...ref.path, next], tokenText(target).slice(1), caret, ctx);
+}
+
+/** 2026-12-14 testlog flag seq 378 — the ancestor walk of forwardGap: the
+ *  caret at a cell's right edge whose own row ends there, but the visual gap
+ *  continues in the parent row past that cell. Ascend cell-by-cell: an
+ *  explicit ancestor op row with a filled next cell takes the OA-del-glyph
+ *  bond (the separator glyph ahead goes); an illegal implicit pair takes the
+ *  gap merge; a true content end of a closed fenced container (an fn row, or
+ *  a group's hosted child row) flips the movable close (OA-fence-flank). A
+ *  pending cell ahead, an fn mid-arguments (the comma is not a gap), or the
+ *  tree edge keep the named no-op. */
+function forwardGapAscend(env: Envelope, caret: Caret, startRef: Extract<Ref, { at: 'cell' }>): DeleteDecision {
+  let cellRef: Extract<Ref, { at: 'cell' }> = startRef;
+  for (;;) {
+    const row = nodeAt(env, cellRef.path) as NodeJson | null;
+    if (row === null || !isRowNode(row)) return delNoop(caret);
+    const args = rowArgs(row);
+    const next = cellRef.index + 1;
+    if (row.type === 'op') {
+      if (
+        rowIsImplicit(row) && next < args.length && args[next] !== null &&
+        !pairLegalJson(args[cellRef.index] as NodeJson, args[next] as NodeJson)
+      ) {
+        const merge = gapMerge(env, cellRef.path, next);
+        return merge !== null ? { kind: 'gap', ops: merge.ops, caret: merge.caret } : delNoop(caret);
+      }
+      if (!rowIsImplicit(row) && next < args.length && args[next] !== null) {
+        const bond = glyphBond(env, cellRef.path, cellRef.index);
+        return { kind: 'glyph', ops: bond.ops, caret: bond.caret };
+      }
+      if (next >= args.length) {
+        const rowRef = refOfPath(cellRef.path);
+        if (rowRef.at === 'slot' && rowRef.slot === 'child') {
+          const group = nodeAt(env, rowRef.path) as NodeJson;
+          if (group !== null && group.type === 'group' && isClosed(group)) {
+            return flipCloseFwd(env, rowRef.path, group, caret);
+          }
+        }
+        if (rowRef.at === 'cell') {
+          cellRef = rowRef;
+          continue;
+        }
+      }
+      return delNoop(caret); // a pending cell ahead / the tree edge: named no-op
+    }
+    if (row.type === 'fn' && next >= args.length && isClosed(row)) {
+      return flipCloseFwd(env, cellRef.path, row, caret);
+    }
+    return delNoop(caret); // an fn mid-arguments: the comma is not a deletable gap
+  }
 }
 
 /** Apply one forward Delete to the session (the ruled mirrors; the no-op

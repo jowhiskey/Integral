@@ -11,7 +11,10 @@
 // - empty          → left edge of the <math> element (the empty formula's caret).
 // - node           → left edge of the node's rendered extent (first..last fragment);
 //                    a `side: 'right'` border station (4a) anchors at the extent's
-//                    RIGHT edge (the whole-structure after-station).
+//                    RIGHT edge (the whole-structure after-station, shifted by
+//                    AFTER_STRUCTURE_SHIFT_PX); a `side: 'left'` flank whose left
+//                    edge is an open fence glyph pads BEFORE_FENCE_SHIFT_PX left
+//                    of the paren (OA-before-fence-shift, 2026-12-14).
 // - slot           → left edge of the <mi>□</mi> placeholder element (a valueless
 //                    unit renders no placeholder — its value slot anchors at
 //                    the label element instead).
@@ -52,6 +55,13 @@ export interface CaretAnchor {
  *  content end sharing the same horizontal space. Overlay anchor rule only —
  *  no engine state change. */
 export const AFTER_STRUCTURE_SHIFT_PX = 2;
+
+/** OA-before-fence-shift (2026-12-14 testlog flag seq 260): the LEFT flank
+ *  station of a fenced container whose left edge IS the open paren glyph (a
+ *  group) pads a small distance to the LEFT of the glyph — the caret never
+ *  paints view-blocked under the paren. Overlay anchor rule only — no engine
+ *  state change. The mirror of OA-after-structure-shift on the right side. */
+export const BEFORE_FENCE_SHIFT_PX = 2;
 
 // ——— OA-seam-caret-height (rework 4b-1) ———
 //
@@ -126,6 +136,16 @@ function seamAnchorElement(caret: Caret, spec: SeamAnchorSpec | null, rendered: 
   }
   void caret;
   return rendered.elementByPath.get(pathKey(spec.path)) ?? null;
+}
+
+/** The open fence glyph rendered for the container at `path` (a group/fn),
+ *  null when the node renders no open fence. */
+function openFenceAt(rendered: RenderedMath, path: Path): Element | null {
+  const key = pathKey(path);
+  for (const [el, f] of rendered.fenceGlyphs) {
+    if (f.side === 'open' && pathKey(f.path) === key) return el;
+  }
+  return null;
 }
 
 interface RectLike {
@@ -351,11 +371,22 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
       // offset-0-of-current exception).
       if (caret.side === 'left') {
         const anchorEl = seamAnchorElement(caret, seamAnchorSpec(env, caret), rendered);
+        // OA-before-fence-shift (2026-12-14 testlog flag seq 260): when the
+        // container's left edge IS the open fence glyph (a group), the flank
+        // caret pads LEFT of the paren instead of painting under it. A fence
+        // past the left edge (a fn's head leads) and fenceless containers
+        // keep the plain extent-left anchor.
+        let x = r.left;
+        const fence = openFenceAt(rendered, caret.path);
+        if (fence !== null) {
+          const f = rectOf(fence);
+          if (f.right > f.left && f.left <= r.left + 0.5) x = f.left - BEFORE_FENCE_SHIFT_PX;
+        }
         if (anchorEl !== null) {
           const g = rectOf(anchorEl);
-          return { x: r.left, y: g.top, height: g.height };
+          return { x, y: g.top, height: g.height };
         }
-        return { x: r.left, y: r.top, height: r.height };
+        return { x, y: r.top, height: r.height };
       }
       return { x: r.left, y: r.top, height: r.height };
     }

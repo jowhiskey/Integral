@@ -423,7 +423,7 @@ function textLikeEnd(node: NodeJson): boolean {
 /** An explicit (glyph-rendering) unary op row: its lead glyph stands at the
  *  row's LEFT border, so the border/exit-side seam of the parent row is a
  *  distinct visual spot from the row's content edge (2026-12-08 cluster). */
-function isExplicitUnaryOp(node: NodeJson): boolean {
+export function isExplicitUnaryOp(node: NodeJson): boolean {
   return node.type === 'op' && !isImplicitRow(node) && UNARY_OPS.has((node as { op: string }).op);
 }
 

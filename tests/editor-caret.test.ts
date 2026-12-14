@@ -10,7 +10,7 @@ import { fromJSON, toJSON, type Envelope } from '../src/ast/index.js';
 import type { Caret } from '../src/engine/index.js';
 import { caretAnchor, updateCaretOverlay } from '../src/editor/caret-overlay.js';
 import { EditorController } from '../src/editor/controller.js';
-import { buildMathML, caretKey } from '../src/editor/mathml-dom.js';
+import { buildMathML, caretKey, pathKey } from '../src/editor/mathml-dom.js';
 import { asDomRect, stubRects, type Rect } from './editor-support.js';
 
 afterEach(() => vi.restoreAllMocks());
@@ -296,5 +296,63 @@ describe('2026-11-13: glyph-aware token caret + empty-formula caret + focus-gate
     expect(caretDiv.style.display).toBe('block'); // focused: painted
     container.blur();
     expect(caretDiv.style.display).toBe('none'); // blurred: hidden again
+  });
+});
+
+// ——— 2026-12-14 testlog round (bucket-2, flag seq 260, rec ses-mxni3gbs-0) ———
+
+describe('2026-12-14 testlog (bucket-2, flag seq 260): the left flank of a fenced container paints LEFT of the open paren (padding)', () => {
+  const openFenceOf = (rendered: ReturnType<typeof buildMathML>, key: string): Element =>
+    [...rendered.fenceGlyphs.entries()].find(([, f]) => f.side === 'open' && pathKey(f.path) === key)![0];
+
+  it('node side=left on a mid-row group: x pads left of the open fence glyph (never under it); height from the left-adjacent separator; side=right keeps the after-structure shift', () => {
+    // 5 + (a) — the flagged shape (seq 260: node [1] side=left painted at x=37.4, view-blocked by the '(')
+    const env: Envelope = {
+      v: 1,
+      root: { type: 'op', op: 'add', args: [num(5), { type: 'group', parens: 'always', child: sym('a') }] },
+    };
+    const rendered = buildMathML(fromJSON(env), document);
+    const stub = stubRects();
+    stub.syncPath(rendered, {
+      '[]': { left: 0, top: 0, width: 60, height: 15 },
+      '[0]': { left: 0, top: 0, width: 8, height: 15 },
+      '[1]': { left: 37.4, top: 0, width: 20, height: 15 }, // the group mrow — its left edge IS the '('
+    });
+    stub.set(rendered.separatorBySeam.get('[]/1')!, { left: 20, top: 0, width: 6, height: 15 }); // the '+' glyph: the height anchor
+    stub.set(openFenceOf(rendered, '[1]'), { left: 37.4, top: 0, width: 4, height: 15 });
+    // red before the fix: x = 37.4 (under the paren); fixed: padded 2px left of the glyph
+    expect(caretAnchor(env, { kind: 'node', path: [1], side: 'left' }, rendered)).toEqual({ x: 35.4, y: 0, height: 15 });
+    // the right flank keeps the after-structure shift (unchanged pin)
+    expect(caretAnchor(env, { kind: 'node', path: [1], side: 'right' }, rendered)).toEqual({ x: 59.4, y: 0, height: 15 });
+  });
+
+  it('a fn left flank is NOT padded (the head name is the left edge; the open paren sits past it), and neither is a fenceless container (frac cell)', () => {
+    const envFn: Envelope = {
+      v: 1,
+      root: { type: 'op', op: 'add', args: [num(5), { type: 'fn', name: 'sin', args: [sym('a')] }] },
+    };
+    const rFn = buildMathML(fromJSON(envFn), document);
+    const stub = stubRects();
+    stub.syncPath(rFn, {
+      '[]': { left: 0, top: 0, width: 70, height: 15 },
+      '[0]': { left: 0, top: 0, width: 8, height: 15 },
+      '[1]': { left: 37, top: 0, width: 30, height: 15 }, // fn mrow: head 'sin' first, then '('
+    });
+    stub.set(rFn.separatorBySeam.get('[]/1')!, { left: 20, top: 0, width: 6, height: 15 });
+    stub.set(openFenceOf(rFn, '[1]'), { left: 50, top: 0, width: 4, height: 15 }); // past the head: not the left boundary
+    expect(caretAnchor(envFn, { kind: 'node', path: [1], side: 'left' }, rFn)).toEqual({ x: 37, y: 0, height: 15 });
+
+    const envFrac: Envelope = {
+      v: 1,
+      root: { type: 'op', op: 'add', args: [num(5), { type: 'frac', num: num(1), den: num(2) }] },
+    };
+    const rFrac = buildMathML(fromJSON(envFrac), document);
+    stub.syncPath(rFrac, {
+      '[]': { left: 0, top: 0, width: 70, height: 30 },
+      '[0]': { left: 0, top: 0, width: 8, height: 15 },
+      '[1]': { left: 37, top: 0, width: 12, height: 30 }, // frac mrow: no fence glyph at all
+    });
+    stub.set(rFrac.separatorBySeam.get('[]/1')!, { left: 20, top: 0, width: 6, height: 15 });
+    expect(caretAnchor(envFrac, { kind: 'node', path: [1], side: 'left' }, rFrac)).toEqual({ x: 37, y: 0, height: 15 });
   });
 });

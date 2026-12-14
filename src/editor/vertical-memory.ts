@@ -11,7 +11,10 @@
 // controller's full rebuilds:
 //   - WRITE: a vertical keypress that is about to move the caret OUT of a
 //     region stores the current position (in-token index included) in that
-//     region's entry. A vertical press that no-ops writes nothing.
+//     region's entry — EVERY enclosing region the press leaves stores it
+//     (a deep origin stores at every layer, so it retraces at each). A
+//     region counts as left when the target does not pass through it. A
+//     vertical press that no-ops writes nothing.
 //   - READ: a vertical keypress ARRIVING in a region uses the stored position
 //     when it still resolves in the current tree (caretResolvesIn-validated);
 //     stored wins over the structural default whenever it resolves. A stored
@@ -192,7 +195,16 @@ export function applyVerticalKey(env: Envelope, caret: Caret, dir: NavDir, mem: 
   if (target === null || sameCaret(target, caret)) return { caret, mem, fired: false };
   const next: VerticalMemory = new Map(mem);
   const from = regionOf(env, caret);
-  if (from !== null) next.set(regionKey(from), caret);
+  // 2026-12-14 testlog (flag seq 135): the press stores the caret in EVERY
+  // region it leaves — a from-region counts as left when the target's path
+  // does not pass through it (its key is not among the target's regions).
+  // Storing only the deepest region left a deep origin's outer layers
+  // unwritten, so the return press fell to the structural default instead of
+  // retracing (the flagged double station at the region content end).
+  const toKeys = new Set(verticalRegions(env, target, NAV_PROFILES).map(regionKey));
+  for (const region of verticalRegions(env, caret, NAV_PROFILES)) {
+    if (!toKeys.has(regionKey(region))) next.set(regionKey(region), caret);
+  }
   const to = regionOf(env, target);
   // OA-vmem-nesting (4b-1) + the M-17 fix (consolidated cleanup): on a
   // DESCENT the nesting chain is consulted FIRST — a remembered nested

@@ -313,6 +313,12 @@ function stationOf(env: Envelope, caret: Caret): Station {
           before: caret.side === 'left',
         };
       }
+      if (node.type === 'fence') {
+        // 2026-12-14 testlog (flag seq 480): a side-less node caret on a fence
+        // glyph paints IN FRONT of it (the closeKey landing) — typing pairs
+        // against the left edge; an operator never crosses the glyph.
+        return { kind: 'after', node, ref: refOfPath(caret.path), path: caret.path, before: true };
+      }
       if (isTokenNode(node)) {
         return { kind: 'tok', node, ref: refOfPath(caret.path), path: caret.path, offset: tokenText(node).length };
       }
@@ -1246,6 +1252,28 @@ function wrapAtSeam(ctx: Ctx, station: SeamStation, fn: OperatorFn): EditingStat
   const rowRef = refOfPath(path);
   const rowAt = replacePosOf(rowRef);
   const rowPath = pathOf(rowRef);
+  // 2026-12-14 testlog (flag seq 113): a non-multiply glyph wrapped at a seam of
+  // a row that sits as a MULTIPLY operand would nest an explicit multi-cell row
+  // inside the product — the contract gate rejects that (a defined silent
+  // noop). Lift the wrap out one level instead: the operator applies at the
+  // parent seam right after the nested cell (ascending again there if the
+  // parent is itself a multiply operand). A rebind-tail pair's cells are not
+  // operands (validation.ts), and `*` wraps stay legal — both keep the wrap.
+  if (fn !== 'multiply' && row.type === 'op' && rowRef.at === 'cell') {
+    const parent = nodeAt(ctx.env, rowRef.path);
+    if (
+      parent !== null && parent.type === 'op' && (parent as { op: string }).op === 'multiply' &&
+      !rebindTail(parent)
+    ) {
+      return opKey(ctx, {
+        kind: 'seam',
+        row: parent,
+        path: rowRef.path,
+        index: rowRef.index + 1,
+        args: rowArgs(parent),
+      }, fn);
+    }
+  }
   if (index === args.length) {
     return place(ctx, opRow(fn, [rowClone(row, args), null]), rowAt, { kind: 'row', path: rowPath, index: 1 });
   }
@@ -1268,8 +1296,17 @@ function wrapAtSeam(ctx: Ctx, station: SeamStation, fn: OperatorFn): EditingStat
   // 2026-12-08 dogfood cluster (rec-mxf2lmxk-2): the caret lands at the RIGHT
   // segment's left-entry station (OA-token-end) — the raw row seam paints at
   // that same spot (the seam IS the entry's twin), so the next arrow key
-  // would be a mechanical no-op.
-  const to = entryStation(withRefSet(ctx.env, rowRef, newRow), [...rowPath, 1], 'left') ?? { kind: 'row', path: rowPath, index: 1 };
+  // would be a mechanical no-op. 2026-12-14 testlog (flag seq 326): the twin
+  // holds only for fenceless content — when the right segment's left edge is a
+  // FENCED node (group/fn/fence), the entry station paints INSIDE the parens,
+  // a different spot from the seam, so the caret stays at the seam (5+|().
+  const env2 = withRefSet(ctx.env, rowRef, newRow);
+  const edge = edgeCell(env2, [...rowPath, 1], 'first');
+  const fencedEdge =
+    edge.node !== null && (edge.node.type === 'group' || edge.node.type === 'fn' || edge.node.type === 'fence');
+  const to = fencedEdge
+    ? { kind: 'row' as const, path: rowPath, index: 1 }
+    : entryStation(env2, [...rowPath, 1], 'left') ?? { kind: 'row' as const, path: rowPath, index: 1 };
   return place(ctx, newRow, rowAt, to);
 }
 
@@ -1406,8 +1443,20 @@ function closeKey(ctx: Ctx, station: Station): EditingState {
   if (unclosed !== null) return completeFence(ctx, unclosed);
   const fence: NodeJson = closeFenceToken;
   switch (station.kind) {
-    case 'void':
-      return place(ctx, fence, posOf(station.ref), { kind: 'node', path: pathOf(station.ref) });
+    case 'void': {
+      // 2026-12-14 testlog (flag seq 479): `)` filling a pending row cell lands
+      // the caret at the row seam BEHIND the new fence — matching every other
+      // closeKey branch (pairCaret / pairAgainst / spliceCell all rest behind
+      // the glyph); the old side-less node caret painted IN FRONT of the `)`.
+      // A root/slot void has no seam behind a lone fence, so it keeps the
+      // side-less node caret (a flank side is not a resolvable caret on a
+      // fence — caretResolvesIn guards sides to whole containers).
+      const ref = station.ref;
+      const to: Caret = ref.at === 'cell'
+        ? { kind: 'row', path: ref.path, index: ref.index + 1 }
+        : { kind: 'node', path: pathOf(ref) };
+      return place(ctx, fence, posOf(ref), to);
+    }
     case 'tok':
       return juxtaposeToken(ctx, station, fence, juxtaposeSide(station.offset, stationText(station).length));
     case 'after':
@@ -1489,6 +1538,18 @@ function spaceKey(ctx: Ctx, station: Station): EditingState {
       // value, sub labels, slot contents) keeps the armed boundary.
       if (ref.at === 'slot') return armed(ctx); // slot token edge: arm the boundary — never logged
       if (ref.at === 'root') {
+        return offset === 0
+          ? place(ctx, implicitPair(null, node), replacePosOf(ref), { kind: 'row', path: pathOf(ref), index: 1 }, { structural: true })
+          : place(ctx, implicitPair(node, null), replacePosOf(ref), { kind: 'row', path: pathOf(ref), index: 2 }, { structural: true });
+      }
+      // 2026-12-14 testlog (flag seq 439): in an EXPLICIT row (op glyphs / fn
+      // commas) a spliced null cell would render as the row glyph's pending
+      // operand — a "plus", not a red gap. The gap belongs INSIDE the edge
+      // cell: the token wraps into an implicit pair with the null on the caret
+      // side, caret at the pair's gap right-end seam (one logged structural
+      // op, same as the root case).
+      const row = nodeAt(ctx.env, ref.path);
+      if (row !== null && isRowNode(row) && !rowImplicit(row)) {
         return offset === 0
           ? place(ctx, implicitPair(null, node), replacePosOf(ref), { kind: 'row', path: pathOf(ref), index: 1 }, { structural: true })
           : place(ctx, implicitPair(node, null), replacePosOf(ref), { kind: 'row', path: pathOf(ref), index: 2 }, { structural: true });

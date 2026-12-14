@@ -1155,3 +1155,38 @@ describe('2026-12-14 testlog W51 flag seq 256 — the death-created gap in an im
     legal(s);
   });
 });
+
+// ——— 2026-12-14 testlog W51 flag seq 345 (chunk C): BS at the row-start seam
+// of an explicit UNARY row takes the lead glyph (it stands left of the seam),
+// never the container’s open fence ———
+
+describe('2026-12-14 testlog W51 flag seq 345 — BS at a unary row’s start seam deletes the lead glyph, not the open fence', () => {
+  it('recording seq 344→345: `5 + (−|□)` (group close:false), caret row ["num",1,"child"] #0 — the `-` glyph dies with its pending cell: the child becomes the □, the caret rests at the child slot', () => {
+    const seed = frac(op('add', num(5), group(op('unaryMinus', null), false)), op('multiply', num(2), sym('a')));
+    const c = rowc(['num', 1, 'child'], 0);
+    expect(decideBackspace(envelopeOf(at(seed, c)), c).kind).toBe('glyph');
+    const s = backspace(at(seed, c));
+    expect(j(envelopeOf(s).root)).toBe(j(frac(op('add', num(5), group(null, false)), op('multiply', num(2), sym('a')))));
+    expect(s.caret).toEqual(slot(['num', 1], 'child'));
+    legal(s);
+  });
+
+  it('the filled-operand twin: `(−|b)` at the row-start seam — the glyph goes and b promotes into the child, the caret at b’s left entry', () => {
+    const seed = frac(op('add', num(5), group(op('unaryMinus', sym('b')), false)), op('multiply', num(2), sym('a')));
+    const c = rowc(['num', 1, 'child'], 0);
+    const s = backspace(at(seed, c));
+    expect(j(envelopeOf(s).root)).toBe(j(frac(op('add', num(5), group(sym('b'), false)), op('multiply', num(2), sym('a')))));
+    expect(s.caret).toEqual(tokc(['num', 1, 'child'], 0));
+    legal(s);
+  });
+
+  it('guards: a BINARY op row at the start seam keeps the old readings (group child → the open fence goes; a pending first cell of a binary row is not the prefix case); a bare-root unary[null] still dies with its glyph (the empty formula)', () => {
+    const g = frac(op('add', num(5), group(op('add', null, sym('b')), false)), op('multiply', num(2), sym('a')));
+    const gc = rowc(['num', 1, 'child'], 0);
+    expect(decideBackspace(envelopeOf(at(g, gc)), gc).kind).toBe('open-fence');
+    const s = backspace(at(op('unaryMinus', null), rowc([], 0)));
+    expect(j(envelopeOf(s).root)).toBe(j(null));
+    expect(s.caret).toEqual({ kind: 'empty' });
+    legal(s);
+  });
+});

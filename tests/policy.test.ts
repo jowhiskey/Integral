@@ -365,16 +365,19 @@ describe('2026-12-13 testlog cluster — rec-mxlslofl-8: Space creates the gap A
     legal(st);
   });
 
-  it('row-cell token edge: `a+b|` + Space → add[a, b, null] (row-level splice), caret row#3; the next letter fills', () => {
-    let st = typeToken(at(op('add', sym('a'), sym('b')), tokc([1], 1)), space);
-    expectTree(st, op('add', sym('a'), sym('b'), null));
+  it('row-cell token edge in an IMPLICIT row: `5x|` + Space → multiply[5, x, null] (row-level splice), caret row#3; the next letter fills', () => {
+    let st = typeToken(at(imp(num(5), sym('x')), tokc([1], 1)), space);
+    expectTree(st, imp(num(5), sym('x'), null));
     expect(st.caret).toEqual(rowc([], 3));
     legal(st);
     st = typeToken(st, s('c'));
-    expectTree(st, op('add', sym('a'), sym('b'), sym('c')));
+    expectTree(st, imp(num(5), sym('x'), sym('c')));
     expect(st.caret).toEqual(tokc([2], 1));
     legal(st);
   });
+  // Amended 2026-12-14 (flag seq 439): in an EXPLICIT row the gap wraps the
+  // edge cell into an implicit pair — a spliced null would render as the
+  // glyph's pending operand. Pinned in the chunk D describe below.
 
   it('seam station: Space splices a pending null at the seam (the legal pair’s edge twin redirects to the same splice)', () => {
     let st = typeToken(at(imp(num(5), sym('x')), rowc([], 1)), space);
@@ -1312,5 +1315,175 @@ describe('operator glyph sanity', () => {
       const state = typeSeq([s('a'), token]);
       expect((tree(state) as unknown as { op: string }).op).toBe(name);
     }
+  });
+});
+
+// ——— 2026-12-14 testlog chunk B (flags seq 326 / 480, session ses-mxni3gbs-0) ———
+
+describe('2026-12-14 testlog chunk B — an operator at a fenced seam never dives inside the parens', () => {
+  it('flag seq 326: `5|(` + `+` in an implicit pair converts the row but keeps the caret at the outer seam 5+|(', () => {
+    // the seq-325 shape: num row = add[ imp[5, (b)], □ ], caret at the 5's in-token end
+    const root = op('add', imp(num(5), group(sym('b'))), null);
+    const state = typeToken(at(root, tokc([0, 0], 1)), plus);
+    expectTree(state, op('add', op('add', num(5), group(sym('b'))), null));
+    expect(state.caret).toEqual(rowc([0], 1)); // 5+|( — NOT row [0,1,'child'] 0 inside the parens
+    legal(state);
+  });
+
+  it('root-row twin: imp[5, (b)] + `+` after the 5 → add[5, (b)] with caret at row [] index 1', () => {
+    const state = typeToken(at(imp(num(5), group(sym('b'))), tokc([0], 1)), plus);
+    expectTree(state, op('add', num(5), group(sym('b'))));
+    expect(state.caret).toEqual(rowc([], 1));
+    legal(state);
+  });
+
+  it('guard: a plain-token right segment keeps the entry-station landing (OA-token-end twin of the seam)', () => {
+    const state = typeToken(at(imp(num(5), sym('x')), tokc([0], 1)), plus);
+    expectTree(state, op('add', num(5), sym('x')));
+    expect(state.caret).toEqual(tokc([1], 0));
+    legal(state);
+  });
+
+  it('flag seq 480 (amended by chunk E / flag seq 479): `)` now lands BEHIND the fence, so the follow-up `+` extends the flat row after it', () => {
+    // seq 478→479: den = add[2, □], caret row ['den'] 1, `)` → den = add[2, )], caret row ['den'] 2 (chunk E)
+    const root = frac(group(op('add', sym('a'), sym('b')), false), op('add', num(2), null));
+    const s1 = typeToken(at(root, rowc(['den'], 1)), close);
+    expectTree(s1, frac(group(op('add', sym('a'), sym('b')), false), op('add', num(2), fence())));
+    expect(s1.caret).toEqual(rowc(['den'], 2));
+    legal(s1);
+    // seq 480: caret behind `)` + `+` → the flat same-op splice after the fence — add[2, ), □]
+    const s2 = typeToken(s1, plus);
+    expectTree(s2, frac(group(op('add', sym('a'), sym('b')), false), op('add', num(2), fence(), null)));
+    expect(s2.caret).toEqual(rowc(['den'], 2));
+    legal(s2);
+  });
+
+  it('guard: `+` at the ROW seam in front of a fence cell still extends the flat same-op row', () => {
+    const state = typeToken(at(op('add', num(2), fence()), rowc([], 1)), plus);
+    expectTree(state, op('add', num(2), null, fence()));
+    expect(state.caret).toEqual(rowc([], 2));
+    legal(state);
+  });
+});
+
+// ——— 2026-12-14 testlog chunk E (flags seq 479 / 113) ———
+
+describe('2026-12-14 testlog chunk E — `)` lands BEHIND the new fence; an operator in front of a multiply-nested fence lifts out instead of gate-nooping', () => {
+  // the recorded seq-478 state: num = (a+b without its close, den = 2+|□
+  const seed479 = (): NodeJson => frac(group(op('add', sym('a'), sym('b')), false), op('add', num(2), null));
+
+  it('flag seq 479: `)` filling a pending cell lands at the row seam BEHIND the fence (row [\'den\'] 2), one logged op', () => {
+    const s1 = typeToken(at(seed479(), rowc(['den'], 1)), close);
+    expectTree(s1, frac(group(op('add', sym('a'), sym('b')), false), op('add', num(2), fence())));
+    expect(s1.caret).toEqual(rowc(['den'], 2)); // BEHIND the parens — not node ['den',1] in front of them
+    expect(s1.log.length).toBe(1);
+    legal(s1);
+    // seq 480 follow-through: with the caret behind, `+` extends the flat row after the fence — consistent
+    const s2 = typeToken(s1, plus);
+    expectTree(s2, frac(group(op('add', sym('a'), sym('b')), false), op('add', num(2), fence(), null)));
+    expect(s2.caret).toEqual(rowc(['den'], 2));
+    legal(s2);
+  });
+
+  it('void landings at root and in a slot keep the side-less node caret (no seam exists behind a lone fence)', () => {
+    const fromEmpty = typeSeq([close]);
+    expectTree(fromEmpty, fence());
+    expect(fromEmpty.caret).toEqual(node([]));
+    legal(fromEmpty);
+    const inSlot = typeToken(at(frac(group(op('add', sym('a'), sym('b')), false), null), slotc([], 'den')), close);
+    expectTree(inSlot, frac(group(op('add', sym('a'), sym('b')), false), fence()));
+    expect(inSlot.caret).toEqual(node(['den']));
+    legal(inSlot);
+  });
+
+  it('chunk B ruling kept: a side-less node caret ON a fence reached by navigation still reads as the LEFT edge', () => {
+    // `+` at node [1] of add[2, )] pairs in front of the `)` — add[2, add[□, )]], never add[2, add[), □]]
+    const st = typeToken(at(op('add', num(2), fence()), node([1])), plus);
+    expectTree(st, op('add', num(2), op('add', null, fence())));
+    expect(st.caret).toEqual(rowc([1], 1));
+    legal(st);
+  });
+
+  // the recorded seq-101/112 shape: den = add[a, imp[imp[5, )]]], caret node ['den',1,0,1]
+  const seed113 = (): NodeJson =>
+    frac(group(op('add', num(5), sym('x')), false), op('add', sym('a'), imp(imp(num(5), fence()))));
+
+  it('flag seq 113: `+` at the side-less node caret on `)` nested in implicit rows lifts the wrap out of the multiply — no gate noop', () => {
+    const st = typeToken(at(seed113(), node(['den', 1, 0, 1])), plus);
+    expectTree(st, frac(group(op('add', num(5), sym('x')), false), op('add', sym('a'), op('add', imp(imp(num(5), fence())), null))));
+    expect(st.caret).toEqual(rowc(['den', 1], 1));
+    expect(st.log.length).toBe(1);
+    legal(st);
+  });
+
+  it('seam twin: `+` at row [\'den\',1,0] 1 (between 5 and `)`) takes the same lift-out', () => {
+    const st = typeToken(at(seed113(), rowc(['den', 1, 0], 1)), plus);
+    expectTree(st, frac(group(op('add', num(5), sym('x')), false), op('add', sym('a'), op('add', imp(imp(num(5), fence())), null))));
+    expect(st.caret).toEqual(rowc(['den', 1], 1));
+    legal(st);
+  });
+
+  it('guards: `*` at the same station still wraps in place (multiply rows stay legal multiply operands); root-level `5|)` + `+` keeps add[5, )]', () => {
+    const st = typeToken(at(seed113(), node(['den', 1, 0, 1])), times);
+    expectTree(st, frac(group(op('add', num(5), sym('x')), false), op('add', sym('a'), imp(op('multiply', num(5), fence())))));
+    expect(st.caret).toEqual(rowc(['den', 1, 0], 1));
+    legal(st);
+    const r = typeToken(at(imp(num(5), fence()), node([1])), plus);
+    expectTree(r, op('add', num(5), fence()));
+    expect(r.caret).toEqual(rowc([], 1));
+    legal(r);
+  });
+});
+
+describe('2026-12-14 testlog chunk D — flag seq 439: Space at a token edge in an EXPLICIT row wraps the edge cell into an implicit pair (red gap), never a glyph pending operand', () => {
+  // the recorded seq-438 state: frac( (−b+what), 2·a ), caret at the end of `what`
+  // (cell 1 of the explicit add row inside the group)
+  const seed439 = (): NodeJson =>
+    frac(group(op('add', op('unaryMinus', sym('b')), sym('what'))), op('multiply', num(2), sym('a')));
+
+  it('flag seq 439: Space at `what|` in the explicit add row → add[−b, what·□], caret at the pair gap right end (row [num,child,1] 2), one logged op, red seam renders', () => {
+    const st = typeToken(at(seed439(), tokc(['num', 'child', 1], 4)), space);
+    expectTree(st, frac(group(op('add', op('unaryMinus', sym('b')), imp(sym('what'), null))), op('multiply', num(2), sym('a'))));
+    expect(st.caret).toEqual(rowc(['num', 'child', 1], 2));
+    expect(st.log.length).toBe(1);
+    legal(st);
+    expect(toMathML(fromJSON(envelopeOf(st))!)).toContain('integral-seam');
+    // the next letters fill the gap — `is` juxtaposes, it does NOT become a `+` operand
+    const s1 = typeToken(st, s('i'));
+    expectTree(s1, frac(group(op('add', op('unaryMinus', sym('b')), imp(sym('what'), sym('i')))), op('multiply', num(2), sym('a'))));
+    expect(s1.caret).toEqual(tokc(['num', 'child', 1, 1], 1));
+    legal(s1);
+  });
+
+  it('offset-0 twin in an explicit row: `a+|b` + Space → add[a, □·b], caret row [1] 1; the next letter fills the leading gap', () => {
+    const st = typeToken(at(op('add', sym('a'), sym('b')), tokc([1], 0)), space);
+    expectTree(st, op('add', sym('a'), imp(null, sym('b'))));
+    expect(st.caret).toEqual(rowc([1], 1));
+    legal(st);
+    const s1 = typeToken(st, s('c'));
+    expectTree(s1, op('add', sym('a'), imp(sym('c'), sym('b'))));
+    expect(s1.caret).toEqual(tokc([1, 0], 1));
+    legal(s1);
+  });
+
+  it('fn row: Space at the arg token edge wraps the arg — f[x·□], not a comma pending argument', () => {
+    const st = typeToken(at(fn('f', [sym('x')]), tokc([0], 1)), space);
+    expectTree(st, fn('f', [imp(sym('x'), null)]));
+    expect(st.caret).toEqual(rowc([0], 2));
+    legal(st);
+  });
+
+  it('guards: an IMPLICIT row cell edge still splices the null at row level; a seam station unchanged; a slot token edge still arms', () => {
+    const impl = typeToken(at(imp(num(5), sym('x')), tokc([1], 1)), space);
+    expectTree(impl, imp(num(5), sym('x'), null));
+    expect(impl.caret).toEqual(rowc([], 3));
+    legal(impl);
+    const seam = typeToken(at(imp(num(5), sym('x')), rowc([], 1)), space);
+    expectTree(seam, imp(num(5), null, sym('x')));
+    expect(seam.caret).toEqual(rowc([], 2));
+    legal(seam);
+    const inSlot = typeToken(at(frac(sym('a'), num(2)), tokc(['num'], 1)), space);
+    expect(inSlot.log.length).toBe(0);
+    expect((inSlot.caret as { boundary?: true }).boundary).toBe(true);
   });
 });

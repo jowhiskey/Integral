@@ -289,3 +289,52 @@ describe('OA-promote-border — a flankable structure promoted to a bare root/sl
     legal(state);
   });
 });
+
+// ——— 2026-12-14 testlog W51 flag seq 378 (chunk C): Del at a token’s right
+// edge whose own row ends there ascends to the ANCESTOR row — the separator
+// glyph ahead goes (the forward mirror of BS’s left-consume) ———
+
+describe('2026-12-14 testlog W51 flag seq 378 — forward Delete ascends past the caret’s own row end to the ancestor row’s glyph', () => {
+  const radicand = op(
+    'add',
+    { type: 'pow', base: sym('b'), exp: num(2) },
+    op('unaryMinus', op('multiply', num(4), op('multiply', sym('a'), sym('c')))),
+  );
+  const sqrt = { type: 'root', radicand } as unknown;
+  const seed = () => frac(group(op('add', op('unaryMinus', sym('b')), sqrt)), op('multiply', num(2), sym('a')));
+
+  it('recording seq 374→378: `(−b|+√…)` caret after b (token ["num","child",0,0] #1) — Del removes the `+` binding glyph: the cells bond into an implicit pair, the caret rests at the bond’s right edge (rec-mwcmhuyq-2)', () => {
+    const c = tokc(['num', 'child', 0, 0], 1);
+    expect(decideDelete(envOf(seed()), c).kind).toBe('glyph');
+    const s = forwardDelete(at(seed(), c));
+    expect(j(envelopeOf(s).root)).toBe(j(frac(group(jmp(op('unaryMinus', sym('b')), sqrt)), op('multiply', num(2), sym('a')))));
+    expect(s.caret).toEqual(rowc(['num', 'child'], 1));
+    legal(s);
+  });
+
+  it('the ascent crosses nested op rows: x + (−b)·c — caret after b, Del bonds the mul row’s cells (`·` glyph ahead goes)', () => {
+    const seed2 = op('add', sym('x'), op('multiply', op('unaryMinus', sym('b')), sym('c')));
+    const c = tokc([1, 0, 0], 1);
+    const s = forwardDelete(at(seed2, c));
+    expect(j(envelopeOf(s).root)).toBe(j(op('add', sym('x'), jmp(op('unaryMinus', sym('b')), sym('c')))));
+    expect(s.caret).toEqual(tokc([1, 1], 0)); // the bond’s right cell is a token: its offset 0 (rec-mwcmhuyq-2)
+    legal(s);
+  });
+
+  it('guards: an fn mid-arguments keeps the named no-op (the comma is not a gap); a pending cell ahead in the ancestor row keeps the no-op; a true content end reached by ascent flips the closed group’s fence (OA-fence-flank)', () => {
+    // sin(a+b, c): caret after b — the comma-crossing mirror does NOT fire through the ascent
+    const fnSeed = fn('sin', [op('add', sym('a'), sym('b')), sym('c')]);
+    expect(decideDelete(envOf(fnSeed), tokc([0, 1], 1)).kind).toBe('noop');
+    // (−b + □) closed: a dangling glyph ahead in the ancestor row — no fence flip, named no-op
+    const pendSeed = frac(group(op('add', op('unaryMinus', sym('b')), null)), op('multiply', num(2), sym('a')));
+    expect(decideDelete(envOf(pendSeed), tokc(['num', 'child', 0, 0], 1)).kind).toBe('noop');
+    // (−b) closed, caret after b: the ascent reaches the child row’s end → the close fence flips
+    const endSeed = frac(group(op('unaryMinus', sym('b'))), op('multiply', num(2), sym('a')));
+    const c = tokc(['num', 'child', 0], 1);
+    const d = decideDelete(envOf(endSeed), c);
+    expect(d.kind).toBe('close-fence');
+    const s = forwardDelete(at(endSeed, c));
+    expect(j(envelopeOf(s).root)).toBe(j(frac({ type: 'group', parens: 'always', child: op('unaryMinus', sym('b')), close: false }, op('multiply', num(2), sym('a')))));
+    legal(s);
+  });
+});

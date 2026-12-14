@@ -139,3 +139,98 @@ describe('applyVerticalKey V2: write on leave, read on arrival, nothing cleared'
     expect(res.mem.get(NUM_KEY)).toEqual(node(['num', 0]));
   });
 });
+
+// 2026-12-14 testlog round (bucket-1, flag seq 135, rec ses-mxni3gbs-0): a
+// vertical press whose origin sits DEEP inside nested vertical regions stores
+// the caret in EVERY region it leaves (not only the deepest), so the return
+// press retraces to the deep origin instead of the structural default.
+describe('2026-12-14 testlog (bucket-1, flag seq 135): deep-origin stores at every exited layer', () => {
+  // Case R-01: frac( (−b + √(b² − 4ac)) , 2a )
+  const R01 = {
+    type: 'frac',
+    num: {
+      type: 'group',
+      parens: 'always',
+      child: {
+        type: 'op',
+        op: 'add',
+        args: [
+          { type: 'op', op: 'unaryMinus', args: [{ type: 'sym', name: 'b' }] },
+          {
+            type: 'root',
+            radicand: {
+              type: 'op',
+              op: 'add',
+              args: [
+                { type: 'pow', base: { type: 'sym', name: 'b' }, exp: { type: 'num', value: 2 } },
+                {
+                  type: 'op',
+                  op: 'unaryMinus',
+                  args: [
+                    {
+                      type: 'op',
+                      op: 'multiply',
+                      args: [
+                        { type: 'num', value: 4 },
+                        { type: 'op', op: 'multiply', args: [{ type: 'sym', name: 'a' }, { type: 'sym', name: 'c' }] },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    den: { type: 'op', op: 'multiply', args: [{ type: 'num', value: 2 }, { type: 'sym', name: 'a' }] },
+  };
+  const env = envOf(R01);
+  // the seq-133 caret: a leaf deep inside the root's radicand, inside the group, inside the frac num
+  const DEEP = token(['num', 'child', 1, 'radicand', 1, 0, 0], 0);
+
+  it('a descent from the deep leaf stores the caret in EVERY region it leaves — the radicand layer AND the frac num layer', () => {
+    const res = applyVerticalKey(env, DEEP, 'down', new Map());
+    expect(j(res.caret)).toBe(j(token(['den', 1], 1))); // seq 134: the structural den content end
+    expect(j(res.mem.get(regionKey({ parentPath: ['num', 'child', 1], slot: 'radicand' })))).toBe(j(DEEP));
+    // red before the fix: the frac num layer was never written from a deep origin
+    expect(j(res.mem.get(regionKey({ parentPath: [], slot: 'num' })))).toBe(j(DEEP));
+  });
+
+  it('the return ArrowUp retraces to the deep origin (flag seq 135) instead of the structural row seam (the flagged double station)', () => {
+    let res = applyVerticalKey(env, DEEP, 'down', new Map());
+    res = applyVerticalKey(env, res.caret, 'up', res.mem);
+    expect(res.fired).toBe(true);
+    expect(j(res.caret)).toBe(j(DEEP)); // was: row(['num','child'], 2) — the flagged illegal double station
+  });
+
+  it('ping-pong keeps retracing: each descent re-stores the deep origin, each return lands on it', () => {
+    let mem: VerticalMemory = new Map();
+    let caret = DEEP;
+    for (let i = 0; i < 3; i += 1) {
+      let res = applyVerticalKey(env, caret, 'down', mem);
+      mem = res.mem;
+      caret = res.caret;
+      res = applyVerticalKey(env, caret, 'up', mem);
+      mem = res.mem;
+      caret = res.caret;
+      expect(res.fired).toBe(true);
+      expect(j(caret)).toBe(j(DEEP));
+    }
+  });
+
+  it('a region the press does NOT leave keeps its own store (a move within the outer region does not overwrite the outer layer)', () => {
+    // nested frac in the den: down from the inner den leaf arrives in the inner num —
+    // the OUTER den layer must not be re-stored (the target still sits inside it)
+    const nested = envOf({
+      type: 'frac',
+      num: num(1),
+      den: { type: 'frac', num: num(2), den: { type: 'op', op: 'multiply', args: [num(3), sym('x')] } },
+    });
+    const OUTER_DEN = regionKey({ parentPath: [], slot: 'den' });
+    const mem: VerticalMemory = new Map([[OUTER_DEN, node(['den'])]]);
+    const innerDenLeaf = token(['den', 'den', 1], 1);
+    const res = applyVerticalKey(nested, innerDenLeaf, 'up', mem);
+    expect(res.mem.get(OUTER_DEN)).toEqual(node(['den'])); // untouched
+  });
+});
