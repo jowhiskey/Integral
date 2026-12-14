@@ -291,6 +291,26 @@
         white-space: nowrap;
         overflow-x: auto;
       }
+      /* Live engine no-op pill (dogfood loop v2, chunk F): 'rule' amber with the
+         rule id, 'gate' a distinct red-orange — the contract-gate class. */
+      .noop-pill {
+        font-family: ui-monospace, monospace;
+        font-size: 0.72em;
+        border-radius: 4px;
+        padding: 0.1em 0.4em;
+        white-space: nowrap;
+        overflow-x: auto;
+      }
+      .noop-pill.rule {
+        color: #7a5b00;
+        background: #fff6d5;
+        border: 1px solid #ecd9a0;
+      }
+      .noop-pill.gate {
+        color: #a33;
+        background: #ffe4d6;
+        border: 1px solid #f0b090;
+      }
       .entries-label {
         margin-top: 0.2em;
       }
@@ -459,6 +479,9 @@
       }
       .entry-detail .d.rej {
         color: #a33;
+      }
+      .entry-detail .d.noop {
+        color: #a60;
       }
       .entry-detail .d.cmt {
         color: #357;

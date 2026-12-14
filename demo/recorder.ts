@@ -496,7 +496,8 @@ export class Recorder {
   }
 
   /** The engine swallow point reports its noop classification here (the demo
-   *  installs the classifier); the tag rides the in-flight input's entry. */
+   *  installs the classifier); the tag rides the in-flight input's entry, and
+   *  gate/silent tags additionally auto-flag the continuous session at flush. */
   noteNoop(tag: NoopTag): void {
     this.pendingNoop = tag;
   }
@@ -639,14 +640,16 @@ export class Recorder {
   private flush(): void {
     const pending = this.pending;
     if (pending === null) return;
+    // The noop tag rides the in-flight input's entry; consumed here even when
+    // nothing is being recorded (dropped instead of leaking into a later entry).
+    const noop = this.pendingNoop;
+    this.pendingNoop = null;
     if (this.recording === null && this.cont === null) return;
     this.pending = null;
     const ctl = this.getController();
     if (ctl === null) return;
     const snap = this.sample(ctl);
     const rejection = this.readRejection(pending, ctl);
-    const noop = this.pendingNoop;
-    this.pendingNoop = null;
     const anchor = pending.input.kind === 'case-load' || pending.input.kind === 'commit';
     const header = {
       t: pending.t,
@@ -669,6 +672,12 @@ export class Recorder {
       this.contSnap = snap;
       this.outbox.push(entry);
       this.scheduleFlush();
+      // gate/silent no-ops auto-flag the continuous session at THIS entry's seq
+      // (the entry was just pushed, so flag()'s seq lands exactly on it):
+      // "the user did something and nothing happened" is the reportable class.
+      if (noop !== null && (noop.cls === 'gate' || noop.cls === 'silent')) {
+        this.flag(`auto-noop ${noop.cls}${noop.rule !== undefined ? ` ${noop.rule}` : ''}`);
+      }
     }
     this.persist();
     this.onChange?.();

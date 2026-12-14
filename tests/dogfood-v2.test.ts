@@ -5,8 +5,9 @@
 // inside the flush callback), replay anchors (session-open / commit / case-load
 // full snapshots), flags, import-as-pre-flagged-windows, and the batch schema.
 // Chunk C: flag hotkey (Ctrl+Alt+F) + flag inbox UI. Chunk D: step inspector —
-// snapshot-only review + input lock + jump-to-HEAD. Remaining: triage
-// pipeline, engine noop classification.
+// snapshot-only review + input lock + jump-to-HEAD. Chunk E: triage pipeline
+// (scripts/). Chunk F: engine noop classification (src/engine/noop.ts) wired
+// into the demo — pill + auto-flag on gate/silent + the entry noop tag.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, unmount } from 'svelte';
@@ -527,6 +528,118 @@ describe('dogfood v2 chunk D — step inspector: snapshot-only review + input lo
     press(editor, '8'); // caret token@3 (end of 507) → 5078
     await tick();
     expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 5078 } });
+    await unmount(app as never);
+  });
+});
+
+describe('dogfood v2 chunk F — engine noop classification in the demo (pill + auto-flag + entry tag)', () => {
+  /** add[5, x^2] — the pow base token's right edge rejects `+` at the contract gate. */
+  const addPowEnvelope = {
+    v: 1,
+    root: {
+      type: 'op',
+      op: 'add',
+      args: [
+        { type: 'num', value: 5 },
+        { type: 'pow', base: { type: 'sym', name: 'x' }, exp: { type: 'num', value: 2 } },
+      ],
+    },
+  } as const;
+
+  it('gate no-op (`+` at the pow base flank): pill with the gate code, the entry is tagged, and an auto-flag lands on exactly that seq', async () => {
+    const { target, app } = mountApp();
+    await tick();
+    const editor = editorOf(target);
+    editor.focus();
+    const rec = app.getRecorder()!;
+    const mock = mockFetch(rec);
+    app.getController()!.reset(addPowEnvelope, { kind: 'token', path: [1, 'base'], index: 1 });
+    press(editor, '+');
+    const ses = rec.continuousSession()!;
+    const entry = ses.entries[ses.entries.length - 1];
+    expect((entry.input as { key?: string }).key).toBe('+');
+    expect(entry.noop).toEqual({ cls: 'gate', rule: 'contract-rejected' });
+    // auto-flag on the continuous session at the tagged entry's seq
+    const flags = rec.listFlags();
+    expect(flags.length).toBe(1);
+    expect(flags[0].seq).toBe(entry.seq);
+    expect(flags[0].comment).toBe('auto-noop gate contract-rejected');
+    // the transient pill next to the rejection readout
+    await waitFor(() => target.querySelector('[data-noop-pill]') !== null);
+    const pill = target.querySelector('[data-noop-pill]') as HTMLElement;
+    expect(pill.classList.contains('gate')).toBe(true);
+    expect(pill.textContent).toContain('gate');
+    expect(pill.textContent).toContain('contract-rejected');
+    // the flushed batch carries both the tagged entry and the auto-flag
+    await rec.flushNow();
+    const sentEntries = mock.calls.flatMap((c) => parseBatch(c.body).entries);
+    const sentFlags = mock.calls.flatMap((c) => parseBatch(c.body).flags);
+    expect(sentEntries.some((e) => e.noop?.cls === 'gate' && e.noop.rule === 'contract-rejected')).toBe(true);
+    expect(sentFlags.some((f) => f.comment === 'auto-noop gate contract-rejected' && f.seq === entry.seq)).toBe(true);
+    await unmount(app as never);
+  });
+
+  it('silent no-op (ArrowLeft on the empty formula): entry tagged silent, auto-flag, and NO pill', async () => {
+    const { target, app } = mountApp();
+    await tick();
+    const editor = editorOf(target);
+    editor.focus();
+    const rec = app.getRecorder()!;
+    const mock = mockFetch(rec);
+    press(editor, 'ArrowLeft');
+    const ses = rec.continuousSession()!;
+    const entry = ses.entries[ses.entries.length - 1];
+    expect(entry.noop).toEqual({ cls: 'silent' });
+    const flags = rec.listFlags();
+    expect(flags.length).toBe(1);
+    expect(flags[0].seq).toBe(entry.seq);
+    expect(flags[0].comment).toBe('auto-noop silent');
+    await tick();
+    expect(target.querySelector('[data-noop-pill]')).toBeNull(); // silent: auto-flag only
+    await rec.flushNow();
+    const sentEntries = mock.calls.flatMap((c) => parseBatch(c.body).entries);
+    expect(sentEntries.some((e) => e.noop?.cls === 'silent')).toBe(true);
+    await unmount(app as never);
+  });
+
+  it('rule no-op (typing past the depth budget): pill with the rule id, entries tagged, but NO auto-flag (rule rejections stay pill-only)', { timeout: 30000 }, async () => {
+    const { target, app } = mountApp();
+    await tick();
+    const editor = editorOf(target);
+    editor.focus();
+    const rec = app.getRecorder()!;
+    mockFetch(rec);
+    for (let i = 0; i < 130; i += 1) press(editor, '(');
+    const ses = rec.continuousSession()!;
+    const tagged = ses.entries.filter((e) => e.noop !== undefined);
+    expect(tagged.length).toBeGreaterThan(0);
+    expect(tagged.every((e) => e.noop!.cls === 'rule' && e.noop!.rule === 'validation')).toBe(true);
+    expect(rec.listFlags()).toEqual([]); // rule class does not auto-flag
+    await waitFor(() => target.querySelector('[data-noop-pill]') !== null);
+    const pill = target.querySelector('[data-noop-pill]') as HTMLElement;
+    expect(pill.classList.contains('rule')).toBe(true);
+    expect(pill.textContent).toContain('rule');
+    expect(pill.textContent).toContain('validation');
+    await unmount(app as never);
+  });
+
+  it('a normal key after no-ops produces a clean entry (no noop tag) and no pill', async () => {
+    const { target, app } = mountApp();
+    await tick();
+    const editor = editorOf(target);
+    editor.focus();
+    const rec = app.getRecorder()!;
+    mockFetch(rec);
+    press(editor, 'ArrowLeft'); // silent no-op
+    press(editor, '5'); // real insert
+    const ses = rec.continuousSession()!;
+    const arrow = ses.entries.find((e) => (e.input as { key?: string }).key === 'ArrowLeft')!;
+    const last = ses.entries[ses.entries.length - 1];
+    expect(arrow.noop).toEqual({ cls: 'silent' });
+    expect(last.noop).toBeUndefined();
+    expect(last.ast).toEqual({ v: 1, root: { type: 'num', value: 5 } });
+    await tick();
+    expect(target.querySelector('[data-noop-pill]')).toBeNull();
     await unmount(app as never);
   });
 });

@@ -90,7 +90,9 @@ const openRec = (target: HTMLDivElement, id: string): void => {
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-const headerKeys = (e: TestEntry): string[] => Object.keys(e).filter((k) => !['seq', 't', 'input', 'rejection'].includes(k));
+// Header fields: seq/t/input/rejection plus the engine noop tag (chunk F —
+// a classified swallow-point report, a header field like rejection, not a diff).
+const headerKeys = (e: TestEntry): string[] => Object.keys(e).filter((k) => !['seq', 't', 'input', 'rejection', 'noop'].includes(k));
 
 beforeEach(() => {
   localStorage.clear();
@@ -174,6 +176,7 @@ describe('test logger — recording state machine, baseline, per-action entries'
     expect(entries.length).toBe(2);
     expect(headerKeys(entries[1])).toEqual([]); // header only — nothing changed
     expect(entries[1].rejection).toBeUndefined(); // EngineError-class silent no-ops carry no classified rejection
+    expect(entries[1].noop).toEqual({ cls: 'silent' }); // chunk F: the swallow point's classification rides the header
 
     click(target.querySelector('button[data-case-id="K-16"]') as HTMLButtonElement);
     entries = rec.currentRecording()!.entries;
@@ -212,6 +215,7 @@ describe('test logger — recording state machine, baseline, per-action entries'
     const rej = entries[3];
     expect(rej.input).toMatchObject({ kind: 'key', key: '.' });
     expect(headerKeys(rej)).toEqual([]); // changed nothing
+    expect(rej.noop).toEqual({ cls: 'silent' }); // chunk F: same-state typing classifies silent
     expect(rej.rejection).toEqual({ kind: 'validation', name: 'ValidationError', message: 'simulated gate rejection' });
     await unmount(app as never);
   });

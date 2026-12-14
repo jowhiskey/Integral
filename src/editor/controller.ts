@@ -31,7 +31,9 @@ import {
   insertSubscript as engineInsertSubscript,
   insertSuggestion as engineInsertSuggestion,
   nodeAt,
+  noopReportCount,
   redo as engineRedo,
+  reportNoop,
   resolveBoundary,
   sameCaret,
   serializeOpLog,
@@ -1302,7 +1304,10 @@ export class EditorController {
     if (dir === 'up' || dir === 'down') {
       const res = applyVerticalKey(toJSON(this.state.root), caret, dir, this.vmem);
       this.vmem = res.mem;
-      if (res.caret === caret) return; // defined no-op: nothing written, nothing moved
+      if (res.caret === caret) {
+        reportNoop('silent'); // defined no-op: nothing written, nothing moved
+        return;
+      }
       if (res.fired) {
         // Stored position won: pure caret placement, never logged, no MathML rebuild.
         this.setCaretState(res.caret);
@@ -1323,6 +1328,8 @@ export class EditorController {
       this.repaintNamesAround(caret); // fixing round 4: name paint follows the caret surgically
       this.onCaretChange?.(next.caret);
       this.onStateChange?.(this.state);
+    } else {
+      reportNoop('silent'); // defined no-op: the move landed on the same caret
     }
   }
 
@@ -1334,7 +1341,10 @@ export class EditorController {
   private moveBoundary(side: 'start' | 'end'): void {
     this.lastAction = 'other';
     const target = resolveBoundary(toJSON(this.state.root), this.state.caret, side);
-    if (target === null || sameCaret(target, this.state.caret)) return; // N3-class no-op at the formula ends
+    if (target === null || sameCaret(target, this.state.caret)) {
+      reportNoop('silent'); // N3-class no-op at the formula ends
+      return;
+    }
     this.setCaretState(target);
   }
 
@@ -1356,21 +1366,31 @@ export class EditorController {
     const coalesce = typingClass && this.lastAction === 'typing' && !birthsImplicitPair(this.state, token);
     const logLen = this.state.log.length;
     this.lastRejection = null;
+    const reportsBefore = noopReportCount();
     let next: EditingState;
     try {
       next = typeToken(this.state, token, { coalesce });
     } catch (e) {
-      if (e instanceof EngineError) return; // typed engine rejection: defined no-op
+      if (e instanceof EngineError) {
+        reportNoop('rule', e.code); // typed engine rejection: defined no-op
+        return;
+      }
       if (e instanceof ValidationError) {
         // Session-5 rider: the fromJSON-gate rejection is classified + reported
         // (e.g. the mroot □-index shape), not silently swallowed — no-op on the tree.
+        reportNoop('rule', 'validation');
         this.lastRejection = { kind: 'validation', name: e.name, message: e.message, token };
         this.onStateChange?.(this.state); // readouts refresh (state unchanged)
         return;
       }
       throw e;
     }
-    if (next === this.state) return; // byte-identical no-op: the run state is untouched
+    if (next === this.state) {
+      // byte-identical no-op: the run state is untouched — classified 'silent'
+      // unless a deeper swallow point (the contract gate) already reported
+      if (noopReportCount() === reportsBefore) reportNoop('silent');
+      return;
+    }
     // coalesce requested but the log grew anyway → the engine split the unit
     // (a structural conversion, S-085) — the run is closed.
     this.lastAction = typingClass && !(coalesce && next.log.length > logLen) ? 'typing' : 'other';

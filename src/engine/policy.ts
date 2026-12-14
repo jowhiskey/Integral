@@ -53,6 +53,7 @@ import {
   type SubLabel,
 } from './caret.js';
 import { EngineError } from './errors.js';
+import { reportNoop } from './noop.js';
 
 import {
   closeFenceToken,
@@ -461,7 +462,10 @@ const applyPlace = (
   try {
     return apply1(ctx, op, opts);
   } catch (e) {
-    if (e instanceof EngineError && e.code === 'contract-rejected') return ctx.state;
+    if (e instanceof EngineError && e.code === 'contract-rejected') {
+      reportNoop('gate', 'contract-rejected'); // swallow point: classified for observers
+      return ctx.state;
+    }
     throw e;
   }
 };

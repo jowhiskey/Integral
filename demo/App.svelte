@@ -41,7 +41,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { fromJSON, toMathML, type Envelope } from '../src/ast/index.js';
   import { buildMathML, EditorController } from '../src/editor/index.js';
-  import { caretResolvesIn, envelopeOf, type Caret, type EditingState } from '../src/engine/index.js';
+  import { caretResolvesIn, envelopeOf, setNoopClassifier, type Caret, type EditingState, type NoopEvent } from '../src/engine/index.js';
   import { CATEGORIES, CASES, type CatalogCase } from './cases.js';
   import { Recorder, downloadText } from './recorder.js';
   import {
@@ -64,6 +64,11 @@
   /** Compact live line (kept from the old readouts, now inside the logger header). */
   let caretText = $state('—');
   let rejectionText = $state('—');
+  /** Live no-op pill (chunk F): the engine swallow point's classification of the
+   *  last no-op keystroke — 'rule' shows the rule id, 'gate' the gate code.
+   *  'silent' shows no pill (the recorder auto-flags it at flush instead). */
+  let noopPill: { cls: string; rule?: string } | null = $state(null);
+  let noopPillTimer: ReturnType<typeof setTimeout> | null = null;
   /** Live readouts below the editor: the stored AST envelope as pretty JSON
    *  and the generated MathML as pretty source. */
   let jsonText = $state('—');
@@ -380,7 +385,7 @@
   }
 
   const diffKeys = (e: TestEntry): string[] =>
-    Object.keys(e).filter((k) => k !== 'seq' && k !== 't' && k !== 'input' && k !== 'rejection');
+    Object.keys(e).filter((k) => k !== 'seq' && k !== 't' && k !== 'input' && k !== 'rejection' && k !== 'noop');
 
   /** Re-render the state in effect at the expanded entry: MathML from the most
    *  recent entry that changed it (via resolveAt), caret drawn from the
@@ -466,6 +471,20 @@
       document.addEventListener('keydown', onFlagChord, true);
       removeFlagChord = () => document.removeEventListener('keydown', onFlagChord, true);
     }
+    // Engine no-op classifier (dogfood loop v2, chunk F): the swallow points
+    // report their classification here. The tag is pinned on the recorder's
+    // in-flight entry (noteNoop — the recorder auto-flags gate/silent at flush
+    // time), and rule/gate no-ops flash a pill next to the rejection readout.
+    setNoopClassifier((ev: NoopEvent) => {
+      recorder?.noteNoop({ cls: ev.cls, ...(ev.rule === undefined ? {} : { rule: ev.rule }) });
+      if (ev.cls === 'silent') return; // silent: auto-flag only, no pill
+      noopPill = { cls: ev.cls, ...(ev.rule === undefined ? {} : { rule: ev.rule }) };
+      if (noopPillTimer !== null) clearTimeout(noopPillTimer);
+      noopPillTimer = setTimeout(() => {
+        noopPill = null;
+        noopPillTimer = null;
+      }, 2000);
+    });
     // Step-inspector input lock (dogfood loop v2): while an OLD step (seq <
     // HEAD) is expanded, every input event aimed at the editor is swallowed at
     // DOCUMENT capture — ahead of the recorder's container capture listener
@@ -489,6 +508,8 @@
   onDestroy(() => {
     removeFlagChord?.();
     removeLockGuard?.();
+    if (noopPillTimer !== null) clearTimeout(noopPillTimer);
+    setNoopClassifier(null);
   });
 
   // test/host accessors (the mounted component exposes these)
@@ -582,6 +603,9 @@
     <div class="live-line">
       <span class="caret-readout" data-caret>caret {caretText}</span>
       <span class="rejection-readout" data-rejection>rejection {rejectionText}</span>
+      {#if noopPill !== null}
+        <span class="noop-pill {noopPill.cls}" data-noop-pill>noop {noopPill.cls}{#if noopPill.rule} {noopPill.rule}{/if}</span>
+      {/if}
     </div>
     {#if sesEntries.length > 0}
       <div class="flag-inbox" data-flag-inbox>
@@ -632,7 +656,7 @@
               {#if expandedFlag === imp.flag.id}
                 <ol class="flag-window" data-imported-window={imp.flag.id}>
                   {#each windowEntries(imp.recording.entries, imp.flag) as we (we.seq)}
-                    <li data-imported-entry-seq={we.seq}>#{we.seq} {inputSummary(we.input)}</li>
+                    <li data-imported-entry-seq={we.seq}>#{we.seq} {inputSummary(we.input)}{#if we.noop} <span class="noop">noop {we.noop.cls}{#if we.noop.rule} {we.noop.rule}{/if}</span>{/if}</li>
                   {/each}
                 </ol>
               {/if}
@@ -655,6 +679,7 @@
             <button type="button" class="entry" data-entry-seq={e.seq} class:expanded={expanded === e.seq} onclick={() => onEntryClick(e.seq)}>
               #{e.seq} {inputSummary(e.input)}
               {#if e.rejection}<span class="rej">rejected</span>{/if}
+              {#if e.noop}<span class="noop eng">noop {e.noop.cls}{#if e.noop.rule} {e.noop.rule}{/if}</span>{/if}
               {#if deriveMechanicalNoop(e)}<span class="noop" data-noop={e.seq}>mechanical no-op</span>{/if}
               {#if commentOf(e.seq)}<span class="cmt">comment</span>{/if}
             </button>
@@ -663,6 +688,9 @@
                 <div class="d">input: {JSON.stringify(e.input)}</div>
                 {#if e.rejection}
                   <div class="d rej">rejection: {e.rejection.name} [{e.rejection.kind}] {e.rejection.message}</div>
+                {/if}
+                {#if e.noop}
+                  <div class="d noop">engine no-op: {e.noop.cls}{#if e.noop.rule} ({e.noop.rule}){/if}</div>
                 {/if}
                 <div class="d">diff: {diffKeys(e).join(', ') === '' ? '(none — nothing changed)' : diffKeys(e).join(', ')}</div>
                 <div class="log-preview" bind:this={previewEl}></div>
