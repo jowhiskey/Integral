@@ -9,7 +9,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { defaultStaticVocabulary, fromJSON, toMathML, type StaticVocabulary } from '../src/ast/index.js';
+import { defaultStaticVocabulary, defineUnits, fromJSON, toMathML, type StaticVocabulary } from '../src/ast/index.js';
 import { isEvaluable } from '../src/ast/evaluable.js';
 import { UNDEFINED_CLASS, VARIABLE_CLASS } from '../src/editor/classify.js';
 import { EditorController, ensureCaretStyles } from '../src/editor/controller.js';
@@ -751,6 +751,51 @@ describe('candidatesFor — case-sensitive matching (chunk 3, 2026-12-13: nm is 
   });
 });
 
+describe('candidatesFor — case rule (2026-12-14): full names match case-insensitively, unit symbols stay case-sensitive', () => {
+  // Registered on the default mathjs instance so Nm + Newtonmeter form ONE
+  // group (per-file module state, same as tests/vocabulary.test.ts).
+  defineUnits({ Nm: '1 N*m', Newtonmeter: '1 N*m' });
+  const vocab: StaticVocabulary = { constants: [], units: ['N', 'nm', 'Nm', 'Newtonmeter'], functions: [] };
+  const row = { kind: 'unit', label: 'Newtonmeter', node: { type: 'unit', value: null, unit: 'Nm' }, caret: { at: 'token-end' } } as const;
+
+  it('newtonmeter / Newtonmeter / NEWTONMETER / newton all trigger the single Newtonmeter row (inserts Nm)', () => {
+    for (const p of ['newtonmeter', 'Newtonmeter', 'NEWTONMETER', 'newton', 'nEwToNmEtEr']) {
+      expect(candidatesFor(p, vocab), p).toEqual([row]);
+    }
+  });
+
+  it('symbols stay case-sensitive: nm offers only nanometer (never the Nm row), Nm offers only the Newtonmeter row, nM/NM offer nothing', () => {
+    expect(candidatesFor('nm', vocab).map((c) => c.label)).toEqual(['nm']);
+    expect(candidatesFor('Nm', vocab).map((c) => c.label)).toEqual(['Newtonmeter']);
+    expect(candidatesFor('nM', vocab)).toEqual([]);
+    expect(candidatesFor('NM', vocab)).toEqual([]);
+    // single-char prefixes get no case-insensitive name matches: 'n' is only
+    // nanometer (not Newtonmeter); 'N' matches Newtonmeter case-SENSITIVELY
+    // (the name starts with a capital N) alongside newton
+    expect(candidatesFor('n', vocab).filter((c) => c.kind === 'unit').map((c) => c.label)).toEqual(['nm']);
+    expect(candidatesFor('N', vocab).map((c) => c.label)).toEqual(['N', 'Newtonmeter']);
+  });
+
+  it('stock units: MILLIMETER / Millimeter trigger the single millimeter row (inserts mm); MM offers nothing — mm is a symbol', () => {
+    for (const p of ['MILLIMETER', 'Millimeter']) {
+      const cs = candidatesFor(p, defaultStaticVocabulary);
+      expect(cs.length, p).toBe(1);
+      expect(cs[0]).toMatchObject({ kind: 'unit', label: 'millimeter', node: { type: 'unit', value: null, unit: 'mm' } });
+    }
+    // MM is not mm: the symbol match stays case-sensitive (MM may match the
+    // all-caps symbol MMBTU, but never the millimeter row)
+    expect(candidatesFor('MM', defaultStaticVocabulary).map((c) => c.label)).not.toContain('millimeter');
+  });
+
+  it('commands, functions, constants and contextual names stay case-sensitive: FRAC / SQRT / leng offer nothing; PI offers no constant (unit names like picometer are a different, intended case)', () => {
+    expect(candidatesFor('FRAC', defaultStaticVocabulary)).toEqual([]);
+    expect(candidatesFor('SQRT', defaultStaticVocabulary)).toEqual([]);
+    expect(candidatesFor('leng', defaultStaticVocabulary, { names: ['Length'] })).toEqual([]);
+    const bare: StaticVocabulary = { constants: ['pi'], units: [], functions: [] };
+    expect(candidatesFor('PI', bare)).toEqual([]);
+  });
+});
+
 describe('suggestion-box cleanup (2026-12-14): one row per insert target, full names as labels', () => {
   const NAMES = { names: ['mmyVariable', 'Length', 'x_max'] };
 
@@ -802,8 +847,12 @@ describe('suggestion-box cleanup (2026-12-14): one row per insert target, full n
       for (let i = MIN_PREFIX; i <= name.length; i++) prefixes.add(name.slice(0, i));
     }
     for (const prefix of prefixes) {
-      const keys = candidatesFor(prefix, defaultStaticVocabulary, NAMES).map((c) => JSON.stringify(c.node));
-      expect(new Set(keys).size, `prefix "${prefix}"`).toBe(keys.length);
+      // the case rule (2026-12-14) must not create duplicate targets either:
+      // sweep every prefix as typed AND uppercased
+      for (const p of [prefix, prefix.toUpperCase()]) {
+        const keys = candidatesFor(p, defaultStaticVocabulary, NAMES).map((c) => JSON.stringify(c.node));
+        expect(new Set(keys).size, `prefix "${p}"`).toBe(keys.length);
+      }
     }
   }, 30000);
 

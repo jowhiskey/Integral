@@ -103,8 +103,12 @@ export const COMMAND_SUGGESTIONS: readonly CommandSuggestion[] = [
  *  `_` inserts its subscript form), static constants, units (ONE row per
  *  SI-equal name group — a VALUELESS unit whose caret lands at the label's
  *  end, NO □ placeholder), functions (Commands group), and the structure
- *  commands by alias. No two rows share an insert target. Exact label match
- *  sorts first, then label codepoint order (the design box is alphabetical). */
+ *  commands by alias. Unit case rule (owner ruling 2026-12-14): every name
+ *  matches case-sensitively — unit symbols stay case-sensitive (nm is not
+ *  Nm) — and full-name members (group.names) additionally match
+ *  case-insensitively from MIN_PREFIX chars (newtonmeter ≡ Newtonmeter).
+ *  No two rows share an insert target. Exact label match sorts first, then
+ *  label codepoint order (the design box is alphabetical). */
 export function candidatesFor(
   prefix: string,
   vocabulary: StaticVocabulary = defaultStaticVocabulary,
@@ -140,14 +144,23 @@ export function candidatesFor(
   // prefix (they start with it); they just no longer get a row of their own.
   const groups = unitGroups(vocabulary.units);
   const seenGroups = new Set<UnitGroup>();
+  const lowerPrefix = prefix.toLowerCase();
   for (const unit of vocabulary.units) {
     // Owner ruling 2026-12-12: digit-suffixed unit names (the m2/m3 square/cube
     // convention — mm2, mm3, …) are BLOCKED as units; a host vocabulary listing
     // one is not offered either — such runs are ordinary symbols.
     if (/\d$/u.test(unit)) continue;
-    if (!unit.startsWith(prefix)) continue;
     const group = groups.get(unit);
     if (group === undefined || seenGroups.has(group)) continue;
+    // Case rule (owner ruling 2026-12-14): every member matches
+    // case-sensitively — unit symbols stay case-sensitive (nm is not Nm, they
+    // are different quantities). Full-name members (group.names) additionally
+    // match case-insensitively from MIN_PREFIX chars on, so newtonmeter /
+    // Newtonmeter / NEWTONMETER all trigger the Newtonmeter row.
+    const hit =
+      unit.startsWith(prefix) ||
+      (prefix.length >= MIN_PREFIX && group.names.includes(unit) && unit.toLowerCase().startsWith(lowerPrefix));
+    if (!hit) continue;
     seenGroups.add(group);
     out.push({ kind: 'unit', label: group.label, node: { type: 'unit', value: null, unit: group.canonical }, caret: { at: 'token-end' } });
   }

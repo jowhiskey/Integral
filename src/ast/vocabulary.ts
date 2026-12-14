@@ -197,6 +197,12 @@ export interface UnitGroup {
   readonly label: string;
   /** All served names in the group, in vocabulary order. */
   readonly members: readonly string[];
+  /** Full-name members: non-plural and longer than the canonical symbol.
+   *  These additionally match a typed prefix CASE-INSENSITIVELY (owner ruling
+   *  2026-12-14 — newtonmeter / Newtonmeter / NEWTONMETER all trigger the
+   *  row); canonical-length members are unit symbols and stay case-sensitive
+   *  (nm is not Nm — different quantities). */
+  readonly names: readonly string[];
 }
 
 /** Irregular plurals the suffix rules cannot derive (verified against the
@@ -256,7 +262,8 @@ export function unitGroups(units: readonly string[]): ReadonlyMap<string, UnitGr
     const labelPool = nonPlural.length > 0 ? nonPlural : members;
     const label = labelPool.reduce((a, b) => (b.length > a.length || (b.length === a.length && b < a) ? b : a));
     const canonical = members.reduce((a, b) => (b.length < a.length || (b.length === a.length && b < a) ? b : a));
-    const group: UnitGroup = { key, canonical, label, members };
+    const names = nonPlural.filter((m) => m.length > canonical.length);
+    const group: UnitGroup = { key, canonical, label, members, names };
     for (const name of members) index.set(name, group);
   }
   unitGroupCache.set(units, index);
