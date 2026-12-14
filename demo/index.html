@@ -306,6 +306,93 @@
         flex: 1 1 auto;
         min-width: 0;
       }
+      /* ——— flag inbox (dogfood loop v2, dev-only continuous session) ——— */
+      .flag-inbox .flag-head {
+        margin-top: 0.2em;
+        display: flex;
+        align-items: baseline;
+        gap: 0.6em;
+      }
+      .flag-inbox .flag-head .rec-label {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .flag-inbox .flag-head button {
+        font: inherit;
+        font-size: 0.8em;
+        border: 1px solid #ccc;
+        border-radius: 4px;
+        background: #fafafa;
+        padding: 0.15em 0.5em;
+        cursor: pointer;
+      }
+      .flag-inbox .import-label {
+        font: inherit;
+        font-size: 0.8em;
+        border: 1px solid #ccc;
+        border-radius: 4px;
+        background: #fafafa;
+        padding: 0.15em 0.5em;
+        cursor: pointer;
+      }
+      .flag-inbox .import-label input[type='file'] {
+        display: none;
+      }
+      ul.flags {
+        list-style: none;
+        margin: 0;
+        padding: 0.3em;
+        font-size: 0.78em;
+        max-height: 18vh;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 0.35em;
+        border: 1px solid #f0e2c8;
+        border-radius: 4px;
+        background: #fffaf0;
+      }
+      ul.flags li {
+        border-bottom: 1px solid #f3e9d4;
+        padding-bottom: 0.3em;
+        display: flex;
+        flex-direction: column;
+        gap: 0.2em;
+      }
+      button.flag-open {
+        font-family: ui-monospace, monospace;
+        font-size: 0.72em;
+        text-align: left;
+        width: 100%;
+        border: none;
+        background: transparent;
+        padding: 0.2em 0.5em;
+        cursor: pointer;
+      }
+      button.flag-open.expanded {
+        background: #fdf0d8;
+      }
+      ul.flags input[type='text'],
+      ul.flags textarea {
+        font: inherit;
+        font-size: 0.75em;
+        border: 1px solid #e0d5b8;
+        border-radius: 4px;
+        padding: 0.15em 0.45em;
+        resize: vertical;
+      }
+      ol.flag-window {
+        list-style: none;
+        margin: 0;
+        padding: 0 0 0 0.8em;
+        font-family: ui-monospace, monospace;
+        font-size: 0.7em;
+        max-height: 10em;
+        overflow-y: auto;
+      }
+      ol.flag-window .noop {
+        color: #a60;
+      }
       ol.entries {
         list-style: none;
         margin: 0;

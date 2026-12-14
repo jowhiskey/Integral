@@ -23,6 +23,7 @@ import {
   type TestEntry,
 } from '../demo/logger-core.js';
 import type { EditorController } from '../src/editor/index.js';
+import { envelopeOf } from '../src/engine/index.js';
 
 interface AppExports {
   getActiveCaseId(): string | null;
@@ -31,6 +32,15 @@ interface AppExports {
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
+
+/** Poll (with a tick between tries) until `cond` holds — Svelte flushes are
+ *  macro-task based, so a single tick can fire before the flush lands. */
+async function waitFor(cond: () => boolean, tries = 50): Promise<void> {
+  for (let i = 0; i < tries; i += 1) {
+    if (cond()) return;
+    await tick();
+  }
+}
 
 function mountApp(): { target: HTMLDivElement; app: AppExports } {
   const target = document.createElement('div');
@@ -299,5 +309,117 @@ describe('dogfood v2 chunk A — flags + incident windows + import', () => {
     expect(pf.window).toEqual({ before: 1, after: 0 });
     expect(inputSummary({ kind: 'session-open' })).toBe('session open');
     expect(inputSummary({ kind: 'commit' })).toBe('commit');
+  });
+});
+
+describe('dogfood v2 chunk C — flag chord (Ctrl+Alt+F) + flag inbox UI', () => {
+  it('the chord is a document-capture listener: it flags the current step, and the editor AND the log never see the key', async () => {
+    const { target, app } = mountApp();
+    await tick();
+    const editor = editorOf(target);
+    editor.focus();
+    const rec = app.getRecorder()!;
+    mockFetch(rec);
+    const ses = rec.continuousSession()!;
+    press(editor, '5');
+    expect(ses.entries.length).toBe(2); // baseline + one key
+    const astBefore = JSON.stringify(envelopeOf(app.getController()!.getState()));
+
+    const chord = new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', ctrlKey: true, altKey: true, bubbles: true, cancelable: true });
+    editor.dispatchEvent(chord);
+    expect(chord.defaultPrevented).toBe(true); // swallowed at capture
+    const flags = rec.listFlags();
+    expect(flags.length).toBe(1);
+    expect(flags[0].seq).toBe(1); // the step the flag sits on = last entry
+    expect(ses.entries.length).toBe(2); // no log entry for the chord itself
+    expect(JSON.stringify(envelopeOf(app.getController()!.getState()))).toBe(astBefore); // editor never saw it
+
+    // a near-miss chord (Ctrl without Alt) does not flag
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(rec.listFlags().length).toBe(1);
+    await unmount(app as never);
+    void target;
+  });
+
+  it('flag inbox: the flag-now button flags; the row shows the step; expanding shows the sliced incident window; title/comment edits persist', async () => {
+    const { target, app } = mountApp();
+    await tick();
+    const editor = editorOf(target);
+    editor.focus();
+    const rec = app.getRecorder()!;
+    mockFetch(rec);
+    const ses = rec.continuousSession()!;
+    press(editor, '5');
+    press(editor, '0');
+    expect(ses.entries.length).toBe(3);
+
+    expect(target.querySelector('[data-flag-inbox]')).not.toBeNull(); // dev session on → inbox visible
+    click(target.querySelector('button[data-flag-now]') as HTMLButtonElement);
+    const f = rec.listFlags()[0];
+    expect(f).toBeDefined();
+    await waitFor(() => target.querySelector(`li[data-flag-id="${f.id}"]`) !== null);
+    const rowText = target.querySelector(`li[data-flag-id="${f.id}"]`)!.textContent ?? '';
+    expect(rowText).toContain(`#${f.seq}`);
+    expect(rowText).toContain('keydown "0"'); // inputSummary of the flagged step
+    expect(target.querySelector('[data-flag-inbox]')!.textContent).toContain('flag inbox (1)');
+
+    // expand → the incident window (default 20/20 clamped to the 3-entry log)
+    click(target.querySelector(`button[data-flag-open="${f.id}"]`) as HTMLButtonElement);
+    await waitFor(() => target.querySelector(`ol[data-flag-window="${f.id}"]`) !== null);
+    const winRows = target.querySelectorAll(`ol[data-flag-window="${f.id}"] li[data-flag-entry-seq]`);
+    expect(winRows.length).toBe(3);
+    expect(winRows[0].getAttribute('data-flag-entry-seq')).toBe('0');
+    expect(winRows[2].getAttribute('data-flag-entry-seq')).toBe('2');
+
+    // title + comment edits land on the flag (re-sent to the sink on flush)
+    const ti = target.querySelector(`input[data-flag-title="${f.id}"]`) as HTMLInputElement;
+    ti.value = 'caret bug';
+    ti.dispatchEvent(new Event('change', { bubbles: true }));
+    const ta = target.querySelector(`textarea[data-flag-comment="${f.id}"]`) as HTMLTextAreaElement;
+    ta.value = 'weird jump';
+    ta.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => rec.listFlags()[0].title === 'caret bug');
+    expect(rec.listFlags()[0].comment).toBe('weird jump');
+    await rec.flushNow();
+    await unmount(app as never);
+  });
+
+  it('import: the file input loads an old export as a pre-flagged window shown in the inbox (whole recording = the window)', async () => {
+    const { target, app } = mountApp();
+    await tick();
+    const rec = app.getRecorder()!;
+    mockFetch(rec);
+    const bugText = JSON.stringify({
+      format: 'integral-testlog',
+      version: 1,
+      kind: 'bug',
+      id: 'r9',
+      title: 'old bug',
+      recordedAt: '2026-12-13T00:00:00.000Z',
+      entries: [
+        { seq: 0, t: 1, input: { kind: 'record-start' } },
+        { seq: 1, t: 2, input: { kind: 'key', type: 'keydown', key: '5', code: 'Digit5', mods: '' } },
+      ],
+    });
+    const input = target.querySelector('input[data-import-log]') as HTMLInputElement;
+    expect(input).not.toBeNull();
+    Object.defineProperty(input, 'files', {
+      value: [new File([bugText], 'bug.testlog.json', { type: 'application/json' })],
+      configurable: true,
+    });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => rec.listImported().length === 1);
+    const imp = rec.listImported()[0];
+    expect(imp.flag.title).toBe('old bug');
+    await waitFor(() => target.querySelector(`li[data-imported-id="${imp.flag.id}"]`) !== null);
+    const rowText = target.querySelector(`li[data-imported-id="${imp.flag.id}"]`)!.textContent ?? '';
+    expect(rowText).toContain('imported old bug');
+    expect(target.querySelector('[data-flag-inbox]')!.textContent).toContain('flag inbox (1)');
+
+    click(target.querySelector(`button[data-imported-open="${imp.flag.id}"]`) as HTMLButtonElement);
+    await waitFor(() => target.querySelector(`ol[data-imported-window="${imp.flag.id}"]`) !== null);
+    const rows = target.querySelectorAll(`ol[data-imported-window="${imp.flag.id}"] li[data-imported-entry-seq]`);
+    expect(rows.length).toBe(2); // pre-flagged window = the whole recording
+    await unmount(app as never);
   });
 });

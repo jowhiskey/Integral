@@ -34,7 +34,7 @@
   // 2b-2, is untouched — demo/ime-logger.ts remains for direct use).
   //
   // Dev-only — not part of the published package.
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { fromJSON, toMathML, type Envelope } from '../src/ast/index.js';
   import { buildMathML, EditorController } from '../src/editor/index.js';
   import { caretResolvesIn, envelopeOf, type Caret, type EditingState } from '../src/engine/index.js';
@@ -44,6 +44,8 @@
     deriveMechanicalNoop,
     inputSummary,
     resolveAt,
+    windowEntries,
+    type Flag,
     type StoredRecording,
     type TestEntry,
   } from './logger-core.js';
@@ -83,6 +85,15 @@
   const inspectingNow = $derived(expanded !== null && entries.length > 0 && expanded < entries.length - 1);
   let previewEl: HTMLDivElement | undefined = $state();
   let drafts = $state<Record<string, string>>({});
+  // ——— flag inbox state (dogfood loop v2, dev-only continuous session) ———
+  /** Fresh slice of the continuous session's entries + its flags/imports on
+   *  every recorder change (the recorder mutates in place — fresh references). */
+  let sesEntries: TestEntry[] = $state([]);
+  let flags: Flag[] = $state([]);
+  let importedFlags: { recording: StoredRecording; flag: Flag }[] = $state([]);
+  let expandedFlag: string | null = $state(null);
+  /** Cleanup for the document-level flag-chord listener (set in onMount, dev). */
+  let removeFlagChord: (() => void) | null = null;
 
   const activeCase = $derived(CASES.find((c) => c.id === activeId) ?? null);
   const activeRecId = $derived(activeRec?.id ?? null);
@@ -98,6 +109,10 @@
         ? recorder.getRecording(openRecId)
         : openRec;
     entries = activeRec?.entries.slice() ?? [];
+    const ses = recorder.continuousSession();
+    sesEntries = ses?.entries.slice() ?? [];
+    flags = recorder.listFlags();
+    importedFlags = recorder.listImported();
   }
 
   /** Citable caret readout: kind + position path (+ slot / row index / token offset). */
@@ -260,6 +275,47 @@
     refreshPanel();
   }
 
+  // ——— flag inbox (dogfood loop v2, dev-only) ———
+
+  /** The manual flag button — same as the Ctrl+Alt+F chord, for mouse users. */
+  function onFlagNow(): void {
+    recorder?.flag();
+    refreshPanel();
+  }
+
+  function toggleFlag(id: string): void {
+    expandedFlag = expandedFlag === id ? null : id;
+  }
+
+  function onFlagTitle(id: string, text: string): void {
+    recorder?.setFlagTitle(id, text);
+    refreshPanel();
+  }
+
+  function onFlagComment(id: string, text: string): void {
+    recorder?.setFlagComment(id, text);
+    refreshPanel();
+  }
+
+  /** Import an old exported bug/cluster file — it lands as pre-flagged windows. */
+  async function onImportLog(ev: Event): Promise<void> {
+    const input = ev.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = ''; // reset so the same file can be imported again
+    if (file === undefined || recorder === null) return;
+    recorder.importLogFile(await file.text());
+    refreshPanel();
+  }
+
+  /** The incident window of a session flag: the sliced entries around its seq. */
+  const flagWindow = (f: Flag): TestEntry[] => windowEntries(sesEntries, f);
+
+  /** One-line label for the step a session flag sits on. */
+  const flagInputSummary = (f: Flag): string => {
+    const e = sesEntries[f.seq];
+    return e === undefined ? '?' : inputSummary(e.input);
+  };
+
   /** Load a stored recording: the panel shows its steps/comments AND the editor
    *  is restored to the recording's closing state (the last step's after-state)
    *  — editor and panel in sync. Disabled while recording (recording integrity). */
@@ -384,8 +440,28 @@
       onChange: () => refreshPanel(),
       isInputLocked: () => inspectingNow,
     });
-    if (import.meta.env.DEV) recorder.startContinuous();
+    if (import.meta.env.DEV) {
+      recorder.startContinuous();
+      // The flag chord — Ctrl+Alt+F — is a DOCUMENT-level CAPTURE listener: it
+      // fires before the recorder's own capture listener (and long before the
+      // editor's bubble-phase handlers), so preventDefault +
+      // stopImmediatePropagation make the keystroke invisible to BOTH the
+      // editor and the log — one keystroke flags the current moment.
+      const onFlagChord = (ev: KeyboardEvent): void => {
+        if (ev.key !== 'f' && ev.key !== 'F') return;
+        if (!ev.ctrlKey || !ev.altKey) return;
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        recorder?.flag();
+      };
+      document.addEventListener('keydown', onFlagChord, true);
+      removeFlagChord = () => document.removeEventListener('keydown', onFlagChord, true);
+    }
     refreshPanel();
+  });
+
+  onDestroy(() => {
+    removeFlagChord?.();
   });
 
   // test/host accessors (the mounted component exposes these)
@@ -480,6 +556,64 @@
       <span class="caret-readout" data-caret>caret {caretText}</span>
       <span class="rejection-readout" data-rejection>rejection {rejectionText}</span>
     </div>
+    {#if sesEntries.length > 0}
+      <div class="flag-inbox" data-flag-inbox>
+        <div class="flag-head">
+          <span class="label rec-label">flag inbox ({flags.length + importedFlags.length}) — Ctrl+Alt+F flags now</span>
+          <button type="button" data-flag-now onclick={onFlagNow}>flag now</button>
+          <label class="import-label">
+            import log
+            <input type="file" data-import-log accept=".json,application/json" onchange={onImportLog} />
+          </label>
+        </div>
+        <ul class="flags">
+          {#each flags as f (f.id)}
+            <li data-flag-id={f.id}>
+              <button type="button" class="flag-open" data-flag-open={f.id} class:expanded={expandedFlag === f.id} onclick={() => toggleFlag(f.id)}>
+                #{f.seq} {flagInputSummary(f)} — {f.title ?? '(untitled)'}
+              </button>
+              <input
+                type="text"
+                data-flag-title={f.id}
+                placeholder="title…"
+                value={f.title ?? ''}
+                onchange={(ev) => onFlagTitle(f.id, (ev.currentTarget as HTMLInputElement).value)}
+              />
+              <textarea
+                data-flag-comment={f.id}
+                rows="2"
+                placeholder="comment…"
+                value={f.comment ?? ''}
+                onchange={(ev) => onFlagComment(f.id, (ev.currentTarget as HTMLTextAreaElement).value)}
+              ></textarea>
+              {#if expandedFlag === f.id}
+                <ol class="flag-window" data-flag-window={f.id}>
+                  {#each flagWindow(f) as we (we.seq)}
+                    <li data-flag-entry-seq={we.seq}>
+                      #{we.seq} {inputSummary(we.input)}{#if we.noop} <span class="noop">noop {we.noop.cls}{#if we.noop.rule} {we.noop.rule}{/if}</span>{/if}
+                    </li>
+                  {/each}
+                </ol>
+              {/if}
+            </li>
+          {/each}
+          {#each importedFlags as imp (imp.flag.id)}
+            <li data-imported-id={imp.flag.id}>
+              <button type="button" class="flag-open imported" data-imported-open={imp.flag.id} class:expanded={expandedFlag === imp.flag.id} onclick={() => toggleFlag(imp.flag.id)}>
+                imported {imp.flag.title ?? imp.recording.id} — #{imp.flag.seq} of {imp.recording.entries.length}
+              </button>
+              {#if expandedFlag === imp.flag.id}
+                <ol class="flag-window" data-imported-window={imp.flag.id}>
+                  {#each windowEntries(imp.recording.entries, imp.flag) as we (we.seq)}
+                    <li data-imported-entry-seq={we.seq}>#{we.seq} {inputSummary(we.input)}</li>
+                  {/each}
+                </ol>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      </div>
+    {/if}
     {#if entries.length > 0}
       <div class="label entries-label">
         {recordingNow ? 'recording' : 'viewing'} ({entries.length} entries — click one to expand{#if !recordingNow && openRecId !== null}, restore that step's state into the editor{/if})
