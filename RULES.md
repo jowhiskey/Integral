@@ -6,12 +6,12 @@ The single source of truth for **editing behavior as implemented** — every inp
 
 **Ownership + update protocol**
 
-- **The coding agent owns this file.** Unlike `AGENTS.md` and `docs/context/*` (frozen chat-side mirrors you never edit), you update this file directly: every behavior ruling the owner gives — a chat answer to a stop-and-ask, a live-check ruling, a dogfood-cluster triage decision — lands here as part of the same commit that implements it.
-- Entry format: the rule (what happens, concretely), the source (the owner's words, condensed), the date, and the affected labels. Update the rule text in place where a new ruling supersedes an old one — this file always states the CURRENT rule, with changes noted as bare dates only (`Amended: 2026-12-13`). Session/implementation narrative — files changed, pins, fixtures, rec-ids, revert mechanics — is forbidden in this file; git commits and Capacities tasks are the record of implementation.
+- **The coding agent owns this file — it is the working file and the source of truth for editing behavior.** Unlike `AGENTS.md` (never edited by the agent), you update this file directly: every behavior ruling the owner gives — a chat answer to a stop-and-ask, a live-check ruling, a dogfood-cluster triage decision — lands here as part of the same commit that implements it.
+- Entry format: the rule (what happens, concretely), the source (the owner's words, condensed), the date, and the affected labels. Update the rule text in place where a new ruling supersedes an old one — this file always states the CURRENT rule, with changes noted as bare dates only (`Amended: 2026-12-13`). Session/implementation narrative — files changed, pins, fixtures, rec-ids, revert mechanics — is forbidden in this file; git commits are the record of implementation.
 - **Behavior nobody has ruled = stop-and-ask.** Never design behavior silently, never copy behavior from another editor "because it makes sense". The answer goes into this file once given.
 - The owner's chat side fetches and diffs this file against the master contract at sync points; contradictions surface to the owner. Wording drift is expected; semantic drift is not.
 
-**Precedence (iteration phase, from 2026-11-11):** for editing-BEHAVIOR questions this file supersedes `docs/context/interaction.md` and the behavior passages of `docs/context/editor-spec.md`; those mirrors are frozen during the iteration phase and regenerated at reconciliation. AST/contract questions (node shapes, JSON envelope, vocabulary) still go to `docs/context/editor-spec.md`.
+**Precedence:** this file is the source of truth for editing-BEHAVIOR questions (every input, every caret position, every structure). AST/contract questions (node shapes, JSON envelope, vocabulary) are not ruled here.
 
 **Label scheme:** T = typing, N = navigation, C = clicks, D = deletion, U = undo/redo, K = special keys, OA- = owner amendment (live rulings during implementation). S-numbers are historical scenario IDs from the original interview, kept where the test suite cites them.
 
@@ -176,7 +176,7 @@ The single source of truth for **editing behavior as implemented** — every inp
 
 ## Change log
 
-Rulings timeline — one line per ruling day: date, rule IDs touched, one-line summary. The implementation record (files, pins, rec-ids, revert mechanics) lives in git commits and Capacities tasks, not here.
+Rulings timeline — one line per ruling day: date, rule IDs touched, one-line summary. The implementation record (files, pins, rec-ids, revert mechanics) lives in git commits, not here.
 
 - **2026-11-11** — OA-seam-family, OA-seam-landings, OA-invisible-death, OA-promote-border, A1–A7 (T8, D2, S-021, S-098): seeded from the master interaction contract; juxtaposition gap bifurcates on `implicitPairLegal` with pair-gap landings; all-null implicit row dies with its last visible cell; promoted structure lands at its border; the `=` assignment rulings A1–A7.
 - **2026-11-13** — OA-del-highlight, OA-sub-right-exit, OA-sub-label-empty, OA-promote-row-end, T9, OA-token-glyph-paint, OA-empty-caret, OA-caret-focus (D5, S-102): forward-Del highlight-then-delete; sub right-exit + empty-label deletion; promoted row lands at its row-end station; `_` is the T9 subscript entry key; in-token / empty-formula / focus caret paint.
