@@ -240,6 +240,8 @@ describe('test logger — recording state machine, baseline, per-action entries'
     press(editor, '0');
     await tick();
     expect(target.querySelectorAll('button[data-entry-seq]').length).toBe(3);
+    // newest on top: the first row in the list is the highest seq
+    expect(target.querySelector('ol.entries button[data-entry-seq]')!.getAttribute('data-entry-seq')).toBe('2');
     expect(target.querySelector('[data-ime-lines]')).toBeNull(); // the bottom keylogger panel is gone
     await unmount(app as never);
   });
@@ -766,11 +768,18 @@ describe('test logger — step inspector + capture semantics on the continuous s
     const flags = rec.listFlags();
     expect(flags.length).toBe(1);
     expect(flags[0].seq).toBe(1); // the inspected step, not HEAD
+    // one flag per step: the chord again on the same step adds NO duplicate
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
+    expect(rec.listFlags().length).toBe(1);
+    // the flagged step carries the "flagged" pill in the step list
+    await tick();
+    expect(target.querySelector('button[data-entry-seq="1"] [data-flagged="1"]')).not.toBeNull();
+    expect(target.querySelector('button[data-entry-seq="2"] [data-flagged]')).toBeNull();
 
     // clicking the flag row loads the flagged state into the editor (already
     // viewed) and highlights the matching step row (scroll-to is a no-op in jsdom)
-    await waitFor(() => target.querySelector(`button[data-flag-open="${flags[0].id}"]`) !== null);
-    click(target.querySelector(`button[data-flag-open="${flags[0].id}"]`) as HTMLButtonElement);
+    await waitFor(() => target.querySelector(`li[data-flag-open="${flags[0].id}"]`) !== null);
+    click(target.querySelector(`li[data-flag-open="${flags[0].id}"]`) as HTMLElement);
     await tick();
     expect(row1.classList.contains('flag-target')).toBe(true);
     expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 5 } });
@@ -877,7 +886,7 @@ describe('test logger — step inspector + capture semantics on the continuous s
     const rowText = target.querySelector(`li[data-imported-id="${imp.flag.id}"]`)!.textContent ?? '';
     expect(rowText).toContain('imported legacy keyup log');
     expect(target.querySelector('ol[data-imported-window]')).toBeNull(); // no expandable window
-    click(target.querySelector(`button[data-imported-open="${imp.flag.id}"]`) as HTMLButtonElement);
+    click(target.querySelector(`li[data-imported-open="${imp.flag.id}"]`) as HTMLElement);
     await tick();
     // the imported flag sits on the recording's LAST seq (pre-flagged end
     // state) → the editor shows that state, locked

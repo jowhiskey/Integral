@@ -317,9 +317,10 @@
         border-radius: 4px;
         background: #fffaf0;
       }
-      /* one flag = one row: the #seq + key-event button on the left, the
-         comment box on the right — no expandable window (the step list below
-         is the log; clicking the row loads the flagged state into the editor) */
+      /* one flag = one clickable row: the left side carries #seq + key event
+         with a small remove button below it, the right side the comment box
+         (kept wide); no expandable window (the step list below is the log;
+         clicking the row loads the flagged state into the editor) */
       ul.flags li {
         border-bottom: 1px solid #f3e9d4;
         padding-bottom: 0.3em;
@@ -327,25 +328,41 @@
         flex-direction: row;
         align-items: flex-start;
         gap: 0.4em;
+        cursor: pointer;
       }
-      ul.flags li.viewing .flag-open {
+      ul.flags li.viewing {
         background: #fdf0d8;
       }
-      button.flag-open {
-        font-family: ui-monospace, monospace;
-        font-size: 0.72em;
-        text-align: left;
-        flex: 1 1 auto;
+      ul.flags .flag-left {
+        flex: 0 0 auto;
+        width: 200px;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.15em;
         min-width: 0;
-        border: none;
-        background: transparent;
-        padding: 0.2em 0.5em;
+      }
+      ul.flags .flag-label {
+        font-family: ui-monospace, monospace;
+        text-align: left;
+        word-break: break-all;
+      }
+      ul.flags .flag-label.imported {
+        color: #666;
+      }
+      ul.flags .flag-remove {
+        font: inherit;
+        border: 1px solid #e0c8a0;
+        border-radius: 3px;
+        background: #fafafa;
+        color: #a33;
+        padding: 0 0.35em;
         cursor: pointer;
       }
       ul.flags textarea {
         font: inherit;
-        font-size: 0.75em;
-        flex: 0 0 45%;
+        flex: 1 1 auto;
+        min-width: 0;
         border: 1px solid #e0d5b8;
         border-radius: 4px;
         padding: 0.15em 0.45em;
@@ -387,6 +404,14 @@
         outline: 2px solid #b26a00;
         outline-offset: -2px;
         background: #fdf3e0;
+      }
+      button.entry .flagged {
+        color: #7a5b00;
+        background: #fff6d5;
+        border: 1px solid #ecd9a0;
+        border-radius: 3px;
+        padding: 0 0.3em;
+        font-size: 0.9em;
       }
       button.entry .noop {
         color: #a60;

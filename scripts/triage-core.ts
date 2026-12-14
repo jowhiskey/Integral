@@ -67,7 +67,8 @@ import {
 
 /** One triage session: the entries of one continuous session (deduped by seq,
 // in seq order) plus its flags (deduped by id, last write wins — the sink is
-// append-only and flag edits are re-sent). */
+// append-only and flag edits/deletes are re-sent; a `deleted` tombstone wins
+// and the flag is dropped). */
 export interface TriageSession {
   readonly id: string;
   readonly entries: TestEntry[];
@@ -88,7 +89,7 @@ export function sessionsFromBatches(batches: readonly LogBatch[]): TriageSession
   return [...byId.entries()].map(([id, s]) => ({
     id,
     entries: [...s.entries.values()].sort((a, b) => a.seq - b.seq),
-    flags: [...s.flags.values()].sort((a, b) => a.seq - b.seq || (a.createdAt < b.createdAt ? -1 : 1)),
+    flags: [...s.flags.values()].filter((f) => f.deleted !== true).sort((a, b) => a.seq - b.seq || (a.createdAt < b.createdAt ? -1 : 1)),
   }));
 }
 

@@ -14,9 +14,11 @@
   // is gone from the surface — the recorder keeps that API for tests and file
   // imports only. The logger column shows, top to bottom: the live readout
   // line (caret / rejection / transient no-op pill), the FLAG INBOX (Ctrl+Alt+F
-  // or "flag now" flags the step currently being viewed — HEAD when none; old
+  // or "flag now" flags the step currently being viewed — HEAD when none, one
+  // flag per step; each row is clickable to view, with a remove button; old
   // exported bug files import as pre-flagged rows), and the SESSION STEP LIST —
-  // every step of the continuous session, live, no record/stop needed.
+  // every step of the continuous session, live, NEWEST ON TOP, flagged steps
+  // carry a "flagged" pill, no record/stop needed.
   // Clicking a step or a flag row loads the recorded state at that point INTO
   // THE EDITOR (per-channel walk-up via resolveAt); while an old step (seq <
   // HEAD) or an imported flag is shown, the editor is INPUT-LOCKED (a
@@ -71,10 +73,12 @@
   let mathmlText = $state('—');
 
   // ——— logger UI state: the continuous session + its flag inbox (dev-only) ———
-  /** The session's entries, synced APPEND-ONLY into a $state proxy: pushing
-   *  new items lets the keyed each-block reuse existing rows (handing it a
-   *  fresh array per flush re-renders the whole list per step — quadratic
-   *  and painfully slow in jsdom at a few hundred steps). */
+  /** The session's entries, NEWEST FIRST, synced into the $state proxy by
+   *  UNSHIFTING one new item per flush: the keyed each-block then reuses all
+   *  existing rows (handing it a fresh array per flush re-renders the whole
+   *  list per step — quadratic and painfully slow in jsdom at a few hundred
+   *  steps). Seq-indexed lookups go through entryAt()/rawEntries(), which
+   *  account for the reversed order. */
   let sesEntries: TestEntry[] = $state([]);
   let flags: Flag[] = $state([]);
   let importedFlags: { recording: StoredRecording; flag: Flag }[] = $state([]);
@@ -90,6 +94,8 @@
   let loggerCol: HTMLElement | undefined = $state();
   const viewingSessionSeq = $derived(viewing !== null && viewing.source === 'session' ? viewing.seq : null);
   const viewingImportedId = $derived(viewing !== null && viewing.source === 'imported' ? viewing.id : null);
+  /** Seqs of the session flags — the step list marks those rows "flagged". */
+  const flagSeqs = $derived(new Set(flags.map((f) => f.seq)));
   /** While an OLD step (old at click time) or an imported flag is shown in the
    *  editor, the editor is input-locked — a view of a recorded state, not the
    *  live formula. Viewing HEAD is live — no lock, and it stays unlocked as new
@@ -102,22 +108,30 @@
 
   const activeCase = $derived(CASES.find((c) => c.id === activeId) ?? null);
 
+  /** The recorder's raw entries (oldest first) — what resolveAt walks. */
+  const rawEntries = (): readonly TestEntry[] => recorder?.continuousSession()?.entries ?? [];
+  /** Seq-indexed lookup into the NEWEST-FIRST display array. */
+  const entryAt = (seq: number): TestEntry | undefined => sesEntries[sesEntries.length - 1 - seq];
+
   /** Re-read the recorder into the panel state. The session entries sync
-   *  append-only (see above); flags/imports are small lists — fresh slices. */
+   *  newest-first by unshifting one new item per flush (see above); the flag
+   *  lists are small — fresh reversed slices (newest flag on top). */
   function refreshPanel(): void {
     if (recorder === null) return;
-    const src = recorder.continuousSession()?.entries ?? [];
+    const src = rawEntries();
     if (src.length < sesEntries.length) {
       sesEntries.length = 0; // session replaced
       if (viewing !== null && viewing.source === 'session') viewing = null;
     }
-    while (sesEntries.length < src.length) sesEntries.push(src[sesEntries.length]);
+    // prepend the not-yet-synced tail (src[have..n-1]) newest-first
+    const have = sesEntries.length;
+    for (let i = src.length - 1; i >= have; i -= 1) sesEntries.unshift(src[i]);
     if (viewing !== null && viewing.source === 'session') {
       if (viewing.seq >= sesEntries.length) viewing = null; // session replaced
       else if (!viewing.old) viewing = { ...viewing, seq: sesEntries.length - 1 }; // live view follows HEAD
     }
-    flags = recorder.listFlags();
-    importedFlags = recorder.listImported();
+    flags = recorder.listFlags().slice().reverse();
+    importedFlags = recorder.listImported().slice().reverse();
   }
 
   /** Citable caret readout: kind + position path (+ slot / row index / token offset). */
@@ -165,7 +179,7 @@
   /** Re-seed the one editor in place with an envelope + caret — THE restore
    *  path: case loads, recording load (closing state), unload (empty formula),
    *  and step-click restore all go through here. */
-  function restoreEditor(envelope: Envelope, caret: Caret): void {
+  function restoreEditor(envelope: Envelope, caret: Caret, staticCaret = false): void {
     if (!caseContainer) return;
     controller?.destroy();
     caseContainer.replaceChildren();
@@ -173,6 +187,7 @@
       envelope,
       contextual: DEMO_CONTEXTUAL,
       onStateChange: refresh,
+      staticCaret, // view-only state: static red caret even while the editor is unfocused
     });
     controller.placeCaret(caret); // seed caret applied (validated, never logged)
     refresh(controller.getState());
@@ -211,12 +226,16 @@
       onJumpHead();
       return;
     }
+    const wasInspecting = inspectingNow;
     const old = seq < sesEntries.length - 1;
     viewing = { source: 'session', seq, old };
     flagTargetSeq = null;
-    if (old) {
-      const res = resolveAt(sesEntries, seq);
-      restoreEditor(res.ast as Envelope, res.caret as Caret);
+    // restore on old steps (view-only, static caret) AND on a HEAD click while
+    // inspecting — otherwise the editor stays stuck on the previously viewed
+    // state while the lock lifts
+    if (old || wasInspecting) {
+      const res = resolveAt(rawEntries(), seq);
+      restoreEditor(res.ast as Envelope, res.caret as Caret, old);
     }
     caseContainer?.focus();
   }
@@ -228,7 +247,7 @@
     if (sesEntries.length === 0) return;
     const head = sesEntries.length - 1;
     if (inspectingNow) {
-      const res = resolveAt(sesEntries, head);
+      const res = resolveAt(rawEntries(), head);
       restoreEditor(res.ast as Envelope, res.caret as Caret);
     }
     viewing = { source: 'session', seq: head, old: false };
@@ -248,12 +267,14 @@
   /** Flag-row click: load the flagged step's recorded state into the editor
    *  (locked when old) and scroll the matching step row into view, highlighted. */
   function onFlagClick(f: Flag): void {
+    const wasInspecting = inspectingNow;
     const old = f.seq < sesEntries.length - 1;
     viewing = { source: 'session', seq: f.seq, old };
     flagTargetSeq = f.seq;
-    if (old) {
-      const res = resolveAt(sesEntries, f.seq);
-      restoreEditor(res.ast as Envelope, res.caret as Caret);
+    // a flag at HEAD clicked while inspecting restores live HEAD (same rule as onEntryClick)
+    if (old || wasInspecting) {
+      const res = resolveAt(rawEntries(), f.seq);
+      restoreEditor(res.ast as Envelope, res.caret as Caret, old);
     }
     const row = caseContainer?.ownerDocument.querySelector(`button[data-entry-seq="${f.seq}"]`);
     (row as HTMLElement | null)?.scrollIntoView?.({ block: 'center' });
@@ -267,11 +288,24 @@
     flagTargetSeq = null;
     try {
       const res = resolveAt(imp.recording.entries, imp.flag.seq);
-      restoreEditor(res.ast as Envelope, res.caret as Caret);
+      restoreEditor(res.ast as Envelope, res.caret as Caret, true);
     } catch {
       // unresolvable import (not a full baseline) — the editor stays as is, still locked
     }
     caseContainer?.focus();
+  }
+
+  /** Remove a session flag (tombstone re-sent to the sink). */
+  function onFlagRemove(id: string): void {
+    recorder?.deleteFlag(id);
+    refreshPanel();
+  }
+
+  /** Remove an imported row — if it was being viewed, go back to live HEAD. */
+  function onImportedRemove(id: string): void {
+    recorder?.removeImported(id);
+    if (viewing?.source === 'imported' && viewing.id === id) onJumpHead();
+    refreshPanel();
   }
 
   function onFlagComment(id: string, text: string): void {
@@ -291,7 +325,7 @@
 
   /** One-line label for the step a session flag sits on. */
   const flagInputSummary = (f: Flag): string => {
-    const e = sesEntries[f.seq];
+    const e = entryAt(f.seq);
     return e === undefined ? '?' : inputSummary(e.input);
   };
 
@@ -496,24 +530,53 @@
         </div>
         <ul class="flags">
           {#each flags as f (f.id)}
-            <li data-flag-id={f.id} class:viewing={viewingSessionSeq === f.seq}>
-              <button type="button" class="flag-open" data-flag-open={f.id} onclick={() => onFlagClick(f)}>
-                #{f.seq} {flagInputSummary(f)}
-              </button>
+            <li
+              data-flag-id={f.id}
+              data-flag-open={f.id}
+              class:viewing={viewingSessionSeq === f.seq}
+              role="button"
+              tabindex="0"
+              onclick={(ev) => { if ((ev.target as HTMLElement).closest('textarea, .flag-remove') !== null) return; onFlagClick(f); }}
+              onkeydown={(ev) => { if ((ev.target as HTMLElement).closest('textarea, .flag-remove') !== null) return; if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onFlagClick(f); } }}
+            >
+              <div class="flag-left">
+                <span class="flag-label">#{f.seq} {flagInputSummary(f)}</span>
+                <button
+                  type="button"
+                  class="flag-remove"
+                  data-flag-remove={f.id}
+                  onclick={(ev) => { ev.stopPropagation(); onFlagRemove(f.id); }}
+                >remove</button>
+              </div>
               <textarea
                 data-flag-comment={f.id}
                 rows="2"
                 placeholder="comment…"
                 value={f.comment ?? ''}
+                onclick={(ev) => ev.stopPropagation()}
                 onchange={(ev) => onFlagComment(f.id, (ev.currentTarget as HTMLTextAreaElement).value)}
               ></textarea>
             </li>
           {/each}
           {#each importedFlags as imp (imp.flag.id)}
-            <li data-imported-id={imp.flag.id} class:viewing={viewingImportedId === imp.flag.id}>
-              <button type="button" class="flag-open imported" data-imported-open={imp.flag.id} onclick={() => onImportedClick(imp)}>
-                imported {imp.flag.title ?? imp.recording.id} — #{imp.flag.seq} of {imp.recording.entries.length}
-              </button>
+            <li
+              data-imported-id={imp.flag.id}
+              data-imported-open={imp.flag.id}
+              class:viewing={viewingImportedId === imp.flag.id}
+              role="button"
+              tabindex="0"
+              onclick={(ev) => { if ((ev.target as HTMLElement).closest('.flag-remove') !== null) return; onImportedClick(imp); }}
+              onkeydown={(ev) => { if ((ev.target as HTMLElement).closest('.flag-remove') !== null) return; if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onImportedClick(imp); } }}
+            >
+              <div class="flag-left">
+                <span class="flag-label imported">imported {imp.flag.title ?? imp.recording.id} — #{imp.flag.seq} of {imp.recording.entries.length}</span>
+                <button
+                  type="button"
+                  class="flag-remove"
+                  data-imported-remove={imp.flag.id}
+                  onclick={(ev) => { ev.stopPropagation(); onImportedRemove(imp.flag.id); }}
+                >remove</button>
+              </div>
             </li>
           {/each}
         </ul>
@@ -521,7 +584,7 @@
     {/if}
     {#if sesEntries.length > 0}
       <div class="label entries-label">
-        session steps ({sesEntries.length} — click one to view its state in the editor)
+        session steps ({sesEntries.length}, newest on top — click one to view its state in the editor)
         {#if inspectingNow}
           <span class="lock-note" data-input-lock>viewing a recorded state — input locked</span>
           <button type="button" class="jump-head" data-jump-head onclick={onJumpHead}>jump to HEAD</button>
@@ -535,6 +598,7 @@
               class:flag-target={flagTargetSeq === e.seq}
               onclick={() => onEntryClick(e.seq)}>
               #{e.seq} {inputSummary(e.input)}
+              {#if flagSeqs.has(e.seq)}<span class="flagged" data-flagged={e.seq}>flagged</span>{/if}
               {#if e.rejection}<span class="rej">rejected</span>{/if}
               {#if e.noop}<span class="noop eng">noop {e.noop.cls}{#if e.noop.rule} {e.noop.rule}{/if}</span>{/if}
               {#if deriveMechanicalNoop(e)}<span class="noop" data-noop={e.seq}>mechanical no-op</span>{/if}

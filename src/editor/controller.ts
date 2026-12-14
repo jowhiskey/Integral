@@ -116,6 +116,12 @@ export interface EditorControllerOptions {
    *  suppression follows pure caret placements surgically (no MathML
    *  rebuild). Default false (no suppression — every name paints). */
   readonly suppressActiveName?: boolean;
+  /** View-only state (demo step inspector, ruled 2026-12-14): the caret
+   *  overlay paints STATIC — red, no blink — at the seeded caret even while
+   *  the container is unfocused (the old case browser's recorded-state
+   *  caret). Default false: a live editor paints the caret only while
+   *  focused (OA-caret-focus, rec-mwes87dv-3). */
+  readonly staticCaret?: boolean;
 }
 
 const CARET_CSS = `
@@ -132,6 +138,10 @@ const CARET_CSS = `
   0% { opacity: 1; }
   50% { opacity: 0; }
   100% { opacity: 1; }
+}
+.integral-caret-static {
+  background: #c62828;
+  animation: none;
 }
 .integral-highlight {
   background: rgba(255, 0, 0, 0.25);
@@ -198,6 +208,9 @@ export class EditorController {
    *  while the editor container is focused (the keydown handler already acts
    *  only while focused; the caret div now hides on blur too). */
   private focused = false;
+  /** Static view-only caret (ruled 2026-12-14): when true the overlay paints
+   *  regardless of focus, styled `.integral-caret-static` (red, no blink). */
+  private readonly staticCaret: boolean;
   /** Styling seam (2026-12-11): the contextual names (defined variables), the
    *  washed variable, and the hover callback — host data driving the glyph
    *  classification; plain fields, never logged, never serialized. */
@@ -259,8 +272,9 @@ export class EditorController {
     // 24px line-box floor: the container keeps one line of height even when empty.
     container.style.minHeight = '24px';
     if (!container.hasAttribute('tabindex')) container.setAttribute('tabindex', '0');
+    this.staticCaret = options.staticCaret ?? false;
     this.caretDiv = doc.createElement('div');
-    this.caretDiv.className = 'integral-caret';
+    this.caretDiv.className = this.staticCaret ? 'integral-caret integral-caret-static' : 'integral-caret';
     container.appendChild(this.caretDiv);
     this.bandDiv = doc.createElement('div');
     this.bandDiv.className = 'integral-suggest-band';
@@ -1047,11 +1061,12 @@ export class EditorController {
 
   /** Re-anchor the caret overlay against the current rendered tree (e.g. after a
    *  resize/scroll changed element rects). Does not rebuild the MathML. The
-   *  caret div is visible ONLY while the container is focused
-   *  (OA-caret-focus, rec-mwes87dv-3). */
+   *  caret div is visible while the container is focused (OA-caret-focus,
+   *  rec-mwes87dv-3) — or ALWAYS on a static view-only state (staticCaret,
+   *  ruled 2026-12-14), painted red without the blink. */
   updateCaret(): void {
     if (this.rendered === null) return;
-    if (!this.focused) {
+    if (!this.focused && !this.staticCaret) {
       this.caretDiv.style.display = 'none';
       return;
     }

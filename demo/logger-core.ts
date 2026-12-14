@@ -411,6 +411,10 @@ export interface Flag {
   readonly comment?: string;
   readonly title?: string;
   readonly window?: { readonly before: number; readonly after: number };
+  /** Tombstone marker: the last write of a deleted flag carries this — the sink
+   *  is append-only, so deletion re-sends the flag with `deleted: true` and
+   *  consumers (dedupe by id, last wins) drop it. */
+  readonly deleted?: boolean;
 }
 
 /** The default incident window sliced around a flagged step. */

@@ -338,9 +338,17 @@ describe('dogfood v2 chunk C — flag chord (Ctrl+Alt+F) + flag inbox UI', () =>
     expect(ses.entries.length).toBe(2); // no log entry for the chord itself
     expect(JSON.stringify(envelopeOf(app.getController()!.getState()))).toBe(astBefore); // editor never saw it
 
-    // a near-miss chord (Ctrl without Alt) does not flag
+    // a near-miss chord (Ctrl without Alt) does not flag (it IS logged as a
+    // normal key entry, so HEAD moves to seq 2)
     editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true }));
     expect(rec.listFlags().length).toBe(1);
+    expect(ses.entries.length).toBe(3); // the near-miss keystroke was logged
+    // one flag per step: flagging the same seq again returns the existing flag
+    const fa = rec.flag('x')!;
+    const fb = rec.flag('y')!;
+    expect(fa.seq).toBe(2);
+    expect(fb.id).toBe(fa.id); // no duplicate
+    expect(rec.listFlags().length).toBe(2); // seq 1 (chord) + seq 2
     await unmount(app as never);
     void target;
   });
@@ -351,7 +359,7 @@ describe('dogfood v2 chunk C — flag chord (Ctrl+Alt+F) + flag inbox UI', () =>
     const editor = editorOf(target);
     editor.focus();
     const rec = app.getRecorder()!;
-    mockFetch(rec);
+    const mock = mockFetch(rec);
     const ses = rec.continuousSession()!;
     press(editor, '5');
     press(editor, '0');
@@ -383,7 +391,7 @@ describe('dogfood v2 chunk C — flag chord (Ctrl+Alt+F) + flag inbox UI', () =>
     // that state into the editor (locked) and highlights the step row
     press(editor, 'ArrowLeft'); // e3: caret-only; HEAD = 3, flag seq = 2
     await tick();
-    click(target.querySelector(`button[data-flag-open="${f.id}"]`) as HTMLButtonElement);
+    click(target.querySelector(`li[data-flag-open="${f.id}"]`) as HTMLElement);
     await tick();
     const row2 = target.querySelector('button[data-entry-seq="2"]') as HTMLButtonElement;
     expect(row2.classList.contains('flag-target')).toBe(true); // scrolled-to + highlighted
@@ -393,6 +401,101 @@ describe('dogfood v2 chunk C — flag chord (Ctrl+Alt+F) + flag inbox UI', () =>
     expect(st.caret).toEqual({ kind: 'token', path: [], index: 2 }); // the flagged step's caret
     expect(li.classList.contains('viewing')).toBe(true);
     expect(ses.entries.length).toBe(4); // the row click appended nothing
+    // the flagged step carries the "flagged" pill in the step list
+    expect(target.querySelector('button[data-entry-seq="2"] [data-flagged="2"]')).not.toBeNull();
+
+    // inbox newest on top: a second flag (at HEAD seq 3) renders as the FIRST row
+    const f2 = rec.flag('second')!;
+    expect(f2.seq).toBe(3);
+    await waitFor(() => target.querySelectorAll('ul.flags > li').length === 2);
+    expect(target.querySelector('ul.flags > li')!.getAttribute('data-flag-id')).toBe(f2.id);
+
+    // remove button (below the id/type on the left) deletes the flag: row gone,
+    // listFlags shrinks, and the flush re-sends the flag as a deleted tombstone
+    click(target.querySelector(`button[data-flag-remove="${f2.id}"]`) as HTMLButtonElement);
+    await waitFor(() => target.querySelectorAll('ul.flags > li').length === 1);
+    expect(rec.listFlags().map((x) => x.id)).toEqual([f.id]);
+    await rec.flushNow();
+    const sentFlags = mock.calls.flatMap((c) => parseBatch(c.body).flags);
+    expect(sentFlags.some((x) => x.id === f2.id && x.deleted === true)).toBe(true);
+    await unmount(app as never);
+  });
+
+  it('typing Space/Enter in the comment textarea does NOT activate the row (no focus steal, no state load, nothing logged); Enter/Space on the row itself still opens it', async () => {
+    const { target, app } = mountApp();
+    await tick();
+    const editor = editorOf(target);
+    editor.focus();
+    const rec = app.getRecorder()!;
+    mockFetch(rec);
+    press(editor, '5');
+    const f = rec.flag('note')!;
+    expect(f.seq).toBe(1);
+    await waitFor(() => target.querySelector(`li[data-flag-id="${f.id}"]`) !== null);
+    const li = target.querySelector(`li[data-flag-id="${f.id}"]`) as HTMLElement;
+    const ta = li.querySelector(`textarea[data-flag-comment="${f.id}"]`) as HTMLTextAreaElement;
+    ta.focus();
+    expect(document.activeElement).toBe(ta);
+
+    // Space inside the comment box must stay there: the row's keydown
+    // activation must ignore events coming from the textarea / remove button
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    await tick();
+    expect(document.activeElement).toBe(ta); // the editor did NOT steal focus
+    expect(li.classList.contains('viewing')).toBe(false); // no state load
+    expect(editor.classList.contains('input-locked')).toBe(false);
+    expect(rec.continuousSession()!.entries.length).toBe(2); // baseline + '5', nothing more
+
+    // Enter/Space on the row itself (target = the row, not the textarea) still opens it
+    li.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await tick();
+    expect(li.classList.contains('viewing')).toBe(true);
+    expect(document.activeElement).toBe(editor); // row activation focuses the editor, as designed
+    await unmount(app as never);
+  });
+
+  it('a viewed (non-live) state paints a STATIC red caret at the recorded position even while the editor is unfocused (old case-browser behavior); jump-to-HEAD returns to the live caret', async () => {
+    const { target, app } = mountApp();
+    await tick();
+    const editor = editorOf(target);
+    editor.focus();
+    const rec = app.getRecorder()!;
+    mockFetch(rec);
+    press(editor, '5');
+    press(editor, '0'); // HEAD = 2, ast = 50
+    const f = rec.flag('note')!;
+    expect(f.seq).toBe(2);
+    press(editor, 'ArrowLeft'); // HEAD = 3 — the flag's step is now OLD
+    await tick();
+    await waitFor(() => target.querySelector(`li[data-flag-id="${f.id}"]`) !== null);
+
+    // the static-caret style ships with the controller's injected stylesheet
+    expect([...document.head.querySelectorAll('style')].some((s) => (s.textContent ?? '').includes('.integral-caret-static'))).toBe(true);
+
+    // clicking the flag row loads the old state view-only: locked + static caret
+    click(target.querySelector(`li[data-flag-open="${f.id}"]`) as HTMLElement);
+    await tick();
+    expect(editor.classList.contains('input-locked')).toBe(true);
+    const caretDiv = editor.querySelector('.integral-caret') as HTMLElement;
+    expect(caretDiv.classList.contains('integral-caret-static')).toBe(true);
+    expect(caretDiv.style.display).not.toBe('none'); // editor focused by the click
+
+    // focusing the comment box blurs the editor — the static caret STAYS
+    const ta = target.querySelector(`textarea[data-flag-comment="${f.id}"]`) as HTMLTextAreaElement;
+    ta.focus();
+    await tick();
+    expect(document.activeElement).toBe(ta);
+    expect(caretDiv.classList.contains('integral-caret-static')).toBe(true);
+    expect(caretDiv.style.display).not.toBe('none'); // still painted while unfocused
+
+    // jump-to-HEAD re-seeds a LIVE controller: no static class, caret follows focus again
+    click(target.querySelector('button[data-jump-head]') as HTMLButtonElement);
+    await tick();
+    expect(editor.classList.contains('input-locked')).toBe(false);
+    expect(document.activeElement).toBe(editor);
+    const liveCaret = editor.querySelector('.integral-caret') as HTMLElement;
+    expect(liveCaret.classList.contains('integral-caret-static')).toBe(false);
+    expect(liveCaret.style.display).not.toBe('none'); // focused → live caret visible
     await unmount(app as never);
   });
 
@@ -437,7 +540,7 @@ describe('dogfood v2 chunk C — flag chord (Ctrl+Alt+F) + flag inbox UI', () =>
 
     // clicking the imported row loads the imported recording's state at the flag
     // (the pre-flagged seq = the recording's LAST entry) into the editor — locked, view-only
-    click(target.querySelector(`button[data-imported-open="${imp.flag.id}"]`) as HTMLButtonElement);
+    click(target.querySelector(`li[data-imported-open="${imp.flag.id}"]`) as HTMLElement);
     await tick();
     expect(editor.classList.contains('input-locked')).toBe(true);
     expect(li.classList.contains('viewing')).toBe(true);
@@ -574,6 +677,54 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
     expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 5078 } });
     await unmount(app as never);
   });
+
+  it('clicking the HEAD entry while an old step is viewed restores the live HEAD state (not stuck on the old one) — same for a flag row sitting at HEAD', async () => {
+    const { target, app } = mountApp();
+    await tick();
+    const editor = editorOf(target);
+    editor.focus();
+    const rec = app.getRecorder()!;
+    mockFetch(rec);
+    const ses = rec.continuousSession()!;
+    press(editor, '1');
+    press(editor, '+');
+    press(editor, '1'); // HEAD = seq 3, ast = 1+1
+    await tick();
+    const headAst = JSON.stringify(envelopeOf(app.getController()!.getState()));
+    const headCaret = JSON.stringify(app.getController()!.getState().caret);
+
+    // view the "1+" step (seq 2) → locked, editor shows the old state
+    click(target.querySelector('button[data-entry-seq="2"]') as HTMLButtonElement);
+    await tick();
+    expect(editor.classList.contains('input-locked')).toBe(true);
+    expect(JSON.stringify(envelopeOf(app.getController()!.getState()))).not.toBe(headAst);
+
+    // click the HEAD entry (seq 3) → restores HEAD live: unlocked, HEAD ast + caret, typing flows
+    click(target.querySelector('button[data-entry-seq="3"]') as HTMLButtonElement);
+    await tick();
+    expect(editor.classList.contains('input-locked')).toBe(false);
+    expect(JSON.stringify(envelopeOf(app.getController()!.getState()))).toBe(headAst);
+    expect(JSON.stringify(app.getController()!.getState().caret)).toBe(headCaret);
+    const n = ses.entries.length;
+    press(editor, '5');
+    await tick();
+    expect(ses.entries.length).toBe(n + 1); // a real entry, not swallowed
+    expect(editor.classList.contains('input-locked')).toBe(false);
+    const headAst2 = JSON.stringify(envelopeOf(app.getController()!.getState()));
+
+    // a flag sitting AT HEAD: view an old step again, then click the flag row → HEAD restored live
+    const f = rec.flag('at head')!;
+    expect(f.seq).toBe(ses.entries.length - 1);
+    click(target.querySelector('button[data-entry-seq="2"]') as HTMLButtonElement);
+    await tick();
+    expect(editor.classList.contains('input-locked')).toBe(true);
+    await waitFor(() => target.querySelector(`li[data-flag-open="${f.id}"]`) !== null);
+    click(target.querySelector(`li[data-flag-open="${f.id}"]`) as HTMLElement);
+    await tick();
+    expect(editor.classList.contains('input-locked')).toBe(false);
+    expect(JSON.stringify(envelopeOf(app.getController()!.getState()))).toBe(headAst2);
+    await unmount(app as never);
+  });
 });
 
 describe('dogfood v2 chunk F — engine noop classification in the demo (pill + auto-flag + entry tag)', () => {
@@ -623,7 +774,7 @@ describe('dogfood v2 chunk F — engine noop classification in the demo (pill + 
     await unmount(app as never);
   });
 
-  it('silent no-op (ArrowLeft on the empty formula): entry tagged silent, auto-flag, and NO pill', async () => {
+  it('silent no-op (ArrowLeft on the empty formula): entry tagged silent and shown as a noop badge in the step list — but NO auto-flag (the owner flags silent no-ops manually) and NO pill', async () => {
     const { target, app } = mountApp();
     await tick();
     const editor = editorOf(target);
@@ -634,15 +785,15 @@ describe('dogfood v2 chunk F — engine noop classification in the demo (pill + 
     const ses = rec.continuousSession()!;
     const entry = ses.entries[ses.entries.length - 1];
     expect(entry.noop).toEqual({ cls: 'silent' });
-    const flags = rec.listFlags();
-    expect(flags.length).toBe(1);
-    expect(flags[0].seq).toBe(entry.seq);
-    expect(flags[0].comment).toBe('auto-noop silent');
+    expect(rec.listFlags()).toEqual([]); // silent: tag-only, no inbox entry
     await tick();
-    expect(target.querySelector('[data-noop-pill]')).toBeNull(); // silent: auto-flag only
+    expect(target.querySelector('[data-noop-pill]')).toBeNull(); // silent: no pill
+    // the noop badge rides the step row in the log list
+    expect(target.querySelector(`button[data-entry-seq="${entry.seq}"] .noop.eng`)!.textContent).toContain('silent');
     await rec.flushNow();
-    const sentEntries = mock.calls.flatMap((c) => parseBatch(c.body).entries);
-    expect(sentEntries.some((e) => e.noop?.cls === 'silent')).toBe(true);
+    const sent = mock.calls.flatMap((c) => parseBatch(c.body));
+    expect(sent.flatMap((c) => c.entries).some((e) => e.noop?.cls === 'silent')).toBe(true);
+    expect(sent.flatMap((c) => c.flags).some((f) => f.comment === 'auto-noop silent')).toBe(false);
     await unmount(app as never);
   });
 

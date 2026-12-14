@@ -154,6 +154,18 @@ describe('sessionsFromBatches', () => {
     expect(a.flags).toHaveLength(1);
     expect(a.flags[0].comment).toBe('edited');
   });
+
+  it('a deleted tombstone (last write) drops the flag', () => {
+    const s1 = record([key('2'), key('+')], 'ses-c');
+    const f = flagAt(s1, 1, { comment: 'bug' });
+    const b1: LogBatch = { sessionId: 'ses-c', flushedAt: 't1', entries: s1.entries, flags: [f] };
+    const b2: LogBatch = { sessionId: 'ses-c', flushedAt: 't2', entries: [], flags: [{ ...f, deleted: true }] };
+    const sessions = sessionsFromBatches([b1, b2]);
+    expect(sessions[0].flags).toHaveLength(0);
+    // a tombstone followed by a re-flag (same id) revives it — last write wins
+    const b3: LogBatch = { sessionId: 'ses-c', flushedAt: 't3', entries: [], flags: [f] };
+    expect(sessionsFromBatches([b1, b2, b3])[0].flags).toHaveLength(1);
+  });
 });
 
 // ——— replay verdicts ———

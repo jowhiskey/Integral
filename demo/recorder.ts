@@ -508,11 +508,14 @@ export class Recorder {
   /** Flag a moment of the continuous session (the Ctrl+Alt+F chord): HEAD by
    *  default, or an explicit `seq` — an old step can be flagged after the fact
    *  while it is being viewed. The flag slices an incident window around its
-   *  seq at read time. */
+   *  seq at read time. ONE FLAG PER STEP: flagging an already-flagged seq
+   *  returns the existing flag (no duplicate lands in the inbox or the sink). */
   flag(comment?: string, seq?: number): Flag | null {
     if (this.cont === null) return null;
     const head = Math.max(0, this.cont.entries.length - 1);
     const target = seq === undefined ? head : Math.max(0, Math.min(seq, head));
+    const existing = this.cont.flags.find((x) => x.seq === target);
+    if (existing !== undefined) return existing;
     const f: Flag = {
       id: `flag-${this.now().toString(36)}-${(this.idCounter++).toString(36)}`,
       seq: target,
@@ -528,6 +531,27 @@ export class Recorder {
 
   listFlags(): Flag[] {
     return this.cont?.flags.slice() ?? [];
+  }
+
+  /** Delete a flag: removed locally and re-sent to the sink as a tombstone
+   *  (`deleted: true` — the sink is append-only; consumers dedupe by id,
+   *  last write wins, and drop tombstoned flags). */
+  deleteFlag(id: string): void {
+    if (this.cont === null) return;
+    const i = this.cont.flags.findIndex((f) => f.id === id);
+    if (i < 0) return;
+    const [removed] = this.cont.flags.splice(i, 1);
+    this.outFlags.push({ ...removed, deleted: true });
+    this.scheduleFlush();
+    this.onChange?.();
+  }
+
+  /** Remove an imported (pre-flagged file) row from the inbox — local only,
+   *  imports are never sent to the sink. */
+  removeImported(id: string): void {
+    const before = this.imported.length;
+    this.imported = this.imported.filter((x) => x.flag.id !== id);
+    if (this.imported.length !== before) this.onChange?.();
   }
 
   /** Edit a flag's comment/title after the fact — the updated flag is re-sent
@@ -679,10 +703,12 @@ export class Recorder {
       this.contSnap = snap;
       this.outbox.push(entry);
       this.scheduleFlush();
-      // gate/silent no-ops auto-flag the continuous session at THIS entry's seq
-      // (the entry was just pushed, so flag()'s seq lands exactly on it):
-      // "the user did something and nothing happened" is the reportable class.
-      if (noop !== null && (noop.cls === 'gate' || noop.cls === 'silent')) {
+      // gate no-ops auto-flag the continuous session at THIS entry's seq (the
+      // entry was just pushed, so flag()'s seq lands exactly on it): "the user
+      // did something and nothing happened" at the contract gate is the
+      // reportable class. silent no-ops are tag-only (the noop badge in the
+      // step list) — the owner flags them manually.
+      if (noop !== null && noop.cls === 'gate') {
         this.flag(`auto-noop ${noop.cls}${noop.rule !== undefined ? ` ${noop.rule}` : ''}`);
       }
     }
