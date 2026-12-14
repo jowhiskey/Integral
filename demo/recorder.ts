@@ -45,12 +45,17 @@ import { envelopeOf, isRowNode, nodeAt, rowArgs, type Caret, type Path } from '.
 import {
   LOG_VERSION,
   diffSnapshots,
+  serializeBatch,
   serializeBugFile,
   serializeClusterFile,
   serializeStorage,
   parseStorage,
+  recordingsFromLogFile,
+  preflaggedWindow,
   STYLE_WHITELIST,
+  type Flag,
   type InputEvent,
+  type NoopTag,
   type PaintState,
   type Rect,
   type RejectionInfo,
@@ -213,7 +218,24 @@ export interface RecorderOptions {
   /** Injectable geometry sampler (real DOM by default). */
   sampler?: GeometrySampler;
   readonly now?: () => number;
+  /** While true, captured inputs are dropped BEFORE capture (the step inspector's
+   *  input-lock: no entries, no pending input — the keypress is not logged at all). */
+  readonly isInputLocked?: () => boolean;
+  /** Injectable network for the continuous emitter (real fetch by default). */
+  readonly fetchFn?: (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{ ok: boolean; status: number }>;
+  /** Injectable beacon for the pagehide flush (navigator.sendBeacon by default). */
+  readonly beaconFn?: (url: string, body: string) => boolean;
+  /** Batched-flush interval in ms (default 300); a full batch flushes immediately. */
+  readonly flushIntervalMs?: number;
 }
+
+/** The ingest endpoint the dev-server sink (demo/vite.config.ts) answers on. */
+export const INGEST_URL = '/__testlog/ingest';
+
+/** Batch size that triggers an immediate flush; hard cap keeps a dead server from
+ *  growing the in-page buffer without bound. */
+const FLUSH_BATCH_SIZE = 50;
+const OUTBOX_CAP = 10000;
 
 interface PendingInput {
   readonly input: InputEvent;
@@ -237,6 +259,25 @@ export class Recorder {
   private lastSnap: Snapshot | null = null;
   private pending: PendingInput | null = null;
   private idCounter = 0;
+  // ——— continuous session (dogfood loop v2, dev-only) ———
+  private readonly isInputLocked: () => boolean;
+  /** Injectable (tests swap it like `sampler`): the batch POST. */
+  fetchFn: NonNullable<RecorderOptions['fetchFn']>;
+  private readonly beaconFn: ((url: string, body: string) => boolean) | null;
+  private readonly flushIntervalMs: number;
+  /** The always-on continuous session (null until startContinuous). */
+  private cont: { id: string; entries: TestEntry[]; flags: Flag[] } | null = null;
+  private contSnap: Snapshot | null = null;
+  private outbox: TestEntry[] = [];
+  private outFlags: Flag[] = [];
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private flushing = false;
+  private outboxWarned = false;
+  /** The engine swallow point's classification of the in-flight input (set by
+   *  the classifier between capture and bubble; attached to the flushed entry). */
+  private pendingNoop: NoopTag | null = null;
+  /** Old exported files imported as pre-flagged windows. */
+  private imported: { recording: StoredRecording; flag: Flag }[] = [];
 
   constructor(options: RecorderOptions) {
     this.container = options.container;
@@ -246,6 +287,15 @@ export class Recorder {
     this.sampler = options.sampler ?? domGeometrySampler(options.container);
     const view = options.container.ownerDocument.defaultView;
     this.storage = options.storage !== undefined ? options.storage : (view?.localStorage ?? null);
+    this.isInputLocked = options.isInputLocked ?? (() => false);
+    this.fetchFn =
+      options.fetchFn ??
+      ((url, init) => fetch(url, init) as unknown as Promise<{ ok: boolean; status: number }>);
+    this.flushIntervalMs = options.flushIntervalMs ?? 300;
+    const nav = (typeof navigator !== 'undefined' ? navigator : undefined) as Navigator | undefined;
+    this.beaconFn =
+      options.beaconFn ??
+      (typeof nav?.sendBeacon === 'function' ? (url, body) => nav.sendBeacon(url, body) : null);
     const parent = options.container.parentElement;
     if (parent === null) throw new Error('Recorder: the editor container needs a parent element');
     this.parent = parent;
@@ -256,6 +306,9 @@ export class Recorder {
     parent.addEventListener('keydown', this.onBubble);
     parent.addEventListener('compositionend', this.onBubble);
     parent.addEventListener('click', this.onBubble);
+    if (this.beaconFn !== null && typeof window !== 'undefined') {
+      window.addEventListener('pagehide', this.onPageHide);
+    }
   }
 
   // ——— state machine ———
@@ -331,9 +384,14 @@ export class Recorder {
 
   // ——— capture ———
 
-  /** Capture-phase: record the pending input (before the editor's handlers). */
+  /** Capture-phase: record the pending input (before the editor's handlers).
+   *  Captures for the open manual recording AND/OR the continuous session;
+   *  while the input-lock is on (step inspector viewing an old step) nothing
+   *  is captured at all. */
   private readonly onCapture = (ev: Event): void => {
-    if (this.recording === null || this.pending !== null) return;
+    if (this.recording === null && this.cont === null) return;
+    if (this.pending !== null) return;
+    if (this.isInputLocked()) return;
     const target = ev.target;
     if (!(target instanceof Node) || !this.container.contains(target)) return;
     const input = this.inputFromEvent(ev);
@@ -379,9 +437,13 @@ export class Recorder {
   }
 
   /** Wrap a programmatic editor action (case load, vocabulary buttons) so it
-   *  logs as one entry when recording. */
+   *  logs as one entry when recording and/or the continuous session is on. */
   recordAction(fn: () => void, input: InputEvent): void {
-    if (this.recording === null) {
+    if (this.recording === null && this.cont === null) {
+      fn();
+      return;
+    }
+    if (this.isInputLocked()) {
       fn();
       return;
     }
@@ -393,26 +455,221 @@ export class Recorder {
     }
   }
 
-  /** One entry from the controller's current state, diffed against the last. */
+  // ——— continuous session + flags (dogfood loop v2, dev-only) ———
+
+  /** Start the always-on continuous session: seq 0 is the FULL baseline with
+   *  input `session-open` (a replay anchor). Returns the session id. */
+  startContinuous(): string | null {
+    if (this.cont !== null) return this.cont.id;
+    const ctl = this.getController();
+    if (ctl === null) return null;
+    const id = `ses-${this.now().toString(36)}-${(this.idCounter++).toString(36)}`;
+    this.cont = { id, entries: [], flags: [] };
+    this.contSnap = this.sample(ctl);
+    const baseline: TestEntry = { seq: 0, t: this.now(), input: { kind: 'session-open' }, ...diffSnapshots(null, this.contSnap) };
+    this.cont.entries.push(baseline);
+    this.outbox.push(baseline);
+    this.scheduleFlush();
+    this.onChange?.();
+    return id;
+  }
+
+  /** The live continuous session (null until started). */
+  continuousSession(): { readonly id: string; readonly entries: TestEntry[]; readonly flags: Flag[] } | null {
+    return this.cont === null ? null : { id: this.cont.id, entries: this.cont.entries, flags: this.cont.flags };
+  }
+
+  /** Log a commit anchor on the CONTINUOUS session: a FULL snapshot entry with
+   *  input `commit` (replay anchor after every commit — the editor session
+   *  boundary). The manual Record mode keeps its pure input-entry semantics. */
+  recordCommit(): void {
+    if (this.cont === null) return;
+    const ctl = this.getController();
+    if (ctl === null) return;
+    const snap = this.sample(ctl);
+    const entry: TestEntry = { seq: this.cont.entries.length, t: this.now(), input: { kind: 'commit' }, ...diffSnapshots(null, snap) };
+    this.cont.entries.push(entry);
+    this.contSnap = snap;
+    this.outbox.push(entry);
+    this.scheduleFlush();
+    this.onChange?.();
+  }
+
+  /** The engine swallow point reports its noop classification here (the demo
+   *  installs the classifier); the tag rides the in-flight input's entry. */
+  noteNoop(tag: NoopTag): void {
+    this.pendingNoop = tag;
+  }
+
+  /** Flag the current moment of the continuous session (the Ctrl+Alt+F chord).
+   *  The flag slices an incident window around its seq at read time. */
+  flag(comment?: string): Flag | null {
+    if (this.cont === null) return null;
+    const f: Flag = {
+      id: `flag-${this.now().toString(36)}-${(this.idCounter++).toString(36)}`,
+      seq: Math.max(0, this.cont.entries.length - 1),
+      createdAt: new Date(this.now()).toISOString(),
+      ...(comment !== undefined && comment !== '' ? { comment } : {}),
+    };
+    this.cont.flags.push(f);
+    this.outFlags.push(f);
+    this.scheduleFlush();
+    this.onChange?.();
+    return f;
+  }
+
+  listFlags(): Flag[] {
+    return this.cont?.flags.slice() ?? [];
+  }
+
+  /** Edit a flag's comment/title after the fact — the updated flag is re-sent
+   *  (the sink is append-only; consumers dedupe by id, last wins). */
+  private updateFlag(id: string, patch: Partial<Pick<Flag, 'comment' | 'title'>>): void {
+    if (this.cont === null) return;
+    const i = this.cont.flags.findIndex((f) => f.id === id);
+    if (i < 0) return;
+    const updated: Flag = { ...this.cont.flags[i], ...patch };
+    if (updated.comment === '') delete (updated as { comment?: string }).comment;
+    if (updated.title === '') delete (updated as { title?: string }).title;
+    this.cont.flags.splice(i, 1, updated);
+    this.outFlags.push(updated);
+    this.scheduleFlush();
+    this.onChange?.();
+  }
+
+  setFlagComment(id: string, text: string): void {
+    this.updateFlag(id, { comment: text });
+  }
+
+  setFlagTitle(id: string, title: string): void {
+    this.updateFlag(id, { title });
+  }
+
+  /** Import an old exported bug/cluster file: every recording lands as a
+   *  pre-flagged window (one flag covering its whole log). */
+  importLogFile(text: string): StoredRecording[] {
+    const recs = recordingsFromLogFile(text);
+    const nowIso = new Date(this.now()).toISOString();
+    for (const rec of recs) this.imported.push({ recording: rec, flag: preflaggedWindow(rec, nowIso) });
+    this.onChange?.();
+    return recs;
+  }
+
+  listImported(): { recording: StoredRecording; flag: Flag }[] {
+    return this.imported.slice();
+  }
+
+  // ——— batched async flush to the dev-server sink ———
+
+  /** Buffer → schedule a flush. Serialization happens ONLY inside runFlush
+   *  (a timer/await callback), never on the keypress path. */
+  private scheduleFlush(): void {
+    if (this.cont === null) return;
+    if (this.outbox.length >= FLUSH_BATCH_SIZE) {
+      void this.runFlush();
+      return;
+    }
+    if (this.flushTimer === null) {
+      this.flushTimer = setTimeout(() => {
+        this.flushTimer = null;
+        void this.runFlush();
+      }, this.flushIntervalMs);
+    }
+  }
+
+  /** One batched POST of the pending entries/flags. On failure the batch goes
+   *  back to the front of the outbox (retried on the next flush); the in-page
+   *  cap drops the oldest entries if the server stays unreachable. */
+  async runFlush(): Promise<void> {
+    if (this.flushing || this.cont === null) return;
+    if (this.outbox.length === 0 && this.outFlags.length === 0) return;
+    this.flushing = true;
+    const entries = this.outbox;
+    const flags = this.outFlags;
+    this.outbox = [];
+    this.outFlags = [];
+    try {
+      const body = serializeBatch({
+        sessionId: this.cont.id,
+        flushedAt: new Date(this.now()).toISOString(),
+        entries,
+        flags,
+      });
+      const res = await this.fetchFn(INGEST_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      if (!res.ok) throw new Error(`ingest ${res.status}`);
+    } catch {
+      this.outbox = [...entries, ...this.outbox];
+      this.outFlags = [...flags, ...this.outFlags];
+      if (this.outbox.length > OUTBOX_CAP) {
+        this.outbox.splice(0, this.outbox.length - OUTBOX_CAP);
+        if (!this.outboxWarned) {
+          this.outboxWarned = true;
+          console.warn('Recorder: testlog sink unreachable — dropping oldest buffered entries');
+        }
+      }
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  /** Test/manual hook: flush the buffer now and await the round-trip. */
+  flushNow(): Promise<void> {
+    return this.runFlush();
+  }
+
+  /** Last-chance flush when the page goes away. */
+  private readonly onPageHide = (): void => {
+    if (this.cont === null || this.beaconFn === null) return;
+    if (this.outbox.length === 0 && this.outFlags.length === 0) return;
+    const body = serializeBatch({
+      sessionId: this.cont.id,
+      flushedAt: new Date(this.now()).toISOString(),
+      entries: this.outbox,
+      flags: this.outFlags,
+    });
+    this.outbox = [];
+    this.outFlags = [];
+    this.beaconFn(INGEST_URL, body);
+  };
+
+  /** One entry from the controller's current state, diffed against the last —
+   *  appended to the open manual recording and/or the continuous session (one
+   *  sample, two diff chains). Anchor inputs (case-load, commit) store the
+   *  FULL snapshot in both chains — they are the replay anchors. */
   private flush(): void {
     const pending = this.pending;
-    const rec = this.recording;
-    if (pending === null || rec === null) return;
+    if (pending === null) return;
+    if (this.recording === null && this.cont === null) return;
     this.pending = null;
     const ctl = this.getController();
     if (ctl === null) return;
     const snap = this.sample(ctl);
-    const diffs = diffSnapshots(this.lastSnap, snap);
     const rejection = this.readRejection(pending, ctl);
-    const entry: TestEntry = {
-      seq: rec.entries.length,
+    const noop = this.pendingNoop;
+    this.pendingNoop = null;
+    const anchor = pending.input.kind === 'case-load' || pending.input.kind === 'commit';
+    const header = {
       t: pending.t,
       input: pending.input,
       ...(rejection === null ? {} : { rejection }),
-      ...diffs,
+      ...(noop === null ? {} : { noop }),
     };
-    rec.entries.push(entry);
-    this.lastSnap = snap;
+    if (this.recording !== null) {
+      const rec = this.recording;
+      rec.entries.push({ seq: rec.entries.length, ...header, ...(anchor ? diffSnapshots(null, snap) : diffSnapshots(this.lastSnap, snap)) });
+      this.lastSnap = snap;
+    }
+    if (this.cont !== null) {
+      const entry: TestEntry = {
+        seq: this.cont.entries.length,
+        ...header,
+        ...(anchor ? diffSnapshots(null, snap) : diffSnapshots(this.contSnap, snap)),
+      };
+      this.cont.entries.push(entry);
+      this.contSnap = snap;
+      this.outbox.push(entry);
+      this.scheduleFlush();
+    }
     this.persist();
     this.onChange?.();
   }
@@ -541,6 +798,13 @@ export class Recorder {
   }
 
   destroy(): void {
+    if (this.flushTimer !== null) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.beaconFn !== null && typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', this.onPageHide);
+    }
     this.parent.removeEventListener('keydown', this.onCapture, true);
     this.parent.removeEventListener('compositionend', this.onCapture, true);
     this.parent.removeEventListener('click', this.onCapture, true);

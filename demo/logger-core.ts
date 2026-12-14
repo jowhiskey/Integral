@@ -29,6 +29,8 @@ export interface Rect {
 /** The input event that produced an entry (the header's event field). */
 export type InputEvent =
   | { readonly kind: 'record-start' }
+  | { readonly kind: 'session-open' }
+  | { readonly kind: 'commit' }
   | { readonly kind: 'key'; readonly type: string; readonly key: string; readonly code: string; readonly mods: string }
   | { readonly kind: 'click'; readonly x?: number; readonly y?: number; readonly target: string }
   | { readonly kind: 'case-load'; readonly caseId: string };
@@ -50,14 +52,25 @@ export interface PaintState {
   readonly anchorKey: string | null;
 }
 
+/** The engine-classified no-op tag attached to an entry at flush time (chunk
+ *  F: the swallow point reports its class; the recorder pins it on the entry
+ *  that carried the input). `rule` carries the named rule id for 'rule' no-ops
+ *  and the gate code for 'gate' no-ops. */
+export interface NoopTag {
+  readonly cls: 'rule' | 'gate' | 'silent';
+  readonly rule?: string;
+}
+
 /** One recorded step. Header fields (seq/t/input, + rejection when the engine
- *  rejected the input) are always present; every other field is a DIFF —
+ *  rejected the input, + the classified no-op tag when the swallow point
+ *  reported one) are always present; every other field is a DIFF —
  *  present only when changed since the previous entry. */
 export interface TestEntry {
   readonly seq: number;
   readonly t: number;
   readonly input: InputEvent;
   readonly rejection?: RejectionInfo;
+  readonly noop?: NoopTag;
   readonly caret?: unknown;
   readonly caretRect?: Rect | null;
   readonly ast?: unknown;
@@ -373,6 +386,10 @@ export function inputSummary(input: InputEvent): string {
   switch (input.kind) {
     case 'record-start':
       return 'record start';
+    case 'session-open':
+      return 'session open';
+    case 'commit':
+      return 'commit';
     case 'key':
       return `${input.type} ${JSON.stringify(input.key)}${input.mods !== '' ? ` [${input.mods}]` : ''}`;
     case 'click':
@@ -380,4 +397,112 @@ export function inputSummary(input: InputEvent): string {
     case 'case-load':
       return `case load ${input.caseId}`;
   }
+}
+
+// ——— flags + incident windows (dogfood loop v2) ———
+
+/** One flag: a marked moment in a session's step stream. `seq` is the step the
+ *  flag sits on; `window` overrides the default slice (imported recordings flag
+ *  the whole log as one window). `title` is fillable later. */
+export interface Flag {
+  readonly id: string;
+  readonly seq: number;
+  readonly createdAt: string;
+  readonly comment?: string;
+  readonly title?: string;
+  readonly window?: { readonly before: number; readonly after: number };
+}
+
+/** The default incident window sliced around a flagged step. */
+export const FLAG_WINDOW_BEFORE = 20;
+export const FLAG_WINDOW_AFTER = 20;
+
+/** The incident window of a flag over a session's entries: the contiguous slice
+ *  [seq-before, seq+after] clamped to the log, as [fromSeq, toSeq] inclusive.
+ *  Returns null when the flag's seq is outside the log. */
+export function sliceWindow(
+  entryCount: number,
+  flag: Pick<Flag, 'seq' | 'window'>,
+): { readonly from: number; readonly to: number } | null {
+  if (entryCount <= 0 || flag.seq < 0 || flag.seq >= entryCount) return null;
+  const before = flag.window?.before ?? FLAG_WINDOW_BEFORE;
+  const after = flag.window?.after ?? FLAG_WINDOW_AFTER;
+  return {
+    from: Math.max(0, flag.seq - before),
+    to: Math.min(entryCount - 1, flag.seq + after),
+  };
+}
+
+/** The entries of an incident window (a live slice of the session's log). */
+export function windowEntries(entries: readonly TestEntry[], flag: Pick<Flag, 'seq' | 'window'>): TestEntry[] {
+  const w = sliceWindow(entries.length, flag);
+  if (w === null) return [];
+  return entries.slice(w.from, w.to + 1);
+}
+
+// ——— server batches (the continuous emitter's flush envelope) ———
+
+/** One flushed batch to the dev-server sink: the entries/flags not yet
+ *  acknowledged, wrapped with the session id and a client timestamp. The sink
+ *  adds its own `receivedAt` per line (append-only JSONL). */
+export interface LogBatch {
+  readonly sessionId: string;
+  readonly flushedAt: string;
+  readonly entries: TestEntry[];
+  readonly flags: Flag[];
+}
+
+export function serializeBatch(batch: LogBatch): string {
+  return JSON.stringify(batch);
+}
+
+/** Schema-stable parse of one ingest batch (the sink validates with this too —
+ *  keep the two in sync: minimal structural checks only). */
+export function parseBatch(text: string): LogBatch {
+  const parsed = JSON.parse(text) as Partial<LogBatch>;
+  if (
+    parsed === null ||
+    typeof parsed !== 'object' ||
+    typeof parsed.sessionId !== 'string' ||
+    typeof parsed.flushedAt !== 'string' ||
+    !Array.isArray(parsed.entries) ||
+    !Array.isArray(parsed.flags)
+  ) {
+    throw new Error('parseBatch: not a testlog batch');
+  }
+  return parsed as LogBatch;
+}
+
+// ——— import of old exported files as pre-flagged windows ———
+
+/** The recordings inside an exported bug/cluster file, as stored recordings
+ *  (entries verbatim — old exports are pre-flagged windows, not edited). */
+export function recordingsFromLogFile(text: string): StoredRecording[] {
+  const file = parseLogFile(text);
+  const asRec = (raw: Record<string, unknown>): StoredRecording => ({
+    id: String(raw.id ?? `import-${Date.now().toString(36)}`),
+    title: String(raw.title ?? ''),
+    createdAt: String(raw.recordedAt ?? raw.exportedAt ?? new Date(0).toISOString()),
+    updatedAt: String(raw.exportedAt ?? raw.recordedAt ?? new Date(0).toISOString()),
+    paintGeometry: raw.paintGeometry === true,
+    entries: (raw.entries as TestEntry[]) ?? [],
+    comments: {},
+  });
+  if (file.kind === 'cluster' && Array.isArray(file.recordings)) {
+    return (file.recordings as Record<string, unknown>[]).map(asRec);
+  }
+  if (Array.isArray(file.entries)) return [asRec(file)];
+  throw new Error('recordingsFromLogFile: no entries or recordings in file');
+}
+
+/** The pre-flagged window an imported recording carries: one flag on its last
+ *  step, window covering the whole log. */
+export function preflaggedWindow(rec: StoredRecording, nowIso: string): Flag {
+  return {
+    id: `${rec.id}-imported`,
+    seq: Math.max(0, rec.entries.length - 1),
+    createdAt: nowIso,
+    title: rec.title === '' ? undefined : rec.title,
+    window: { before: rec.entries.length, after: 0 },
+  };
 }

@@ -77,6 +77,10 @@
    *  re-render (a same-reference value does not propagate in Svelte 5). */
   let entries: TestEntry[] = $state([]);
   let expanded: number | null = $state(null);
+  /** While an OLD step (seq < HEAD) is expanded in the step inspector, the live
+   *  editor is input-locked — the recorded snapshot renders without touching
+   *  live state. HEAD itself (the last step) is not "old" — no lock. */
+  const inspectingNow = $derived(expanded !== null && entries.length > 0 && expanded < entries.length - 1);
   let previewEl: HTMLDivElement | undefined = $state();
   let drafts = $state<Record<string, string>>({});
 
@@ -361,6 +365,7 @@
       const ctl = controller;
       if (!caseContainer || !ctl) return;
       const committed = ctl.commit();
+      recorder?.recordCommit(); // replay anchor: full snapshot after every commit
       const caret = ctl.getState().caret; // blur must not move the caret
       ctl.destroy();
       caseContainer.replaceChildren();
@@ -369,12 +374,17 @@
       refresh(controller.getState());
     });
     // The usability-test recorder: capture-phase input capture + per-entry
-    // diff logging around the ONE editor above.
+    // diff logging around the ONE editor above. Dogfood loop v2: in dev the
+    // CONTINUOUS session also starts here — every input is buffered in-page
+    // and flushed batched/async to the dev-server sink (never on the keypress
+    // path); the manual Record mode above stays for crafted repros.
     recorder = new Recorder({
       container: caseContainer,
       getController: () => controller,
       onChange: () => refreshPanel(),
+      isInputLocked: () => inspectingNow,
     });
+    if (import.meta.env.DEV) recorder.startContinuous();
     refreshPanel();
   });
 
