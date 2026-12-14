@@ -545,12 +545,13 @@ describe('test logger — review panel interactions', () => {
     expect(base.paint).toBeDefined();
     expect(Object.keys(base.paint!).sort()).toEqual(['anchorKey', 'anchorRect', 'caretRect']);
     expect(base.paint!.anchorKey).toBe('[]'); // caret token@1 on the num → extent element key
-    // re-pinned 2026-11-11 (demo rework, step-click restore): clicking entry 2
-    // above restored the editor to THAT step's after-state (num 50, caret
-    // token@2), so the new recording's baseline sits there → 507, not 570
-    press(editor, '7'); // caret at token@2 (entry 2's restored after-state) → 507
+    // re-pinned 2026-12-14 (dogfood v2 chunk D, snapshot-only inspector): clicking
+    // entry 2 above no longer restores the editor — it stays at the post-stop
+    // state (num 50, caret token@1 after the ArrowLeft), so the new recording's
+    // baseline sits there → 570, not 507
+    press(editor, '7'); // caret still at token@1 → 570
     const e1 = live.entries[1];
-    expect(e1.ast).toEqual({ v: 1, root: { type: 'num', value: 507 } });
+    expect(e1.ast).toEqual({ v: 1, root: { type: 'num', value: 570 } });
     await unmount(app as never);
   });
 });
@@ -645,7 +646,7 @@ describe('test logger — whitelist-as-data and element-level diff on live entri
   });
 });
 
-describe('test logger — demo rework 2026-11-11: load/unload restore, one name input, step-click restore, keydown-only capture, pin placement, list spacing', () => {
+describe('test logger — demo rework 2026-11-11: load/unload restore, one name input, step-click snapshot review + input lock (re-pinned 2026-12-14), keydown-only capture, pin placement, list spacing', () => {
   it('LOAD = closing-state restore: the editor shows the last step’s after-state (AST + caret byte-exact), the rendered MathML matches the last-step MathML, the panel shows the entries, the name input holds the title', async () => {
     const { target, app } = mountApp();
     await tick();
@@ -812,7 +813,7 @@ describe('test logger — demo rework 2026-11-11: load/unload restore, one name 
     await unmount(app as never);
   });
 
-  it('STEP-CLICK restore: clicking a step sets the editor to that step’s after-state — zero-diff steps walk up per channel; typing afterwards changes the editor only (recording untouched); no restore while recording', async () => {
+  it('STEP-CLICK snapshot-only + input lock: clicking a step renders its after-state in the PREVIEW only (zero-diff steps walk up per channel) — the live editor is never re-seeded; while an old step is open the editor is locked (keys/clicks swallowed at capture, nothing logged, flag chord still works); jump-to-HEAD lifts the lock and typing changes the editor only (recording untouched)', async () => {
     const { target, app } = mountApp();
     await tick();
     const editor = editorOf(target);
@@ -820,52 +821,95 @@ describe('test logger — demo rework 2026-11-11: load/unload restore, one name 
     const rec = app.getRecorder()!;
     startRecording(target, 'steps');
     press(editor, '5'); // e1: ast num 5, caret token@1
-    press(editor, 'ArrowLeft'); // e2: caret-only — zero ast/mathml diff (the walk-up case)
+    press(editor, '0'); // e2: ast num 50, caret token@2
+    press(editor, 'ArrowLeft'); // e3: caret-only — zero ast/mathml diff (the walk-up case)
     stopRecording(target);
     await tick(); // let the recordings list render the row before loading it
     const id = rec.listRecordings()[0].id;
     const stored = rec.getRecording(id)!;
     const entries = stored.entries;
-    expect(entries[2].ast).toBeUndefined();
-    expect(entries[2].mathml).toBeUndefined();
+    expect(entries[3].ast).toBeUndefined();
+    expect(entries[3].mathml).toBeUndefined();
 
-    // load → closing state (e2 after-state: ast walked up from e1, caret token@0)
+    // load → closing state (e3 after-state: ast walked up from e2, caret token@1) — load still restores
     openRec(target, id);
     await tick();
     let st = app.getController()!.getState();
-    expect(envelopeOf(st)).toEqual(resolveAt(entries, 2).ast);
-    expect(st.caret).toEqual({ kind: 'token', path: [], index: 0 });
+    expect(envelopeOf(st)).toEqual(resolveAt(entries, 3).ast);
+    expect(st.caret).toEqual({ kind: 'token', path: [], index: 1 });
 
-    // click step 2 (zero-diff): AST walks up to e1, caret comes from e2
-    click(target.querySelector('button[data-entry-seq="2"]') as HTMLButtonElement);
-    await tick();
-    st = app.getController()!.getState();
-    expect(envelopeOf(st)).toEqual(entries[1].ast); // still num 5 — e2 carried no ast
-    expect(st.caret).toEqual(entries[2].caret); // token@0
-
-    // click step 1 → that step's after-state (num 5, caret token@1)
+    // click step 1 (num 5, caret token@1) → snapshot in the PREVIEW only; the
+    // live editor stays at the closing state (num 50, token@1)
     click(target.querySelector('button[data-entry-seq="1"]') as HTMLButtonElement);
-    await tick();
+    await waitFor(() => target.querySelector('[data-entry-detail="1"]') !== null);
     st = app.getController()!.getState();
-    expect(envelopeOf(st)).toEqual(entries[1].ast);
-    expect(st.caret).toEqual(entries[1].caret); // token@1
+    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'num', value: 50 } }); // NOT restored to step 1
+    expect(st.caret).toEqual({ kind: 'token', path: [], index: 1 });
+    const detail = target.querySelector('[data-entry-detail="1"]') as HTMLElement;
+    expect(detail.querySelector('.log-preview math mn')!.textContent).toBe('5'); // the recorded snapshot (walk-up: mn from e1)
+    expect(editor.classList.contains('input-locked')).toBe(true); // old step open → locked
+    expect(target.querySelector('[data-input-lock]')).not.toBeNull();
+    expect(target.querySelector('button[data-jump-head]')).not.toBeNull();
 
-    // the editor stays live: further typing changes the editor only
-    const before = rec.getRecording(id)!.entries.length;
-    press(editor, '7'); // at token@1 (end of 5) → 57
+    // locked: a keydown on the editor is swallowed at document capture — no state
+    // change, no log entry (neither the loaded recording nor the continuous session)
+    const contBefore = rec.continuousSession()!.entries.length;
+    const keyEv = new KeyboardEvent('keydown', { key: '7', bubbles: true, cancelable: true });
+    editor.dispatchEvent(keyEv);
     await tick();
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 57 } });
+    expect(keyEv.defaultPrevented).toBe(true);
+    st = app.getController()!.getState();
+    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'num', value: 50 } });
+    expect(st.caret).toEqual({ kind: 'token', path: [], index: 1 });
+    expect(rec.getRecording(id)!.entries.length).toBe(entries.length);
+    expect(rec.continuousSession()!.entries.length).toBe(contBefore);
+    // a click inside the editor is swallowed too
+    const clickEv = new MouseEvent('click', { bubbles: true, cancelable: true });
+    editor.dispatchEvent(clickEv);
+    await tick();
+    expect(clickEv.defaultPrevented).toBe(true);
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 50 } });
+
+    // the flag chord still fires while locked (document-level, ahead of the guard)
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
+    expect(rec.listFlags().length).toBe(1);
+
+    // jump to HEAD → the lock lifts; typing works again and changes the editor only
+    click(target.querySelector('button[data-jump-head]') as HTMLButtonElement);
+    await tick();
+    expect(editor.classList.contains('input-locked')).toBe(false);
+    expect(target.querySelector('button[data-jump-head]')).toBeNull(); // HEAD open → no lock UI
+    expect(target.querySelector('[data-entry-detail="3"]')).not.toBeNull(); // HEAD expanded
+    const before = rec.getRecording(id)!.entries.length;
+    press(editor, '7'); // caret token@1 in 50 → 570
+    await tick();
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 570 } });
     expect(rec.getRecording(id)!.entries.length).toBe(before); // the loaded recording is untouched
     expect(parseStorage(localStorage.getItem(STORAGE_KEY)!).recordings.find((r) => r.id === id)!.entries.length).toBe(before);
 
-    // while recording, a step click does NOT restore (the live diff chain is protected)
+    // while recording, a step click no longer restores either — and an old step
+    // locks: the swallowed key lands NO entry in the live log
     click(target.querySelector('button[data-unload]') as HTMLButtonElement);
     startRecording(target, 'live');
     press(editor, '0'); // num 0 — e1 of the live log (the editor was reset by the unload)
-    click(target.querySelector('button[data-entry-seq="0"]') as HTMLButtonElement); // the baseline row
+    click(target.querySelector('button[data-entry-seq="0"]') as HTMLButtonElement); // the baseline row = an old step
     await tick();
-    // NOT reset to the baseline's empty formula — the editor stays at the typed state
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 0 } });
+    expect(editor.classList.contains('input-locked')).toBe(true);
+    const liveBefore = rec.currentRecording()!.entries.length;
+    const liveEv = new KeyboardEvent('keydown', { key: '9', bubbles: true, cancelable: true });
+    editor.dispatchEvent(liveEv);
+    await tick();
+    expect(liveEv.defaultPrevented).toBe(true);
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 0 } }); // NOT 09
+    expect(rec.currentRecording()!.entries.length).toBe(liveBefore); // swallowed → not logged
+    // clicking HEAD mid-recording lifts the lock; the next key is a live entry again
+    click(target.querySelector('button[data-entry-seq="1"]') as HTMLButtonElement);
+    await tick();
+    expect(editor.classList.contains('input-locked')).toBe(false);
+    press(editor, '9');
+    await tick();
+    expect(envelopeOf(app.getController()!.getState())).not.toEqual({ v: 1, root: { type: 'num', value: 0 } });
+    expect(rec.currentRecording()!.entries.length).toBe(liveBefore + 1);
     await unmount(app as never);
   });
 

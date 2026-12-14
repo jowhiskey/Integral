@@ -4,8 +4,9 @@
 // in-page, flushed batched/async to the dev-server sink — serialization only
 // inside the flush callback), replay anchors (session-open / commit / case-load
 // full snapshots), flags, import-as-pre-flagged-windows, and the batch schema.
-// Later chunks add: flag hotkey + inbox UI, input-lock inspector, triage, noop
-// classification.
+// Chunk C: flag hotkey (Ctrl+Alt+F) + flag inbox UI. Chunk D: step inspector —
+// snapshot-only review + input lock + jump-to-HEAD. Remaining: triage
+// pipeline, engine noop classification.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, unmount } from 'svelte';
@@ -420,6 +421,112 @@ describe('dogfood v2 chunk C — flag chord (Ctrl+Alt+F) + flag inbox UI', () =>
     await waitFor(() => target.querySelector(`ol[data-imported-window="${imp.flag.id}"]`) !== null);
     const rows = target.querySelectorAll(`ol[data-imported-window="${imp.flag.id}"] li[data-imported-entry-seq]`);
     expect(rows.length).toBe(2); // pre-flagged window = the whole recording
+    await unmount(app as never);
+  });
+});
+
+describe('dogfood v2 chunk D — step inspector: snapshot-only review + input lock + jump-to-HEAD', () => {
+  /** Record a two-key session, stop, load it — the entries panel shows its steps. */
+  async function recordAndLoad(target: HTMLElement, app: AppExports, title: string): Promise<string> {
+    const editor = editorOf(target);
+    const rec = app.getRecorder()!;
+    const ti = target.querySelector('input[data-title]') as HTMLInputElement;
+    ti.value = title;
+    ti.dispatchEvent(new Event('input', { bubbles: true }));
+    click(target.querySelector('button[data-record]') as HTMLButtonElement);
+    press(editor, '5');
+    press(editor, '0');
+    click(target.querySelector('button[data-record]') as HTMLButtonElement); // stop
+    await tick(); // let the recordings list render the new row
+    const id = rec.listRecordings()[0].id;
+    click(target.querySelector(`button[data-rec-open="${id}"]`) as HTMLButtonElement); // load → panel + closing state
+    await tick();
+    return id;
+  }
+
+  it('while an old step is expanded the editor is input-locked: keys/clicks are swallowed before recorder + controller (no entries, no state change), recordAction buttons no-op, the flag chord still flags, and jump-to-HEAD lifts the lock', async () => {
+    const { target, app } = mountApp();
+    await tick();
+    const editor = editorOf(target);
+    editor.focus();
+    const rec = app.getRecorder()!;
+    mockFetch(rec);
+    const ses = rec.continuousSession()!;
+    await recordAndLoad(target, app, 'inspect me');
+    // closing state restored by the load: num 50, caret token@2
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 50 } });
+
+    // expand step 1 (an old step) → locked
+    click(target.querySelector('button[data-entry-seq="1"]') as HTMLButtonElement);
+    await waitFor(() => target.querySelector('[data-entry-detail="1"]') !== null);
+    expect(editor.classList.contains('input-locked')).toBe(true);
+    expect(target.querySelector('[data-input-lock]')).not.toBeNull();
+    expect(target.querySelector('button[data-jump-head]')).not.toBeNull();
+    // the preview shows the step-1 snapshot (num 5); the live editor does not change
+    const detail = target.querySelector('[data-entry-detail="1"]') as HTMLElement;
+    expect(detail.querySelector('.log-preview math mn')!.textContent).toBe('5');
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 50 } });
+
+    // locked: keydown + click aimed at the editor are swallowed at document capture
+    const contBefore = ses.entries.length;
+    const keyEv = new KeyboardEvent('keydown', { key: '7', bubbles: true, cancelable: true });
+    editor.dispatchEvent(keyEv);
+    const clickEv = new MouseEvent('click', { bubbles: true, cancelable: true });
+    editor.dispatchEvent(clickEv);
+    await tick();
+    expect(keyEv.defaultPrevented).toBe(true);
+    expect(clickEv.defaultPrevented).toBe(true);
+    expect(ses.entries.length).toBe(contBefore); // nothing logged
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 50 } });
+    // a programmatic editor action (recordAction) no-ops while locked — no unlogged state jump
+    click(target.querySelector('button[data-insert-root]') as HTMLButtonElement);
+    await tick();
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 50 } });
+    expect(ses.entries.length).toBe(contBefore);
+    // the flag chord still fires while locked (document-level, ahead of the guard)
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', code: 'KeyF', ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
+    expect(rec.listFlags().length).toBe(1);
+
+    // jump to HEAD → the lock lifts; typing lands again (cont entry + live change)
+    click(target.querySelector('button[data-jump-head]') as HTMLButtonElement);
+    await tick();
+    expect(editor.classList.contains('input-locked')).toBe(false);
+    expect(target.querySelector('button[data-jump-head]')).toBeNull();
+    press(editor, '7'); // caret token@2 (end of 50) → 507
+    await tick();
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 507 } });
+    expect(ses.entries.length).toBe(contBefore + 1);
+    await unmount(app as never);
+  });
+
+  it('HEAD itself is not an old step (no lock); collapsing the expanded step lifts the lock too', async () => {
+    const { target, app } = mountApp();
+    await tick();
+    const editor = editorOf(target);
+    editor.focus();
+    const rec = app.getRecorder()!;
+    mockFetch(rec);
+    await recordAndLoad(target, app, 'head test');
+
+    // expand HEAD (the last step) → no lock, input flows
+    click(target.querySelector('button[data-entry-seq="2"]') as HTMLButtonElement);
+    await waitFor(() => target.querySelector('[data-entry-detail="2"]') !== null);
+    expect(editor.classList.contains('input-locked')).toBe(false);
+    expect(target.querySelector('button[data-jump-head]')).toBeNull();
+    press(editor, '7'); // caret token@2 (end of 50) → 507
+    await tick();
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 507 } });
+
+    // expand an old step → locked; click the same step again (collapse) → unlocked
+    click(target.querySelector('button[data-entry-seq="1"]') as HTMLButtonElement);
+    await tick();
+    expect(editor.classList.contains('input-locked')).toBe(true);
+    click(target.querySelector('button[data-entry-seq="1"]') as HTMLButtonElement); // toggle off
+    await tick();
+    expect(editor.classList.contains('input-locked')).toBe(false);
+    press(editor, '8'); // caret token@3 (end of 507) → 5078
+    await tick();
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 5078 } });
     await unmount(app as never);
   });
 });

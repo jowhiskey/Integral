@@ -547,6 +547,24 @@
         font-size: 1.1em;
         cursor: text; /* the MathML container is a text surface — show the text cursor */
       }
+      /* input-locked while the step inspector reviews an old step (dogfood loop v2) */
+      .integral-editor.input-locked {
+        outline: 2px dashed #b26a00;
+        cursor: not-allowed;
+      }
+      .entries-label .lock-note {
+        color: #b26a00;
+        font-weight: 600;
+      }
+      .entries-label .jump-head {
+        font: inherit;
+        font-size: 0.85em;
+        border: 1px solid #b26a00;
+        border-radius: 4px;
+        background: #fdf3e0;
+        padding: 0.1em 0.5em;
+        cursor: pointer;
+      }
 
       /* ——— T9 insertion vocabulary buttons ——— */
       .vocab-ops {

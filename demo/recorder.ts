@@ -437,13 +437,13 @@ export class Recorder {
   }
 
   /** Wrap a programmatic editor action (case load, vocabulary buttons) so it
-   *  logs as one entry when recording and/or the continuous session is on. */
+   *  logs as one entry when recording and/or the continuous session is on.
+   *  While the input-lock is on (step inspector viewing an old step) the
+   *  action is SKIPPED entirely — no state change, no log entry, so the log
+   *  never carries an unlogged jump. */
   recordAction(fn: () => void, input: InputEvent): void {
+    if (this.isInputLocked()) return;
     if (this.recording === null && this.cont === null) {
-      fn();
-      return;
-    }
-    if (this.isInputLocked()) {
       fn();
       return;
     }

@@ -14,11 +14,15 @@
   // load) appends one unified-diff entry — a field appears only when changed.
   // Capture is KEYDOWN-ONLY: keyup is never captured, and a bare modifier keydown
   // (Shift/Control/Alt/Meta) is no step of its own — its state rides on the next
-  // keydown's modifier flags. The panel lists entries; clicking one expands it
-  // (the state in effect at that entry: MathML from the most recent entry that
-  // changed it, caret from the resolved caret rect) AND, for a loaded recording,
-  // restores that step's after-state into the editor (per-channel walk-up via
-  // resolveAt); comments pin below the entry. Loading a recording restores its
+  // keydown's modifier flags. The panel lists entries; clicking one expands it —
+  // the state in effect at that entry (MathML from the most recent entry that
+  // changed it, caret from the resolved caret rect, per-channel walk-up via
+  // resolveAt) renders in the PREVIEW pane only; the live editor is NEVER
+  // re-seeded by a step click, and while an old step (seq < HEAD) stays expanded
+  // the editor is INPUT-LOCKED (a document-capture guard swallows every
+  // key/click/composition event aimed at the editor — nothing applied, nothing
+  // logged) until jump-to-HEAD or a click on the last step lifts the lock;
+  // comments pin below the entry. Loading a recording restores its
   // CLOSING state (the last step's after-state) into the editor — editor and
   // panel in sync; Unload clears the loaded recording and resets the editor to
   // the empty formula. The header's one name input is the single name surface:
@@ -94,6 +98,8 @@
   let expandedFlag: string | null = $state(null);
   /** Cleanup for the document-level flag-chord listener (set in onMount, dev). */
   let removeFlagChord: (() => void) | null = null;
+  /** Cleanup for the document-level input-lock guard (set in onMount). */
+  let removeLockGuard: (() => void) | null = null;
 
   const activeCase = $derived(CASES.find((c) => c.id === activeId) ?? null);
   const activeRecId = $derived(activeRec?.id ?? null);
@@ -238,17 +244,20 @@
     recorder?.setPaint(paintOn);
   }
 
-  /** Entry click: toggle the review expansion; when a recording is loaded (not
-   *  recording — a restore mid-recording would corrupt the live diff chain),
-   *  also set the editor to that step's after-state. The editor stays live:
-   *  further typing changes the editor only, the recording is untouched. */
+  /** Entry click: toggle the review expansion. The recorded after-state renders
+   *  in the preview pane ONLY (the $effect below) — the live editor is never
+   *  re-seeded by a step click. While an old step (seq < HEAD) stays expanded
+   *  the editor is input-locked (the capture guard) and nothing is logged. */
   function onEntryClick(seq: number): void {
     expanded = expanded === seq ? null : seq;
-    if (!recordingNow && activeRec !== null) {
-      restoreRecordingState(activeRec.entries, seq);
-      activeId = null;
-      caseContainer?.focus();
-    }
+    caseContainer?.focus();
+  }
+
+  /** Jump to HEAD: expand the last step — HEAD is not "old", so the input
+   *  lock lifts and the editor accepts input again. */
+  function onJumpHead(): void {
+    if (entries.length === 0) return;
+    expanded = entries.length - 1;
   }
 
   // The one name input is the single surface for a record's name — plain
@@ -457,11 +466,29 @@
       document.addEventListener('keydown', onFlagChord, true);
       removeFlagChord = () => document.removeEventListener('keydown', onFlagChord, true);
     }
+    // Step-inspector input lock (dogfood loop v2): while an OLD step (seq <
+    // HEAD) is expanded, every input event aimed at the editor is swallowed at
+    // DOCUMENT capture — ahead of the recorder's container capture listener
+    // and the controller's at-target handlers — so nothing is applied and
+    // nothing is logged. Registered AFTER the flag chord, so Ctrl+Alt+F still
+    // flags while locked.
+    const lockGuard = (ev: Event): void => {
+      if (!inspectingNow) return;
+      if (!caseContainer || !(ev.target instanceof Node) || !caseContainer.contains(ev.target)) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+    };
+    const lockTypes = ['keydown', 'keyup', 'click', 'compositionend'];
+    for (const type of lockTypes) document.addEventListener(type, lockGuard, true);
+    removeLockGuard = () => {
+      for (const type of lockTypes) document.removeEventListener(type, lockGuard, true);
+    };
     refreshPanel();
   });
 
   onDestroy(() => {
     removeFlagChord?.();
+    removeLockGuard?.();
   });
 
   // test/host accessors (the mounted component exposes these)
@@ -511,7 +538,7 @@
 <div class="stage">
   <div class="editor-col">
     <div class="label">case editor — loads the active case’s seed; re-click the active case to reset; free typing by default</div>
-    <div id="case-editor" bind:this={caseContainer} class="integral-editor" tabindex="0" role="textbox" aria-label="case editor"></div>
+    <div id="case-editor" bind:this={caseContainer} class="integral-editor" class:input-locked={inspectingNow} tabindex="0" role="textbox" aria-label="case editor"></div>
     {#if activeCase?.keys !== undefined}
       <button type="button" data-run-keys onclick={() => activeCase && typeKeys(activeCase)}>
         type instruction `{activeCase.keys}`
@@ -616,7 +643,11 @@
     {/if}
     {#if entries.length > 0}
       <div class="label entries-label">
-        {recordingNow ? 'recording' : 'viewing'} ({entries.length} entries — click one to expand{#if !recordingNow && openRecId !== null}, restore that step's state into the editor{/if})
+        {recordingNow ? 'recording' : 'viewing'} ({entries.length} entries — click one to expand its snapshot in the preview)
+        {#if inspectingNow}
+          <span class="lock-note" data-input-lock>input locked while an old step is open</span>
+          <button type="button" class="jump-head" data-jump-head onclick={onJumpHead}>jump to HEAD</button>
+        {/if}
       </div>
       <ol class="entries">
         {#each entries as e (e.seq)}
