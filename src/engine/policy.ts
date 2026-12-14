@@ -44,6 +44,7 @@ import {
   refOfPath,
   rowArgs,
   slotValue,
+  slotsOf,
   subLabelText,
   tokenText,
   type Caret,
@@ -409,6 +410,201 @@ function powBaseSeamRedirect(env: Envelope, station: TokenStation): SeamStation 
 /** The token-edge → row-seam redirects, in precedence order. */
 const tokenSeamRedirect = (env: Envelope, station: TokenStation): SeamStation | null =>
   legalSeamRedirect(env, station) ?? powBaseSeamRedirect(env, station);
+
+// ——— Fence pairing: the paren-highlight matcher (2026-12-14 redesign) ———
+//
+// Pure read-only matchers over the envelope — no DOM, no state change, no log
+// entry. The editor resolves the glyph pair these return for the caret paint
+// and the hover wash. A dangling fence resolves to null and gets no paint.
+
+/** Which edge of a fenced container: its open paren or its close paren. */
+export type FenceSide = 'open' | 'close';
+
+/** A fence glyph addressed by owning node path + side — the same key shape
+ *  the editor's fenceGlyphs element map carries. */
+export interface FenceRef {
+  readonly path: Path;
+  readonly side: FenceSide;
+}
+
+const samePath = (a: Path, b: Path): boolean =>
+  a.length === b.length && a.every((step, i) => step === b[i]);
+
+/** A group/fn renders its own close fence exactly when close !== false. */
+const containerClosed = (node: NodeJson): boolean => (node as { close?: boolean }).close !== false;
+
+/** DFS pre-order for the first fence token whose `open` addresses `target`
+ *  (deterministic scan order; the fromJSON gate bounds `open` to an unclosed
+ *  container, but several tokens may reference it — the first wins). */
+function fenceTokenWithOpen(env: Envelope, target: Path): Path | null {
+  const visit = (node: NodeJson | null, path: Path): Path | null => {
+    if (node === null) return null;
+    if (node.type === 'fence') {
+      const open = (node as { open?: unknown }).open;
+      return Array.isArray(open) && samePath(open as Path, target) ? path : null;
+    }
+    if (isRowNode(node)) {
+      const args = rowArgs(node);
+      for (let i = 0; i < args.length; i += 1) {
+        const hit = visit(args[i], [...path, i]);
+        if (hit !== null) return hit;
+      }
+      return null;
+    }
+    for (const slot of slotsOf(node)) {
+      const hit = visit(slotValue(node, slot), [...path, slot]);
+      if (hit !== null) return hit;
+    }
+    return null;
+  };
+  return visit(env.root, []);
+}
+
+/** The partner glyph of the fence at `path`/`side`, or null when dangling:
+ *  a close:false group/fn with no referencing fence token, a fence token
+ *  whose `open` is omitted/null (or resolves to anything but an unclosed
+ *  group/fn), a close side on a close:false container (no glyph renders
+ *  there), an open side on a fence token, or a non-fence node. */
+export function fencePartnerOf(env: Envelope, path: Path, side: FenceSide): FenceRef | null {
+  const node = nodeAt(env, path);
+  if (node === null) return null;
+  if (node.type === 'fence') {
+    if (side !== 'close') return null;
+    const open = (node as { open?: unknown }).open;
+    if (!Array.isArray(open)) return null; // dangling close token
+    const target = nodeAt(env, open as Path);
+    if (target === null || (target.type !== 'group' && target.type !== 'fn')) return null;
+    if (containerClosed(target)) return null; // open must address an UNclosed container
+    return { path: open as Path, side: 'open' };
+  }
+  if (node.type === 'group' || node.type === 'fn') {
+    if (side === 'open') {
+      if (containerClosed(node)) return { path, side: 'close' };
+      const token = fenceTokenWithOpen(env, path);
+      return token === null ? null : { path: token, side: 'close' };
+    }
+    if (!containerClosed(node)) return null;
+    return { path, side: 'open' };
+  }
+  return null;
+}
+
+/** The fence glyph a row cell exposes at the given edge: a fence token is one
+ *  close glyph (both edges address it); a group/fn exposes its open paren at
+ *  the left edge and its close paren at the right edge (only when the close
+ *  renders). */
+function cellFence(env: Envelope, cellPath: Path, edge: 'left' | 'right'): FenceRef | null {
+  const node = nodeAt(env, cellPath);
+  if (node === null) return null;
+  if (node.type === 'fence') return { path: cellPath, side: 'close' };
+  if (node.type === 'group' || node.type === 'fn') {
+    if (edge === 'left') return { path: cellPath, side: 'open' };
+    return containerClosed(node) ? { path: cellPath, side: 'close' } : null;
+  }
+  return null;
+}
+
+/** The fence glyph the row at `rowPath` itself exposes at the given edge — an
+ *  fn's parens around its args row, a group's parens around its child row
+ *  ([...groupPath, 'child']). Other rows (root, op cells, structure slots)
+ *  have no fence of their own. */
+function rowEdgeFence(env: Envelope, rowPath: Path, edge: 'left' | 'right'): FenceRef | null {
+  const row = nodeAt(env, rowPath);
+  if (row !== null && row.type === 'fn') {
+    if (edge === 'left') return { path: rowPath, side: 'open' };
+    return containerClosed(row) ? { path: rowPath, side: 'close' } : null;
+  }
+  if (rowPath[rowPath.length - 1] === 'child') {
+    const groupPath = rowPath.slice(0, -1);
+    const parent = nodeAt(env, groupPath);
+    if (parent !== null && parent.type === 'group') {
+      if (edge === 'left') return { path: groupPath, side: 'open' };
+      return containerClosed(parent) ? { path: groupPath, side: 'close' } : null;
+    }
+  }
+  return null;
+}
+
+/** The fence glyph touching seam `index` of the row at `rowPath` on the given
+ *  side: the adjacent cell's edge fence, or the row container's own fence at
+ *  the row's ends. */
+function seamTouch(env: Envelope, rowPath: Path, index: number, edge: 'left' | 'right'): FenceRef | null {
+  const row = nodeAt(env, rowPath);
+  if (row === null || !isRowNode(row)) return null;
+  const args = rowArgs(row);
+  if (edge === 'right') {
+    return index < args.length ? cellFence(env, [...rowPath, index], 'left') : rowEdgeFence(env, rowPath, 'right');
+  }
+  return index > 0 ? cellFence(env, [...rowPath, index - 1], 'right') : rowEdgeFence(env, rowPath, 'left');
+}
+
+/** A group's child slot exposes the group's parens: open at the content
+ *  start, close at the content end (when the close renders). */
+function childSlotFence(env: Envelope, groupPath: Path, edge: 'left' | 'right'): FenceRef | null {
+  const parent = nodeAt(env, groupPath);
+  if (parent === null || parent.type !== 'group') return null;
+  if (edge === 'left') return { path: groupPath, side: 'open' };
+  return containerClosed(parent) ? { path: groupPath, side: 'close' } : null;
+}
+
+/** The fence glyph the caret touches (owner rulings 2026-12-14): when parens
+ *  touch both sides of the caret the RIGHT one wins (`)|)` paints the second);
+ *  with no paren on the right, the left one counts; a caret inside nested
+ *  groups touches only the innermost enclosing pair (adjacency makes that
+ *  automatic). A side-less node caret standing on a fence token touches that
+ *  glyph itself. A dangling touch still resolves here — fencePartnerOf decides
+ *  the paint (null = no paint). */
+export function fenceAtCaret(env: Envelope, caret: Caret): FenceRef | null {
+  if (caret.kind === 'node') {
+    const onNode = nodeAt(env, caret.path);
+    if (onNode !== null && onNode.type === 'fence') return { path: caret.path, side: 'close' };
+  }
+  const station = stationOf(env, caret);
+  let left: FenceRef | null = null;
+  let right: FenceRef | null = null;
+  switch (station.kind) {
+    case 'void': {
+      const ref = station.ref;
+      if (ref.at === 'cell') {
+        left = seamTouch(env, ref.path, ref.index, 'left');
+        right = seamTouch(env, ref.path, ref.index + 1, 'right');
+      } else if (ref.at === 'slot' && ref.slot === 'child') {
+        left = childSlotFence(env, ref.path, 'left');
+        right = childSlotFence(env, ref.path, 'right');
+      }
+      break;
+    }
+    case 'seam': {
+      left = seamTouch(env, station.path, station.index, 'left');
+      right = seamTouch(env, station.path, station.index, 'right');
+      break;
+    }
+    case 'tok': {
+      const ref = station.ref;
+      const len = stationText(station).length;
+      if (ref.at === 'cell') {
+        if (station.offset === 0) left = seamTouch(env, ref.path, ref.index, 'left');
+        if (station.offset === len) right = seamTouch(env, ref.path, ref.index + 1, 'right');
+      } else if (ref.at === 'slot' && ref.slot === 'child') {
+        if (station.offset === 0) left = childSlotFence(env, ref.path, 'left');
+        if (station.offset === len) right = childSlotFence(env, ref.path, 'right');
+      }
+      break;
+    }
+    case 'after': {
+      if (station.before === true) {
+        right = cellFence(env, station.path, 'left');
+      } else {
+        const ref = station.ref;
+        left = cellFence(env, station.path, 'right');
+        if (ref.at === 'cell') right = seamTouch(env, ref.path, ref.index + 1, 'right');
+        else if (ref.at === 'slot' && ref.slot === 'child') right = childSlotFence(env, ref.path, 'right');
+      }
+      break;
+    }
+  }
+  return right ?? left;
+}
 
 // ——— Dispatch context and emission helpers ———
 
