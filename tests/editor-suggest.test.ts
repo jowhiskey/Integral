@@ -13,7 +13,7 @@ import { defaultStaticVocabulary, fromJSON, toMathML, type StaticVocabulary } fr
 import { isEvaluable } from '../src/ast/evaluable.js';
 import { UNDEFINED_CLASS, VARIABLE_CLASS } from '../src/editor/classify.js';
 import { EditorController, ensureCaretStyles } from '../src/editor/controller.js';
-import { candidatesFor, MIN_PREFIX, SUGGEST_CSS, suggestionPrefix } from '../src/editor/suggest.js';
+import { candidatesFor, COMMAND_SUGGESTIONS, MIN_PREFIX, SUGGEST_CSS, suggestionPrefix } from '../src/editor/suggest.js';
 import { initSession, insertSuggestion, typeToken } from '../src/engine/index.js';
 import { stubRects } from './editor-support.js';
 
@@ -66,15 +66,18 @@ describe('candidatesFor (pure)', () => {
 
   it('units match by prefix and insert a VALUELESS unit (caret at the label end — no □); variables incl. subscripted names', () => {
     const cs = candidatesFor('mm', defaultStaticVocabulary, NAMES);
-    const unit = cs.find((c) => c.kind === 'unit' && c.label === 'mm')!;
+    // one row per insert-target group (2026-12-14 cleanup): the mm group's row
+    // is labeled by the full singular name, the insert stays the canonical symbol
+    const unit = cs.find((c) => c.kind === 'unit' && c.label === 'millimeter')!;
     expect(unit.node).toEqual({ type: 'unit', value: null, unit: 'mm' });
     expect(unit.caret).toEqual({ at: 'token-end' });
     const v = cs.find((c) => c.label === 'mmyVariable')!;
     expect(v.kind).toBe('variable');
     expect(v.node).toEqual(sym('mmyVariable'));
     expect(cs.some((c) => c.label === 'Length')).toBe(false); // no prefix match
-    // exact label match sorts first
-    expect(cs[0].label).toBe('mm');
+    // alphabetical by label ('mi…' sorts before 'mm…'); an exact label match sorts first
+    expect(cs[0].label).toBe('millimeter');
+    expect(candidatesFor('millimeter', defaultStaticVocabulary, NAMES)[0].label).toBe('millimeter');
   });
 
   it('a subscripted variable name inserts the sub form, caret at the script label end', () => {
@@ -154,7 +157,7 @@ describe('EditorController: band trigger + three-stage confirm', () => {
     const entries = () => [...box.children] as HTMLElement[];
     expect(entries().length).toBeGreaterThan(1);
     expect(entries()[0].classList.contains('selected')).toBe(true);
-    expect(entries()[0].textContent).toContain('mm'); // exact match first
+    expect(entries()[0].textContent).toContain('millimeter'); // alphabetical: the mm group's full-name row is first
     press(container, 'ArrowDown');
     expect(entries()[1].classList.contains('selected')).toBe(true);
     expect(entries()[0].classList.contains('selected')).toBe(false);
@@ -200,7 +203,7 @@ describe('EditorController: band trigger + three-stage confirm', () => {
       implicit: true,
     });
     press(container, 'ArrowUp'); // wrap to the last entry
-    press(container, 'ArrowDown'); // back to 0 = the exact "mm" unit match
+    press(container, 'ArrowDown'); // back to 0 = the mm group's row (label "millimeter")
     press(container, 'Tab');
     // owner ruling 2026-12-12: same behaviour as normal unit settling — the
     // [num, sym] implicit pair becomes the valued unit, no dangling □
@@ -432,7 +435,7 @@ describe('fixing round 2026-12-12 (owner live check): trigger provenance, keys, 
     expect(entries()[1].classList.contains('selected')).toBe(true);
     expect(entries()[0].classList.contains('selected')).toBe(false);
     entries()[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-    // row 0 = the exact "mm" unit match; no value precedes → valueless unit, caret at the label END (no □ — Fix 1)
+    // row 0 = the mm group's row (label "millimeter", inserts mm); no value precedes → valueless unit, caret at the label END (no □ — Fix 1)
     expect(b.controller.getEnvelope().root).toEqual({ type: 'unit', value: null, unit: 'mm' });
     expect(b.controller.getState().caret).toEqual({ kind: 'token', path: [], index: 2 });
     expect(toMathML(fromJSON(b.controller.getEnvelope())!)).not.toContain('□');
@@ -470,7 +473,7 @@ describe('chunk 1 (2026-12-12): square/cube runs alias-match a pow-unit entry; m
     // offered at any prefix, and a digit run whose base is no unit gets no pow entry
     const mm = candidatesFor('mm', defaultStaticVocabulary);
     expect(mm.some((c) => c.label === 'mm2' || c.label === 'mm3')).toBe(false);
-    expect(mm.find((c) => c.label === 'mm')!.caret).toEqual({ at: 'token-end' });
+    expect(mm.find((c) => c.label === 'millimeter')!.caret).toEqual({ at: 'token-end' });
     expect(candidatesFor('mm23', defaultStaticVocabulary).some((c) => c.kind === 'unit' && c.label === 'mm23')).toBe(false);
     expect(candidatesFor('xy2', defaultStaticVocabulary).some((c) => c.kind === 'unit')).toBe(false);
     expect(defaultStaticVocabulary.units.some((u) => /\d$/u.test(u))).toBe(false);
@@ -745,5 +748,76 @@ describe('candidatesFor — case-sensitive matching (chunk 3, 2026-12-13: nm is 
     expect(upper[0].node).toEqual({ type: 'unit', value: null, unit: 'Nm' });
     expect(candidatesFor('nm', vocab).map((c) => c.label)).toEqual(['nm']);
     expect(candidatesFor('nM', vocab)).toEqual([]);
+  });
+});
+
+describe('suggestion-box cleanup (2026-12-14): one row per insert target, full names as labels', () => {
+  const NAMES = { names: ['mmyVariable', 'Length', 'x_max'] };
+
+  it('millime → exactly one row: label "millimeter", inserts unit mm; plurals still match a prefix but get no row of their own', () => {
+    const cs = candidatesFor('millime', defaultStaticVocabulary, NAMES);
+    expect(cs.length).toBe(1);
+    expect(cs[0]).toMatchObject({
+      kind: 'unit',
+      label: 'millimeter',
+      node: { type: 'unit', value: null, unit: 'mm' },
+      caret: { at: 'token-end' },
+    });
+    // the plural name still matches — it shares the group's single row
+    const plural = candidatesFor('millimeters', defaultStaticVocabulary, NAMES);
+    expect(plural.length).toBe(1);
+    expect(plural[0].label).toBe('millimeter');
+    // a prefix spanning two groups (millimeter + millimole) yields exactly two rows
+    expect(candidatesFor('millim', defaultStaticVocabulary, NAMES).map((c) => c.label)).toEqual(['millimeter', 'millimole']);
+  });
+
+  it('frac → one row; pow → the sup command only (the pow fn is shadowed); squar → sqrt command + square fn, both insert', () => {
+    expect(candidatesFor('frac', defaultStaticVocabulary).map((c) => c.label)).toEqual(['frac']);
+    expect(candidatesFor('pow', defaultStaticVocabulary).map((c) => c.label)).toEqual(['sup']);
+    const squar = candidatesFor('squar', defaultStaticVocabulary);
+    expect(squar.map((c) => c.label).sort()).toEqual(['sqrt', 'square']);
+    expect(squar.find((c) => c.label === 'sqrt')!.node).toEqual({ type: 'root', radicand: null });
+    expect(squar.find((c) => c.label === 'square')!.node).toEqual({ type: 'fn', name: 'square', args: [null] });
+  });
+
+  it('confirming a function row lands the caret on the fn args row (path = base, index 0) — one op, one undo unit', () => {
+    const state = initSession({ v: 1, root: sym('sign') });
+    const s0 = { ...state, caret: { kind: 'token', path: [], index: 4 } as never };
+    const next = insertSuggestion(s0, { type: 'fn', name: 'sign', args: [null] } as never, { at: 'arg' });
+    expect(next.root!.toJSON()).toEqual({ type: 'fn', name: 'sign', args: [null] });
+    expect(next.caret).toEqual({ kind: 'row', path: [], index: 0 });
+    expect(next.log.length).toBe(1);
+  });
+
+  it('full sweep: no prefix (len ≥ 2) of any served name or command alias yields two rows with the same insert target', () => {
+    const names = [
+      ...defaultStaticVocabulary.units,
+      ...defaultStaticVocabulary.functions,
+      ...defaultStaticVocabulary.constants,
+      ...NAMES.names,
+      ...COMMAND_SUGGESTIONS.flatMap((c) => [c.label, ...c.aliases]),
+    ];
+    const prefixes = new Set<string>();
+    for (const name of names) {
+      for (let i = MIN_PREFIX; i <= name.length; i++) prefixes.add(name.slice(0, i));
+    }
+    for (const prefix of prefixes) {
+      const keys = candidatesFor(prefix, defaultStaticVocabulary, NAMES).map((c) => JSON.stringify(c.node));
+      expect(new Set(keys).size, `prefix "${prefix}"`).toBe(keys.length);
+    }
+  }, 30000);
+
+  it('controller: a single distinct target never opens the box — millime → band only, Tab inserts unit mm directly', () => {
+    const { controller, container, band, box } = make({ v: 1, root: null });
+    for (const ch of 'millime') press(container, ch);
+    expect(controller.suggestionOpen()).toBe(true);
+    expect(visible(band)).toBe(true);
+    expect(band.textContent).toContain('millimeter');
+    expect(visible(box)).toBe(false);
+    press(container, 'Tab');
+    expect(visible(box)).toBe(false); // no box — single target confirms directly
+    expect(controller.getEnvelope().root).toEqual({ type: 'unit', value: null, unit: 'mm' });
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [], index: 2 });
+    expect(controller.suggestionOpen()).toBe(false);
   });
 });

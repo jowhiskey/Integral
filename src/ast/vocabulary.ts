@@ -179,3 +179,86 @@ export function defineUnits(definitions: Readonly<Record<string, string>>): stri
   }
   return registered;
 }
+
+// ——— Suggestion grouping: one insert target per SI-equal unit group ———
+
+/** One suggestion row's unit group (owner ruling 2026-12-14, suggestion-box
+ *  cleanup): several served unit names can denote the SAME quantity
+ *  (`mm` / `millimeter` / `millimeters`) — they are ONE insert target,
+ *  displayed under ONE label, not one row per name. */
+export interface UnitGroup {
+  /** Group identity: the SI conversion factor + dimensions of `1 <name>`,
+   *  flagged host/stock (a host compound like `Nm` SI-equals the stock joule
+   *  but must never merge with it). */
+  readonly key: string;
+  /** The inserted unit symbol: the shortest member (codepoint asc on ties). */
+  readonly canonical: string;
+  /** The display label: the longest non-plural member (codepoint asc on ties). */
+  readonly label: string;
+  /** All served names in the group, in vocabulary order. */
+  readonly members: readonly string[];
+}
+
+/** Irregular plurals the suffix rules cannot derive (verified against the
+ *  served list 2026-12-14): `feet`/`sqfeet` have no `foot`/`sqft` long-form
+ *  sibling inside their groups at suffix distance, and `coulombs`' singular
+ *  is not a member — the map names the singular explicitly. */
+const IRREGULAR_PLURALS: Readonly<Record<string, string>> = {
+  feet: 'foot',
+  sqfeet: 'sqft',
+  coulombs: 'coulomb',
+};
+
+/** True iff `name` is the plural of another group member (suffix rules
+ *  s/es/ies, plus the irregular map). */
+function isPluralOf(name: string, members: readonly string[]): boolean {
+  const irregular = IRREGULAR_PLURALS[name];
+  if (irregular !== undefined && members.includes(irregular)) return true;
+  return members.some(
+    (other) =>
+      other !== name &&
+      (name === other + 's' ||
+        name === other + 'es' ||
+        (other.endsWith('y') && name === other.slice(0, -1) + 'ies')),
+  );
+}
+
+/** The group key of one served name: host-flagged SI factor + dimensions, or
+ *  a name-unique key when the name does not parse as a unit (a singleton). */
+function unitGroupKey(name: string): string {
+  const host = hostUnitsOf(Unit).has(name) ? 'H|' : 'S|';
+  try {
+    const si = Unit.parse(`1 ${name}`).toSI();
+    return host + JSON.stringify([si.value, si.dimensions]);
+  } catch {
+    return host + 'unparseable|' + name;
+  }
+}
+
+/** The unit-group index of a served units list: name → its group. Memoized on
+ *  the array itself (WeakMap), so per-keystroke candidate scans pay for the
+ *  2.7k `Unit.parse` calls once per vocabulary. */
+const unitGroupCache = new WeakMap<readonly string[], ReadonlyMap<string, UnitGroup>>();
+
+export function unitGroups(units: readonly string[]): ReadonlyMap<string, UnitGroup> {
+  const cached = unitGroupCache.get(units);
+  if (cached !== undefined) return cached;
+  const byKey = new Map<string, string[]>();
+  for (const name of units) {
+    const key = unitGroupKey(name);
+    const members = byKey.get(key);
+    if (members === undefined) byKey.set(key, [name]);
+    else members.push(name);
+  }
+  const index = new Map<string, UnitGroup>();
+  for (const [key, members] of byKey) {
+    const nonPlural = members.filter((m) => !isPluralOf(m, members));
+    const labelPool = nonPlural.length > 0 ? nonPlural : members;
+    const label = labelPool.reduce((a, b) => (b.length > a.length || (b.length === a.length && b < a) ? b : a));
+    const canonical = members.reduce((a, b) => (b.length < a.length || (b.length === a.length && b < a) ? b : a));
+    const group: UnitGroup = { key, canonical, label, members };
+    for (const name of members) index.set(name, group);
+  }
+  unitGroupCache.set(units, index);
+  return index;
+}

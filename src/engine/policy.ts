@@ -2247,7 +2247,11 @@ export function insertSuggestion(state: EditingState, node: NodeJson, caret: Sug
       case 'slot':
         return { kind: 'slot', path: caret.via !== undefined ? [...base, caret.via] : base, slot: caret.slot };
       case 'arg':
-        return { kind: 'row', path: [...base, 0], index: 0 };
+        // The fn node IS its args row (isRowNode: op/fn) — the first argument
+        // cell is index 0 OF the node itself. [...base, 0] addressed the null
+        // arg cell as if it were a row and never resolved (fix 2026-12-14:
+        // every function suggestion row was dead on confirm).
+        return { kind: 'row', path: base, index: 0 };
       case 'label':
         return { kind: 'token', path: base, index: caret.index ?? 0, label: caret.label };
       case 'node-end':

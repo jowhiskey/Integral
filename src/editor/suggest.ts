@@ -11,7 +11,7 @@
 // insertSuggestion (engine) REPLACES it in one op = one undo unit.
 
 import type { Envelope, NodeJson } from '../ast/json.js';
-import { defaultStaticVocabulary, type ContextualVocabulary, type StaticVocabulary } from '../ast/vocabulary.js';
+import { defaultStaticVocabulary, unitGroups, type ContextualVocabulary, type StaticVocabulary, type UnitGroup } from '../ast/vocabulary.js';
 import { nodeAt, tokenText, type Caret } from '../engine/index.js';
 import type { SuggestionCaret } from '../engine/index.js';
 
@@ -100,10 +100,11 @@ export const COMMAND_SUGGESTIONS: readonly CommandSuggestion[] = [
 ];
 
 /** All candidates for `prefix`: contextual names (variables — a name with
- *  `_` inserts its subscript form), static constants, units (a VALUELESS unit —
- *  the caret lands at the label's end, NO □ placeholder), functions (Commands
- *  group), and the structure commands by alias. Exact label match sorts
- *  first, then label codepoint order (the design box is alphabetical). */
+ *  `_` inserts its subscript form), static constants, units (ONE row per
+ *  SI-equal name group — a VALUELESS unit whose caret lands at the label's
+ *  end, NO □ placeholder), functions (Commands group), and the structure
+ *  commands by alias. No two rows share an insert target. Exact label match
+ *  sorts first, then label codepoint order (the design box is alphabetical). */
 export function candidatesFor(
   prefix: string,
   vocabulary: StaticVocabulary = defaultStaticVocabulary,
@@ -132,13 +133,23 @@ export function candidatesFor(
     }
   }
   const unitSet = new Set(vocabulary.units);
+  // One row per insert-target GROUP (owner ruling 2026-12-14, suggestion-box
+  // cleanup): names denoting the same quantity (mm / millimeter / millimeters)
+  // collapse to a single row — the label is the group's full singular name,
+  // the insert is the group's canonical symbol. Plural names still MATCH a
+  // prefix (they start with it); they just no longer get a row of their own.
+  const groups = unitGroups(vocabulary.units);
+  const seenGroups = new Set<UnitGroup>();
   for (const unit of vocabulary.units) {
     // Owner ruling 2026-12-12: digit-suffixed unit names (the m2/m3 square/cube
     // convention — mm2, mm3, …) are BLOCKED as units; a host vocabulary listing
     // one is not offered either — such runs are ordinary symbols.
     if (/\d$/u.test(unit)) continue;
     if (!unit.startsWith(prefix)) continue;
-    out.push({ kind: 'unit', label: unit, node: { type: 'unit', value: null, unit }, caret: { at: 'token-end' } });
+    const group = groups.get(unit);
+    if (group === undefined || seenGroups.has(group)) continue;
+    seenGroups.add(group);
+    out.push({ kind: 'unit', label: group.label, node: { type: 'unit', value: null, unit: group.canonical }, caret: { at: 'token-end' } });
   }
   // Pow-unit alias entry, synthesized from the typed run itself: a prefix
   // `letters + 2|3` whose letter base is a known unit offers the pow of that
@@ -159,11 +170,12 @@ export function candidatesFor(
     });
   }
   // Functions fold into the Commands group (owner ruling 2026-12-12). A
-  // function whose name is also a structure command's label (sqrt) is dropped:
-  // the command entry (with its icon) owns the label — one box row per label.
-  const commandLabels = new Set(COMMAND_SUGGESTIONS.map((c) => c.label));
+  // function whose name is also a structure command's label OR ALIAS (sqrt,
+  // pow, divide, fraction) is dropped: the command entry (with its icon) owns
+  // the name — one box row per insert target (owner ruling 2026-12-14).
+  const commandNames = new Set(COMMAND_SUGGESTIONS.flatMap((c) => [c.label, ...c.aliases]));
   for (const name of vocabulary.functions) {
-    if (name.startsWith(prefix) && !commandLabels.has(name)) {
+    if (name.startsWith(prefix) && !commandNames.has(name)) {
       out.push({ kind: 'command', label: name, node: { type: 'fn', name, args: [null] }, caret: { at: 'arg' } });
     }
   }
@@ -172,12 +184,21 @@ export function candidatesFor(
       out.push({ kind: 'command', label: c.label, node: c.node, caret: c.caret, icon: c.icon });
     }
   }
-  out.sort((a, b) => {
+  // Safety net (owner ruling 2026-12-14): no two rows may confirm to the same
+  // inserted tree — dedupe by node JSON, keeping the first (stable).
+  const seenNodes = new Set<string>();
+  const unique = out.filter((c) => {
+    const key = JSON.stringify(c.node);
+    if (seenNodes.has(key)) return false;
+    seenNodes.add(key);
+    return true;
+  });
+  unique.sort((a, b) => {
     if (a.label === prefix && b.label !== prefix) return -1;
     if (b.label === prefix && a.label !== prefix) return 1;
     return a.label < b.label ? -1 : a.label > b.label ? 1 : 0;
   });
-  return out;
+  return unique;
 }
 
 /** The live suggestion-UI state the painters render. */
