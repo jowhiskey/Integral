@@ -29,6 +29,7 @@ import { serializeBatch, type Flag, type InputEvent, type LogBatch, type TestEnt
 import {
   ddminShrink,
   isAnchorInput,
+  isReplayableSession,
   opClassOf,
   outcomeOf,
   replaySeqs,
@@ -165,6 +166,41 @@ describe('sessionsFromBatches', () => {
     // a tombstone followed by a re-flag (same id) revives it — last write wins
     const b3: LogBatch = { sessionId: 'ses-c', flushedAt: 't3', entries: [], flags: [f] };
     expect(sessionsFromBatches([b1, b2, b3])[0].flags).toHaveLength(1);
+  });
+
+  it('isReplayableSession: dense with a full baseline — gaps, a dropped baseline, or an empty log fail it', () => {
+    expect(isReplayableSession(record([key('2'), key('+')], 'ses-ok'))).toBe(true);
+    const full = record([key('2'), key('+'), key('3')], 'ses-x');
+    // seq gap (a lost batch): entries 0,2,3
+    expect(isReplayableSession({ id: 'ses-gap', entries: [full.entries[0], full.entries[2], full.entries[3]], flags: [] })).toBe(false);
+    // baseline dropped (the outbox cap drops oldest first — the full baseline goes first)
+    expect(isReplayableSession({ id: 'ses-nb', entries: full.entries.slice(1), flags: [] })).toBe(false);
+    expect(isReplayableSession({ id: 'ses-empty', entries: [], flags: [] })).toBe(false);
+  });
+
+  it('triage over a gapped or baseline-less session prunes its flags as incomplete-log — no crash, no wrong-entry verdicts, intact sessions untouched', () => {
+    const good = record([key('2'), key('+')], 'ses-good');
+    const flagGood = flagAt(good, 2);
+    good.flags = [flagGood];
+    const full = record([key('2'), key('+'), key('3')], 'ses-x');
+    const gapped: TriageSession = {
+      id: 'ses-gap',
+      entries: [full.entries[0], full.entries[2], full.entries[3]],
+      flags: [flagAt(full, 2, { id: 'flag-gap' })],
+    };
+    const baselineless: TriageSession = {
+      id: 'ses-nb',
+      entries: full.entries.slice(1),
+      flags: [flagAt(full, 1, { id: 'flag-nb' })],
+    };
+    const artifact = triageSessions([good, gapped, baselineless], { now: () => new Date('2026-12-14T12:00:00Z') });
+    // both broken sessions' flags pruned with the explicit reason
+    const pruned = artifact.pruned.filter((p) => p.reason === 'incomplete-log');
+    expect(pruned.map((p) => p.flagId).sort()).toEqual(['flag-gap', 'flag-nb']);
+    expect(pruned.every((p) => p.seq >= 0)).toBe(true);
+    // the intact session still buckets normally
+    expect(artifact.buckets.flatMap((b) => b.flags.map((f) => f.flagId))).toEqual([flagGood.id]);
+    expect(artifact.source.flags).toBe(3);
   });
 });
 

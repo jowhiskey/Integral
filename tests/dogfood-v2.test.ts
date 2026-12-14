@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, unmount } from 'svelte';
 
 import App from '../demo/App.svelte';
-import { INGEST_URL, type Recorder } from '../demo/recorder.js';
+import { INGEST_URL, Recorder } from '../demo/recorder.js';
 import {
   parseBatch,
   recordingsFromLogFile,
@@ -141,6 +141,48 @@ describe('dogfood v2 chunk A — continuous session (dev emitter)', () => {
     // acknowledged → outbox drained: a second flush sends nothing
     await rec.flushNow();
     expect(mock.calls.length).toBe(1);
+    await unmount(app as never);
+  });
+
+  it('unmount destroys the recorder (parent listeners, pagehide beacon, flush/safety timers — no leak)', async () => {
+    const destroySpy = vi.spyOn(Recorder.prototype, 'destroy');
+    const { target, app } = mountApp();
+    await tick();
+    expect(destroySpy).not.toHaveBeenCalled();
+    await unmount(app as never);
+    expect(destroySpy).toHaveBeenCalled();
+    destroySpy.mockRestore();
+    void target;
+  });
+
+  it('a click whose handler stops propagation inside the editor (the suggestion band) still gets its OWN entry — the next input is not swallowed into it', async () => {
+    const { target, app } = mountApp();
+    await tick();
+    const editor = editorOf(target);
+    editor.focus();
+    const rec = app.getRecorder()!;
+    mockFetch(rec);
+    const ses = rec.continuousSession()!;
+    // 'mm' opens the suggestion band (several matches — a band click opens the
+    // box, changing no engine state)
+    press(editor, 'm');
+    press(editor, 'm');
+    await tick();
+    const band = editor.querySelector('.integral-suggest-band') as HTMLElement;
+    expect(band).not.toBeNull();
+    click(band); // the controller's band click handler stops propagation — no bubble flush
+    await tick(); // the capture-side safety flush lands the click entry (macrotask, ahead of any next input)
+    press(editor, '1');
+    // every input is its own entry: baseline + m + m + click + '1'
+    expect(ses.entries.length).toBe(5);
+    const clickEntry = ses.entries[3];
+    expect(clickEntry.input).toMatchObject({ kind: 'click' });
+    // the click entry sampled at CLICK time: the box-open changes no engine
+    // state — a header-only entry, with NO trace of the later '1'
+    expect(clickEntry.ast).toBeUndefined();
+    const keyEntry = ses.entries[4];
+    expect(keyEntry.input).toMatchObject({ kind: 'key', key: '1' });
+    expect(keyEntry.ast).toBeDefined();
     await unmount(app as never);
   });
 
@@ -279,7 +321,13 @@ describe('dogfood v2 chunk A — flags + incident windows + import', () => {
     rec.stopRecording('old bug');
     const id = rec.listRecordings()[0].id;
     const bugText = rec.exportOne(id)!;
+    // a SECOND recording, so the cluster file carries a distinct recording
+    // (importing the same recording id twice must dedupe — see below)
+    rec.startRecording('second bug');
+    press(editor, '7');
+    rec.stopRecording('second bug');
     const clusterText = rec.exportAll();
+    expect(JSON.parse(clusterText).recordings.length).toBe(2);
 
     const imported = rec.importLogFile(bugText);
     expect(imported.length).toBe(1);
@@ -294,8 +342,16 @@ describe('dogfood v2 chunk A — flags + incident windows + import', () => {
     expect(w).toEqual({ from: 0, to: 2 });
     expect(windowEntries(list[0].recording.entries, flag).length).toBe(3);
 
+    // a cluster file lands one row per recording — the 'old bug' recording it
+    // shares with the bug file is deduped by id, only 'second bug' is new
+    rec.importLogFile(clusterText);
+    expect(rec.listImported().map((x) => x.flag.title).sort()).toEqual(['old bug', 'second bug']);
+    // re-importing the same files adds NOTHING (idempotent by recording id —
+    // duplicate pre-flagged ids would break the keyed inbox render)
+    rec.importLogFile(bugText);
     rec.importLogFile(clusterText);
     expect(rec.listImported().length).toBe(2);
+    expect(new Set(rec.listImported().map((x) => x.flag.id)).size).toBe(2);
     await unmount(app as never);
   });
 
@@ -586,6 +642,8 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
     expect(row1.classList.contains('viewing')).toBe(true);
     expect(target.querySelector('[data-input-lock]')).not.toBeNull();
     expect(target.querySelector('button[data-jump-head]')).not.toBeNull();
+    // the case-grid buttons are VISIBLY inert while locked (disabled, not silently dead)
+    expect((target.querySelector('button[data-case-id="K-16"]') as HTMLButtonElement).disabled).toBe(true);
     let st = app.getController()!.getState();
     expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'num', value: 5 } }); // the viewed state
     expect(st.caret).toEqual({ kind: 'token', path: [], index: 1 });
@@ -618,6 +676,7 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
     await tick();
     expect(editor.classList.contains('input-locked')).toBe(false);
     expect(target.querySelector('button[data-jump-head]')).toBeNull();
+    expect((target.querySelector('button[data-case-id="K-16"]') as HTMLButtonElement).disabled).toBe(false);
     expect(document.activeElement).toBe(editor);
     st = app.getController()!.getState();
     expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'num', value: 50 } });

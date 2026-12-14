@@ -387,7 +387,12 @@ export class Recorder {
   /** Capture-phase: record the pending input (before the editor's handlers).
    *  Captures for the open manual recording AND/OR the continuous session;
    *  while the input-lock is on (step inspector viewing an old step) nothing
-   *  is captured at all. */
+   *  is captured at all. A one-macrotask SAFETY FLUSH backs the bubble
+   *  listener up: an inner handler may stop the event's propagation (the
+   *  controller's suggestion band/box click does), which would otherwise
+   *  swallow this input's own entry and merge it into the next one — the
+   *  safety flush samples after every handler ran and is a no-op when the
+   *  bubble listener already flushed. */
   private readonly onCapture = (ev: Event): void => {
     if (this.recording === null && this.cont === null) return;
     if (this.pending !== null) return;
@@ -398,6 +403,11 @@ export class Recorder {
     if (input === null) return;
     const actionKind = ev instanceof KeyboardEvent ? classifyKey(ev).kind : 'other';
     this.pending = { input, t: this.now(), actionKind };
+    if (this.safetyTimer !== null) clearTimeout(this.safetyTimer);
+    this.safetyTimer = setTimeout(() => {
+      this.safetyTimer = null;
+      this.flush();
+    }, 0);
   };
 
   /** Bubble-phase: after every container handler for the event — flush one entry. */
@@ -505,6 +515,9 @@ export class Recorder {
     this.pendingNoop = tag;
   }
 
+  /** Timer handle of the pending capture-side safety flush (see onCapture). */
+  private safetyTimer: ReturnType<typeof setTimeout> | null = null;
+
   /** Flag a moment of the continuous session (the Ctrl+Alt+F chord): HEAD by
    *  default, or an explicit `seq` — an old step can be flagged after the fact
    *  while it is being viewed. The flag slices an incident window around its
@@ -578,12 +591,20 @@ export class Recorder {
   }
 
   /** Import an old exported bug/cluster file: every recording lands as a
-   *  pre-flagged window (one flag covering its whole log). */
+   *  pre-flagged window (one flag covering its whole log). Idempotent per
+   *  recording id — re-importing the same file (or a file sharing recording
+   *  ids) adds nothing, because the pre-flagged id is derived from the
+   *  recording id and duplicated keyed rows would break the inbox render. */
   importLogFile(text: string): StoredRecording[] {
     const recs = recordingsFromLogFile(text);
     const nowIso = new Date(this.now()).toISOString();
-    for (const rec of recs) this.imported.push({ recording: rec, flag: preflaggedWindow(rec, nowIso) });
-    this.onChange?.();
+    let added = 0;
+    for (const rec of recs) {
+      if (this.imported.some((x) => x.recording.id === rec.id)) continue;
+      this.imported.push({ recording: rec, flag: preflaggedWindow(rec, nowIso) });
+      added += 1;
+    }
+    if (added > 0) this.onChange?.();
     return recs;
   }
 
@@ -843,6 +864,10 @@ export class Recorder {
     if (this.flushTimer !== null) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
+    }
+    if (this.safetyTimer !== null) {
+      clearTimeout(this.safetyTimer);
+      this.safetyTimer = null;
     }
     if (this.beaconFn !== null && typeof window !== 'undefined') {
       window.removeEventListener('pagehide', this.onPageHide);

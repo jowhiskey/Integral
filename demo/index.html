@@ -117,6 +117,13 @@
         background: #e8f0fa;
         font-weight: 600;
       }
+      /* inert while the step inspector shows a recorded state (locked editor):
+         visible feedback instead of silently dead buttons */
+      .browser button[data-case-id]:disabled,
+      button[data-run-keys]:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
 
       /* ——— testing area: editor column + test-logger panel ——— */
       .stage {

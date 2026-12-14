@@ -93,6 +93,20 @@ export function sessionsFromBatches(batches: readonly LogBatch[]): TriageSession
   }));
 }
 
+/** A session is honestly replayable: its entries are DENSE (entries[i].seq ===
+ *  i — every consumer indexes by seq positionally) and entry 0 is a full
+ *  baseline. Gaps are reachable by design (a lost batch, the in-page outbox
+ *  cap dropping the oldest entries first — the baseline goes first — or a
+ *  failed pagehide beacon), and a gapped or baseline-less session can only
+ *  produce wrong verdicts or a resolveAt throw; triage prunes its flags with
+ *  an explicit reason instead. */
+export function isReplayableSession(session: TriageSession): boolean {
+  const es = session.entries;
+  if (es.length === 0) return false;
+  if (es[0].ast === undefined || es[0].rects === undefined || es[0].styles === undefined) return false;
+  return es.every((e, i) => e.seq === i);
+}
+
 // ——— signatures ———
 
 /** The per-incident signature: op class (what was pressed), structure class
@@ -606,8 +620,16 @@ export function triageSessions(
   let flagCount = 0;
   for (const session of sessions) {
     entryCount += session.entries.length;
+    flagCount += session.flags.length;
+    if (!isReplayableSession(session)) {
+      // incomplete durable log (gaps / missing baseline): every verdict would
+      // be a guess — prune the session's flags with an explicit reason
+      for (const flag of session.flags) {
+        pruned.push({ sessionId: session.id, flagId: flag.id, seq: flag.seq, reason: 'incomplete-log' });
+      }
+      continue;
+    }
     for (const flag of session.flags) {
-      flagCount += 1;
       const result = replayWindow(session, flag);
       if (!result.flagMatch) {
         pruned.push({

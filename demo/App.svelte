@@ -123,9 +123,11 @@
       sesEntries.length = 0; // session replaced
       if (viewing !== null && viewing.source === 'session') viewing = null;
     }
-    // prepend the not-yet-synced tail (src[have..n-1]) newest-first
+    // prepend the not-yet-synced tail (src[have..n-1]) newest-first: unshift
+    // ASCENDING so the newest of the batch ends up at the front (descending
+    // unshifts invert the batch's order when 2+ entries land at once)
     const have = sesEntries.length;
-    for (let i = src.length - 1; i >= have; i -= 1) sesEntries.unshift(src[i]);
+    for (let i = have; i < src.length; i += 1) sesEntries.unshift(src[i]);
     if (viewing !== null && viewing.source === 'session') {
       if (viewing.seq >= sesEntries.length) viewing = null; // session replaced
       else if (!viewing.old) viewing = { ...viewing, seq: sesEntries.length - 1 }; // live view follows HEAD
@@ -433,6 +435,7 @@
   onDestroy(() => {
     removeFlagChord?.();
     removeLockGuard?.();
+    recorder?.destroy(); // parent listeners, the pagehide beacon, the flush/safety timers
     if (noopPillTimer !== null) clearTimeout(noopPillTimer);
     setNoopClassifier(null);
   });
@@ -473,7 +476,14 @@
         <ul>
           {#each CASES.filter((c) => c.category === cat.key) as c}
             <li>
-              <button type="button" data-case-id={c.id} class:active={c.id === activeId} onclick={() => loadCase(c)}>
+              <button
+                type="button"
+                data-case-id={c.id}
+                class:active={c.id === activeId}
+                disabled={inspectingNow}
+                title={inspectingNow ? 'viewing a recorded state — jump to HEAD first' : undefined}
+                onclick={() => loadCase(c)}
+              >
                 {c.id} — {c.label}
               </button>
             </li>
@@ -489,7 +499,7 @@
     <div class="label">case editor — loads the active case’s seed; re-click the active case to reset; free typing by default</div>
     <div id="case-editor" bind:this={caseContainer} class="integral-editor" class:input-locked={inspectingNow} tabindex="0" role="textbox" aria-label="case editor"></div>
     {#if activeCase?.keys !== undefined}
-      <button type="button" data-run-keys onclick={() => activeCase && typeKeys(activeCase)}>
+      <button type="button" data-run-keys disabled={inspectingNow} onclick={() => activeCase && typeKeys(activeCase)}>
         type instruction `{activeCase.keys}`
       </button>
     {/if}
