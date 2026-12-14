@@ -521,11 +521,19 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
     expect(st.caret).toEqual({ kind: 'token', path: [], index: 2 });
     expect(ses.entries.length).toBe(contBefore); // the jump logged nothing
 
-    // typing lands again (cont entry + live change)
+    // typing lands again (cont entry + live change) — and stays unlocked: the
+    // viewed HEAD is not re-compared against the moving HEAD, so the next input
+    // does NOT re-lock the editor
     press(editor, '7'); // caret token@2 (end of 50) → 507
     await tick();
     expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 507 } });
     expect(ses.entries.length).toBe(contBefore + 1);
+    expect(editor.classList.contains('input-locked')).toBe(false);
+    press(editor, '8'); // one more input after jump-to-HEAD → 5078, still unlocked
+    await tick();
+    expect(editor.classList.contains('input-locked')).toBe(false);
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 5078 } });
+    expect(ses.entries.length).toBe(contBefore + 2);
     await unmount(app as never);
   });
 

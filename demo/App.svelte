@@ -79,20 +79,22 @@
   let flags: Flag[] = $state([]);
   let importedFlags: { recording: StoredRecording; flag: Flag }[] = $state([]);
   /** The recorded state currently shown IN the editor (view-only): one session
-   *  step, or one imported recording's flag. null = the editor is live at HEAD. */
-  type Viewing = { source: 'session'; seq: number } | { source: 'imported'; id: string };
+   *  step, or one imported recording's flag. null = the editor is live at HEAD.
+   *  `old` is decided AT CLICK TIME (seq < HEAD then) — the HEAD moves as new
+   *  entries land, so the lock must NOT be recomputed against the moving HEAD
+   *  (otherwise one input after jump-to-HEAD would re-lock the editor). */
+  type Viewing = { source: 'session'; seq: number; old: boolean } | { source: 'imported'; id: string };
   let viewing: Viewing | null = $state(null);
   /** The step row flash-highlighted by the last flag-row click. */
   let flagTargetSeq: number | null = $state(null);
   let loggerCol: HTMLElement | undefined = $state();
   const viewingSessionSeq = $derived(viewing !== null && viewing.source === 'session' ? viewing.seq : null);
   const viewingImportedId = $derived(viewing !== null && viewing.source === 'imported' ? viewing.id : null);
-  /** While an OLD step (seq < HEAD) or an imported flag is shown in the editor,
-   *  the editor is input-locked — a view of a recorded state, not the live
-   *  formula. HEAD itself (the last step) is not "old" — no lock. */
-  const inspectingNow = $derived(
-    viewing !== null && (viewing.source === 'imported' || (sesEntries.length > 0 && viewing.seq < sesEntries.length - 1)),
-  );
+  /** While an OLD step (old at click time) or an imported flag is shown in the
+   *  editor, the editor is input-locked — a view of a recorded state, not the
+   *  live formula. Viewing HEAD is live — no lock, and it stays unlocked as new
+   *  entries arrive. */
+  const inspectingNow = $derived(viewing !== null && (viewing.source === 'imported' || viewing.old));
   /** Cleanup for the document-level flag-chord listener (set in onMount, dev). */
   let removeFlagChord: (() => void) | null = null;
   /** Cleanup for the document-level input-lock guard (set in onMount). */
@@ -110,7 +112,10 @@
       if (viewing !== null && viewing.source === 'session') viewing = null;
     }
     while (sesEntries.length < src.length) sesEntries.push(src[sesEntries.length]);
-    if (viewing !== null && viewing.source === 'session' && viewing.seq >= sesEntries.length) viewing = null;
+    if (viewing !== null && viewing.source === 'session') {
+      if (viewing.seq >= sesEntries.length) viewing = null; // session replaced
+      else if (!viewing.old) viewing = { ...viewing, seq: sesEntries.length - 1 }; // live view follows HEAD
+    }
     flags = recorder.listFlags();
     importedFlags = recorder.listImported();
   }
@@ -206,9 +211,10 @@
       onJumpHead();
       return;
     }
-    viewing = { source: 'session', seq };
+    const old = seq < sesEntries.length - 1;
+    viewing = { source: 'session', seq, old };
     flagTargetSeq = null;
-    if (seq < sesEntries.length - 1) {
+    if (old) {
       const res = resolveAt(sesEntries, seq);
       restoreEditor(res.ast as Envelope, res.caret as Caret);
     }
@@ -225,7 +231,7 @@
       const res = resolveAt(sesEntries, head);
       restoreEditor(res.ast as Envelope, res.caret as Caret);
     }
-    viewing = { source: 'session', seq: head };
+    viewing = { source: 'session', seq: head, old: false };
     flagTargetSeq = null;
     caseContainer?.focus();
   }
@@ -242,9 +248,10 @@
   /** Flag-row click: load the flagged step's recorded state into the editor
    *  (locked when old) and scroll the matching step row into view, highlighted. */
   function onFlagClick(f: Flag): void {
-    viewing = { source: 'session', seq: f.seq };
+    const old = f.seq < sesEntries.length - 1;
+    viewing = { source: 'session', seq: f.seq, old };
     flagTargetSeq = f.seq;
-    if (f.seq < sesEntries.length - 1) {
+    if (old) {
       const res = resolveAt(sesEntries, f.seq);
       restoreEditor(res.ast as Envelope, res.caret as Caret);
     }

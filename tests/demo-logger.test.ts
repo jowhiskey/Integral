@@ -789,11 +789,19 @@ describe('test logger — step inspector + capture semantics on the continuous s
     expect(rec.continuousSession()!.entries.length).toBe(contBefore); // the jump logged nothing
     expect(target.querySelector('button[data-entry-seq="3"]')!.classList.contains('viewing')).toBe(true);
 
-    // typing works again and appends a session step
+    // typing works again and appends a session step — and the lock STAYS off:
+    // one more input after jump-to-HEAD must not re-lock (the viewed seq is not
+    // re-compared against the moving HEAD)
     press(editor, '7'); // caret token@1 in 50 → 570
     await tick();
     expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 570 } });
     expect(rec.continuousSession()!.entries.length).toBe(contBefore + 1);
+    expect(editor.classList.contains('input-locked')).toBe(false);
+    press(editor, '8'); // caret token@2 in 570 → 5780, still unlocked
+    await tick();
+    expect(editor.classList.contains('input-locked')).toBe(false);
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 5780 } });
+    expect(rec.continuousSession()!.entries.length).toBe(contBefore + 2);
     await unmount(app as never);
   });
 
