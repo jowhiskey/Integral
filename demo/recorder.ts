@@ -481,9 +481,12 @@ export class Recorder {
 
   /** Log a commit anchor on the CONTINUOUS session: a FULL snapshot entry with
    *  input `commit` (replay anchor after every commit — the editor session
-   *  boundary). The manual Record mode keeps its pure input-entry semantics. */
+   *  boundary). The manual Record mode keeps its pure input-entry semantics.
+   *  While the input-lock is on (a recorded state is being viewed in the
+   *  editor) no anchor is logged — viewing is not an edit. */
   recordCommit(): void {
     if (this.cont === null) return;
+    if (this.isInputLocked()) return;
     const ctl = this.getController();
     if (ctl === null) return;
     const snap = this.sample(ctl);
@@ -502,13 +505,17 @@ export class Recorder {
     this.pendingNoop = tag;
   }
 
-  /** Flag the current moment of the continuous session (the Ctrl+Alt+F chord).
-   *  The flag slices an incident window around its seq at read time. */
-  flag(comment?: string): Flag | null {
+  /** Flag a moment of the continuous session (the Ctrl+Alt+F chord): HEAD by
+   *  default, or an explicit `seq` — an old step can be flagged after the fact
+   *  while it is being viewed. The flag slices an incident window around its
+   *  seq at read time. */
+  flag(comment?: string, seq?: number): Flag | null {
     if (this.cont === null) return null;
+    const head = Math.max(0, this.cont.entries.length - 1);
+    const target = seq === undefined ? head : Math.max(0, Math.min(seq, head));
     const f: Flag = {
       id: `flag-${this.now().toString(36)}-${(this.idCounter++).toString(36)}`,
-      seq: Math.max(0, this.cont.entries.length - 1),
+      seq: target,
       createdAt: new Date(this.now()).toISOString(),
       ...(comment !== undefined && comment !== '' ? { comment } : {}),
     };

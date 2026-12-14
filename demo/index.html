@@ -139,7 +139,6 @@
       .editor-col > .label,
       .editor-col > #case-editor,
       .editor-col > button[data-run-keys],
-      .editor-col > .vocab-ops,
       .editor-col > .note {
         flex: 0 0 auto;
       }
@@ -216,53 +215,11 @@
         display: flex;
         flex-direction: column;
         gap: 0.3em;
-        overflow: hidden; /* the entries list and the recordings list scroll internally */
+        overflow: hidden; /* the step list and the flag inbox scroll internally */
       }
-      .logger-head,
       .live-line,
-      .entries-label,
-      .rec-head {
+      .entries-label {
         flex: 0 0 auto;
-      }
-      .logger-head {
-        display: flex;
-        align-items: baseline;
-        gap: 0.6em;
-        flex-wrap: wrap;
-      }
-      .logger-head input[type='text'] {
-        font: inherit;
-        font-size: 0.85em;
-        flex: 1 1 10em;
-        min-width: 6em;
-        border: 1px solid #ccc;
-        border-radius: 4px;
-        padding: 0.15em 0.45em;
-      }
-      .logger-head button,
-      .rec-head button,
-      .recordings button,
-      .unload-btn,
-      .comment-pin {
-        font: inherit;
-        font-size: 0.8em;
-        border: 1px solid #ccc;
-        border-radius: 4px;
-        background: #fafafa;
-        padding: 0.15em 0.5em;
-        cursor: pointer;
-      }
-      .logger-head button[data-record] {
-        font-weight: 600;
-        background: #fdecec;
-        border-color: #c66;
-      }
-      .paint-toggle {
-        font-size: 0.78em;
-        color: #555;
-        display: flex;
-        align-items: center;
-        gap: 0.3em;
       }
       .live-line {
         display: flex;
@@ -314,18 +271,6 @@
       .entries-label {
         margin-top: 0.2em;
       }
-      /* Recordings header row: the label left, the cluster export-all on the
-         right, directly above the per-recording export/delete buttons. */
-      .rec-head {
-        margin-top: 0.2em;
-        display: flex;
-        align-items: baseline;
-        gap: 0.6em;
-      }
-      .rec-head .rec-label {
-        flex: 1 1 auto;
-        min-width: 0;
-      }
       /* ——— flag inbox (dogfood loop v2, dev-only continuous session) ——— */
       .flag-inbox .flag-head {
         margin-top: 0.2em;
@@ -372,46 +317,39 @@
         border-radius: 4px;
         background: #fffaf0;
       }
+      /* one flag = one row: the #seq + key-event button on the left, the
+         comment box on the right — no expandable window (the step list below
+         is the log; clicking the row loads the flagged state into the editor) */
       ul.flags li {
         border-bottom: 1px solid #f3e9d4;
         padding-bottom: 0.3em;
         display: flex;
-        flex-direction: column;
-        gap: 0.2em;
+        flex-direction: row;
+        align-items: flex-start;
+        gap: 0.4em;
+      }
+      ul.flags li.viewing .flag-open {
+        background: #fdf0d8;
       }
       button.flag-open {
         font-family: ui-monospace, monospace;
         font-size: 0.72em;
         text-align: left;
-        width: 100%;
+        flex: 1 1 auto;
+        min-width: 0;
         border: none;
         background: transparent;
         padding: 0.2em 0.5em;
         cursor: pointer;
       }
-      button.flag-open.expanded {
-        background: #fdf0d8;
-      }
-      ul.flags input[type='text'],
       ul.flags textarea {
         font: inherit;
         font-size: 0.75em;
+        flex: 0 0 45%;
         border: 1px solid #e0d5b8;
         border-radius: 4px;
         padding: 0.15em 0.45em;
         resize: vertical;
-      }
-      ol.flag-window {
-        list-style: none;
-        margin: 0;
-        padding: 0 0 0 0.8em;
-        font-family: ui-monospace, monospace;
-        font-size: 0.7em;
-        max-height: 10em;
-        overflow-y: auto;
-      }
-      ol.flag-window .noop {
-        color: #a60;
       }
       ol.entries {
         list-style: none;
@@ -441,8 +379,14 @@
         align-items: baseline;
         flex-wrap: wrap;
       }
-      button.entry.expanded {
+      button.entry.viewing {
         background: #e8f0fa;
+      }
+      /* the step a flag row points at — scrolled into view + highlighted */
+      button.entry.flag-target {
+        outline: 2px solid #b26a00;
+        outline-offset: -2px;
+        background: #fdf3e0;
       }
       button.entry .noop {
         color: #a60;
@@ -457,112 +401,6 @@
         border-radius: 3px;
         padding: 0 0.3em;
         font-size: 0.9em;
-      }
-      button.entry .cmt {
-        color: #357;
-        border: 1px solid #a0b8e0;
-        border-radius: 3px;
-        padding: 0 0.3em;
-        font-size: 0.9em;
-      }
-      .entry-detail {
-        padding: 0.2em 0.6em 0.5em;
-        display: flex;
-        flex-direction: column;
-        gap: 0.25em;
-      }
-      .entry-detail .d {
-        font-family: ui-monospace, monospace;
-        font-size: 0.7em;
-        color: #555;
-        word-break: break-all;
-      }
-      .entry-detail .d.rej {
-        color: #a33;
-      }
-      .entry-detail .d.noop {
-        color: #a60;
-      }
-      .entry-detail .d.cmt {
-        color: #357;
-      }
-      /* The review preview: styled like the editor container so the recorded
-         container-relative caret rect maps onto it 1:1. NOT an .integral-editor
-         (the demo has exactly one editor surface). */
-      .log-preview {
-        position: relative;
-        border: 1px solid #ddd;
-        border-radius: 4px;
-        background: #fff;
-        padding: 0.25em 0.5em;
-        font-size: 1.25em;
-        min-height: 2.1em;
-        align-self: flex-start;
-        min-width: 12em;
-      }
-      .log-caret {
-        position: absolute;
-        width: 2px;
-        border-radius: 1px;
-        background: #d33;
-        pointer-events: none;
-      }
-      /* The comment pin button sits BELOW the comment text input (ruled
-         2026-11-11) — the row holds the textarea alone, the button follows. */
-      .comment-row {
-        display: flex;
-        gap: 0.4em;
-        align-items: flex-start;
-      }
-      .comment-row textarea {
-        font: inherit;
-        font-size: 0.78em;
-        flex: 1 1 auto;
-        min-width: 0;
-        border: 1px solid #ccc;
-        border-radius: 4px;
-        padding: 0.15em 0.45em;
-        resize: vertical;
-        min-height: 2.6em;
-      }
-      .comment-pin {
-        align-self: flex-start;
-        margin-top: 0.25em;
-      }
-      /* The unload control sits between the review panel (entries) and the
-         recordings list section. */
-      .unload-btn {
-        align-self: flex-start;
-      }
-      ul.recordings {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        font-size: 0.78em;
-        flex: 0 0 auto; /* pinned to the bottom of the logger column */
-        max-height: 22vh;
-        overflow-y: auto;
-        display: flex;
-        flex-direction: column;
-        gap: 0.35em; /* breathing room between stored recordings */
-      }
-      ul.recordings li {
-        display: flex;
-        gap: 0.5em;
-        align-items: baseline;
-        padding: 0.4em 0.25em;
-        border-bottom: 1px solid #f0f0f0;
-      }
-      ul.recordings .rec-open {
-        font-weight: 600;
-      }
-      ul.recordings .meta {
-        color: #777;
-        flex: 1 1 auto;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
       }
       /* ——— the case editor ——— */
       .integral-editor {
@@ -585,23 +423,6 @@
         border: 1px solid #b26a00;
         border-radius: 4px;
         background: #fdf3e0;
-        padding: 0.1em 0.5em;
-        cursor: pointer;
-      }
-
-      /* ——— T9 insertion vocabulary buttons ——— */
-      .vocab-ops {
-        display: flex;
-        align-items: baseline;
-        gap: 0.5em;
-        flex-wrap: wrap;
-      }
-      .vocab-ops button {
-        font: inherit;
-        font-size: 0.85em;
-        border: 1px solid #ccc;
-        border-radius: 4px;
-        background: #fafafa;
         padding: 0.1em 0.5em;
         cursor: pointer;
       }
@@ -630,11 +451,13 @@
         again to reset to the seed. Instruction cases (marked <code>keys</code>) seed the empty formula — the “type
         instruction” button runs the key sequence through the real keyboard path. In the editor: type, move with the
         arrow keys, Backspace / Ctrl+Backspace, undo/redo (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z), and click to place the
-        caret. The panel right of the editor is the usability-test logger: press Record, act in the editor, Stop —
-        every key, click, and case load is captured as one diff entry (baseline first); expand an entry to re-render
-        the exact state at that step and pin a comment. Recordings persist in localStorage; export-one / export-all
-        download text-only JSON bug files for a fix session. The paint-geometry toggle adds the caret overlay rect
-        and anchor element rect to entries.
+        caret. The panel right of the editor is the dogfood test logger: one always-on session — every key, click,
+        and case load is captured as one diff step in the step list (baseline first). Click a step or a flag row to
+        load that recorded state into the editor itself, view-only (input-locked); “jump to HEAD” returns to the
+        live state with the caret in place. Ctrl+Alt+F flags the step you are viewing into the flag inbox (row =
+        #step + key event on the left, comment box on the right); old exported JSON bug files import there as
+        pre-flagged rows. The step list is the live browser session; the durable log is the weekly JSONL in
+        <code>testlog/</code> on the dev server — import an old file to review it.
       </p>
     </details>
     <div id="app"></div>
