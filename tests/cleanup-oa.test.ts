@@ -204,11 +204,11 @@ describe('cleanup — OA-unit-single-seam (ruled live 2026-11-10): one seam at 5
     expect(envMoved(U, tok(['value'], 0), 'left')).toBe(null);
   });
 
-  it('digit/dot at either edge state goes to the VALUE channel; letter at the value end goes to the LABEL channel', () => {
-    // `50 mm|` + 5 → 505 mm, caret in the value (OA-unit-single-seam)
+  it('digit at the RIGHT edge glues into the LABEL (lands at the caret, amended 2026-12-14); digit/dot at the LEFT edge state goes to the VALUE channel; letter at the value end goes to the LABEL channel', () => {
+    // `50 mm|` + 5 → 50·mm5 (mm5 is blocked as a unit → symbol pair), caret at the grown label's end
     let s = typeToken(at(U, tok([], 2)), { t: 'leaf', node: num(5) });
-    expect(j(envelopeOf(s).root)).toBe(j({ type: 'unit', value: num(505), unit: 'mm' }));
-    expect(s.caret).toEqual(tok(['value'], 3));
+    expect(j(envelopeOf(s).root)).toBe(j(imp(num(50), sym('mm5'))));
+    expect(s.caret).toEqual(tok([1], 3));
     // `50|mm` + 5 → the same (the seam is one station)
     s = typeToken(at(U, tok([], 0)), { t: 'leaf', node: num(5) });
     expect(j(envelopeOf(s).root)).toBe(j({ type: 'unit', value: num(505), unit: 'mm' }));

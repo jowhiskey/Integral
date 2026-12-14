@@ -733,12 +733,28 @@ function digitAtToken(ctx: Ctx, station: TokenStation, digits: string, num: Node
     // the run text (the label re-validates at the edit — a digit adding an
     // unknown label reverts to the symbol pair). Against the armed boundary a
     // digit juxtaposes instead.
-    // OA-unit-single-seam (ruled live 2026-11-10): at the label's EDGES —
-    // offset 0 (the value/label seam `50|mm`) and offset len (the unit's
-    // right edge `50 mm|`) — a digit goes to the VALUE channel instead: the
-    // number continues (`50 mm|` + `5` → `505 mm`), the caret lands in the
+    // Amended 2026-12-14 (testlog flag seq 23, owner ruling): at the label's
+    // RIGHT edge (offset len, the unit's right edge `50 mm|`) EVERY digit
+    // glues into the LABEL — text-editor behavior, the digit lands at the
+    // caret (`50 mm|` + `5` → `50·mm5`, never the `505 mm` reorder).
+    // Digit-suffixed names (m2/m3/m5/…) are blocked as units, so the run
+    // reverts to the [value, symbol] pair; for `2`/`3` the suggestion band
+    // additionally opens with the pow-unit alias (Tab converts the m2 to a
+    // structural m^2) — the other digits are ordinary legal symbol names.
+    // OA-unit-single-seam (ruled live 2026-11-10, amended 2026-12-14): at the
+    // label's LEFT edge (offset 0 — the value/label seam `50|mm`) a digit
+    // keeps the VALUE channel instead — that IS the caret position: the
+    // number continues (`50|mm` + `5` → `505|mm`), the caret lands in the
     // value at its new end. Only an interior label offset grows the run.
-    if (!ctx.flagged && (offset === 0 || offset === text.length)) {
+    if (!ctx.flagged && offset === text.length) {
+      const grown = text + digits;
+      return unitGrow(
+        ctx, station, grown,
+        { kind: 'token', path: station.path, index: offset + digits.length },
+        { kind: 'token', path: [...pathOf(ref), 1], index: offset + digits.length },
+      );
+    }
+    if (!ctx.flagged && offset === 0) {
       const value = slotValue(node, 'value');
       if (value !== null && value.type === 'num') {
         const grown = numFromText(tokenText(value) + digits);
@@ -748,9 +764,9 @@ function digitAtToken(ctx: Ctx, station: TokenStation, digits: string, num: Node
           });
         }
       }
-      return juxtaposeToken(ctx, station, num, offset === text.length ? 'after' : 'split');
+      return juxtaposeToken(ctx, station, num, 'split');
     }
-    if (ctx.flagged || offset === 0) {
+    if (ctx.flagged) {
       return juxtaposeToken(ctx, station, num, offset === text.length ? 'after' : 'split');
     }
     const grown = text.slice(0, offset) + digits + text.slice(offset);

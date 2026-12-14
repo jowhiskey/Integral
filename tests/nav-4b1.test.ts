@@ -496,3 +496,63 @@ describe('4b-1 — M-04: D5 from the after-power station highlights THE POWER ON
     expect(d.target).toEqual([]);
   });
 });
+
+describe('2026-12-14 testlog W51 flags seq 7/11/13/15 — case R-01 recording replay (the caret-station skips)', () => {
+  // R-01 as recorded at testlog seq 1: frac(group(−b + √(b²−4ac)), 2a)
+  const R01 = {
+    type: 'frac',
+    num: {
+      type: 'group',
+      parens: 'always',
+      child: {
+        type: 'op',
+        op: 'add',
+        args: [
+          { type: 'op', op: 'unaryMinus', args: [sym('b')] },
+          {
+            type: 'root',
+            radicand: {
+              type: 'op',
+              op: 'add',
+              args: [
+                { type: 'pow', base: sym('b'), exp: num(2) },
+                {
+                  type: 'op',
+                  op: 'unaryMinus',
+                  args: [{ type: 'op', op: 'multiply', args: [num(4), { type: 'op', op: 'multiply', args: [sym('a'), sym('c')] }] }],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    den: { type: 'op', op: 'multiply', args: [num(2), sym('a')] },
+  };
+  // after the recording's two Backspaces (seq 9-10): the pow b² is gone → null cell
+  const R01_POST = JSON.parse(j(R01));
+  R01_POST.num.child.args[1].radicand.args[0] = null;
+
+  it('seq 1-7: the ← walk radicand#1 → pow flank → exp@1 → exp@0 → base@1 → base@0; ← from base@0 skips the pow cell’s left flank (the bare-token pixel-twin, OA-pow-base-flank) and rests at the root’s left flank', () => {
+    expect(envMoved(R01, seam(['num', 'child', 1, 'radicand'], 1), 'left')).toEqual(node(['num', 'child', 1, 'radicand', 0], 'right'));
+    expect(envMoved(R01, node(['num', 'child', 1, 'radicand', 0], 'right'), 'left')).toEqual(tok(['num', 'child', 1, 'radicand', 0, 'exp'], 1));
+    expect(envMoved(R01, tok(['num', 'child', 1, 'radicand', 0, 'exp'], 1), 'left')).toEqual(tok(['num', 'child', 1, 'radicand', 0, 'exp'], 0));
+    expect(envMoved(R01, tok(['num', 'child', 1, 'radicand', 0, 'exp'], 0), 'left')).toEqual(tok(['num', 'child', 1, 'radicand', 0, 'base'], 1));
+    expect(envMoved(R01, tok(['num', 'child', 1, 'radicand', 0, 'base'], 1), 'left')).toEqual(tok(['num', 'child', 1, 'radicand', 0, 'base'], 0));
+    // flag seq 7 (was: node{[...,'radicand',0], left} — a second station on base@0's pixel)
+    expect(envMoved(R01, tok(['num', 'child', 1, 'radicand', 0, 'base'], 0), 'left')).toEqual(node(['num', 'child', 1], 'left'));
+  });
+
+  it('seq 10-11: → out of the pending null cell rests at the seam between + and − (row #1), not inside the 4 (OA-exit-side-stations, the climb twin in rowStep)', () => {
+    expect(envMoved(R01_POST, seam(['num', 'child', 1, 'radicand'], 0), 'right')).toEqual(seam(['num', 'child', 1, 'radicand'], 1));
+  });
+
+  it('seq 12-15: entering the frac’s group slot from outside rests at the fence flank first (OA-fence-flank) — before the open paren / after the close paren', () => {
+    // flag seq 13 (was: row{['num','child'],0} — the before-`(` spot was skipped)
+    expect(envMoved(R01, node([], 'left'), 'right')).toEqual(node(['num'], 'left'));
+    expect(envMoved(R01, node(['num'], 'left'), 'right')).toEqual(seam(['num', 'child'], 0));
+    // flag seq 15 (was: node{['num','child',1], right} — the after-`)` spot was skipped)
+    expect(envMoved(R01, node([], 'right'), 'left')).toEqual(node(['num'], 'right'));
+    expect(envMoved(R01, node(['num'], 'right'), 'left')).toEqual(node(['num', 'child', 1], 'right'));
+  });
+});

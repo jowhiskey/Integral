@@ -246,6 +246,25 @@ function spliceStation(after: Envelope, ref: Ref, facing: 'left' | 'right'): Car
   return entryStation(after, contentPath, facing) ?? { kind: 'node', path: contentPath };
 }
 
+/** The promotion landing for a single surviving cell taking over the
+ *  deleted row/cell's position: OA-promote-border (2026-11-11, log
+ *  rec-mwcb8j6u-7) — a flankable structure promoted to a bare root/slot
+ *  rests at its border/flank station (in front of / behind it), never inside
+ *  its first slot; OA-promote-row-end (rec-mwe11hta-1, 2026-11-13) — a
+ *  promoted ROW payload at a bare root/slot rests at its own row-border
+ *  station, never dived into the trailing structure's interior; otherwise the
+ *  splice station facing the deleted side. */
+function promoteLanding(after: Envelope, ref: Ref, survivor: NodeJson, facing: 'left' | 'right'): Caret {
+  const contentPath = pathOfRef(ref);
+  const flank = ref.at === 'root' || ref.at === 'slot' ? edgeStation(after, contentPath, facing) : null;
+  return (
+    flank ??
+    (ref.at !== 'cell' && isRowNode(survivor)
+      ? rowEndStation(after, contentPath, facing, NAV_PROFILES) ?? spliceStation(after, ref, facing)
+      : spliceStation(after, ref, facing))
+  );
+}
+
 // ——— the D5 gate ———
 
 /** The D5 decision for a fenceless structure at `target`: the armed target
@@ -326,6 +345,22 @@ function tokenDeath(env: Envelope, path: Path, station?: Caret): BackspaceDecisi
   if (cells.length > 0 && cells.every((c) => c === null)) {
     const death = invisibleRowDeath(env, ref.path, ref.index);
     if (death !== null) return death;
+  }
+  // 2026-12-14 testlog flag seq 256 (owner ruling): a gap exists to guard an
+  // illegal implicit seam; once the adjacent cell is deleted no illegal seam
+  // remains, so in an IMPLICIT row a deletion leaving a single surviving cell
+  // splices the null gap away in the SAME keypress — the survivor promotes to
+  // the row's position (OA-promote-border landing). Explicit rows keep their
+  // visible glyph and the pending-null state (OA-pending-null).
+  if (rowIsImplicit(row) && cells.length > 1) {
+    const survivors = cells.filter((c): c is NodeJson => c !== null);
+    if (survivors.length === 1) {
+      const rowRef = refOfPath(ref.path);
+      const after = withRefSet(env, rowRef, survivors[0]);
+      const facing: 'left' | 'right' = ref.index === 0 ? 'left' : 'right';
+      const to = promoteLanding(after, rowRef, survivors[0], facing);
+      return { kind: 'token-death', ops: [{ op: 'place', node: survivors[0], at: replacePosOfRef(rowRef), to }], caret: to };
+    }
   }
   // 2026-12-13 testlog cluster 2 (rec-mxlw4ywv-0): in an IMPLICIT row the freed
   // caret lands at the gap's RIGHT-edge seam (index + 1) — since the Space-gap
@@ -870,23 +905,7 @@ function glyphSplice(env: Envelope, rowPath: Path, nullIndex: number, station: C
   }
   if (cells.length === 1 && cells[0] !== null) {
     const after = withRefSet(env, ref, cells[0]);
-    // OA-promote-border (2026-11-11 micro-fix session, log rec-mwcb8j6u-7): a
-    // flankable structure promoted to a bare root/slot position by the glyph
-    // removal lands at its border/flank station (in front of / behind it —
-    // OA-lone-root-stations / the slot-boundary flank), never inside its first
-    // slot (the pre-fix landing dived into the fraction's numerator).
-    const contentPath = pathOfRef(ref);
-    const flank = ref.at === 'root' || ref.at === 'slot' ? edgeStation(after, contentPath, facing) : null;
-    // OA-promote-row-end (rec-mwe11hta-1, 2026-11-13): a promoted ROW payload at
-    // a bare root/slot lands at its own row-border station (rowEndStation — the
-    // seam behind a trailing structure), never dived into the trailing
-    // structure's interior (the radicand dive was the bug: the caret must rest
-    // at `row [] #2`, where the next BS fires the D5 highlight).
-    const to =
-      flank ??
-      (ref.at !== 'cell' && isRowNode(cells[0])
-        ? rowEndStation(after, contentPath, facing, NAV_PROFILES) ?? spliceStation(after, ref, facing)
-        : spliceStation(after, ref, facing));
+    const to = promoteLanding(after, ref, cells[0], facing);
     return { kind: 'glyph', ops: [{ op: 'place', node: cells[0], at: replacePosOfRef(ref), to }], caret: to };
   }
   const to: Caret = { kind: 'row', path: rowPath, index: Math.min(nullIndex, cells.length) };

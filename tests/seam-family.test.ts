@@ -314,16 +314,21 @@ describe('OA-seam-family (6): gap deletion per the merge table (BS at the right-
 
   it('the outward directions keep ordinary character deletion; the LEGAL single seam keeps the D2/D1 adjacent-char mirror (NO gap deletion)', () => {
     // illegal pair, BS at the LEFT edge: the left number’s last char goes (ordinary)
+    // — 2026-12-14 testlog flag seq 256 (owner ruling): with the left cell gone
+    // no illegal seam remains, so the gap vanishes in the SAME keypress and the
+    // surviving right cell promotes to the root
     let st = backspace(at(imp(num(5), num(5)), tok([0], 1)));
-    expect(j(envelopeOf(st).root)).toBe(j(imp(null, num(5))));
-    // illegal pair, Del at the RIGHT edge: the right number’s first char goes (ordinary)
+    expect(j(envelopeOf(st).root)).toBe(j(num(5)));
+    expect(st.caret).toEqual(tok([], 0));
+    // illegal pair, Del at the RIGHT edge: the right number’s first char goes (ordinary) — same promotion mirror
     st = forwardDelete(at(imp(num(5), num(5)), tok([1], 0)));
-    expect(j(envelopeOf(st).root)).toBe(j(imp(num(5), null)));
-    // LEGAL pair `5x`: BS at the seam peels the LEFT char, Del at the left edge removes the RIGHT char — the tree stands as the pair, no merge
+    expect(j(envelopeOf(st).root)).toBe(j(num(5)));
+    expect(st.caret).toEqual(tok([], 1));
+    // LEGAL pair `5x`: BS at the seam peels the LEFT char, Del at the left edge removes the RIGHT char — no merge, and the survivor promotes
     st = backspace(at(imp(num(5), sym('x')), tok([1], 0)));
-    expect(j(envelopeOf(st).root)).toBe(j(imp(null, sym('x'))));
+    expect(j(envelopeOf(st).root)).toBe(j(sym('x')));
     st = forwardDelete(at(imp(num(5), sym('x')), tok([0], 1)));
-    expect(j(envelopeOf(st).root)).toBe(j(imp(num(5), null)));
+    expect(j(envelopeOf(st).root)).toBe(j(num(5)));
   });
 
   it('a 3-cell implicit row merges only the gap’s two cells (the other gaps stand)', () => {
@@ -421,22 +426,22 @@ describe('OA-seam-family (3): the unit→symbol conversion double seam resolves 
 // Each pin cites its rec- id. The recorded comments are the owner's rulings.
 
 describe('dogfood cluster 2026-11-11: seam landings + walk twins (rec- ids cited)', () => {
-  it('2026-12-13 cluster 2 re-pin (rec-mxlw4ywv-0, supersedes the 2026-11-11 rec-mwcm8ovm-0 / rec-mwcmjcwr-3 / rec-mwcmw6mq-9 "after the 5" landing): BS emptying the right cell of an implicit pair lands at the gap’s RIGHT-edge seam (row [] #2) — the gap renders the seam marker — and the next BS deletes the gap, promoting the left cell', () => {
+  it('2026-12-14 re-pin (testlog flag seq 256, owner ruling; supersedes the 2026-12-13 rec-mxlw4ywv-0 right-edge-seam landing for death-created nulls): BS emptying a cell of an implicit pair promotes the survivor in the SAME keypress — the gap only guards an illegal seam, and with one side gone none remains', () => {
     let st = backspace(at(imp(num(5), sym('ab')), tok([1], 2)));
     expect(j(envelopeOf(st).root)).toBe(j(imp(num(5), sym('a'))));
     expect(st.caret).toEqual(tok([1], 1));
-    st = backspace(st);
-    expect(j(envelopeOf(st).root)).toBe(j(imp(num(5), null)));
-    expect(st.caret).toEqual(rowc([], 2)); // the gap's right edge
+    st = backspace(st); // a dies → the 5 promotes bare to the root (no pending null left behind)
+    expect(j(envelopeOf(st).root)).toBe(j(num(5)));
+    expect(st.caret).toEqual(tok([], 1));
     st = backspace(at(imp(sym('a'), sym('a')), tok([1], 1)));
-    expect(j(envelopeOf(st).root)).toBe(j(imp(sym('a'), null)));
-    expect(st.caret).toEqual(rowc([], 2));
-    st = backspace(at(imp(sym('a'), sym('b')), tok([1], 1)));
-    expect(j(envelopeOf(st).root)).toBe(j(imp(sym('a'), null)));
-    expect(st.caret).toEqual(rowc([], 2));
-    st = backspace(st); // the gap deletes — the left "a" promotes bare to the root
     expect(j(envelopeOf(st).root)).toBe(j(sym('a')));
-    expect(backspace(st).caret).toEqual({ kind: 'empty' });
+    expect(st.caret).toEqual(tok([], 1));
+    st = backspace(at(imp(sym('a'), sym('b')), tok([1], 1)));
+    expect(j(envelopeOf(st).root)).toBe(j(sym('a')));
+    expect(st.caret).toEqual(tok([], 1));
+    st = backspace(st); // a dies → the empty formula
+    expect(j(envelopeOf(st).root)).toBe('null');
+    expect(st.caret).toEqual({ kind: 'empty' });
   });
 
   it('rec-mwcmb8ok-1: → from the left edge of an illegal gap with a container right cell rests at the gap’s RIGHT edge (the row seam, in front of `(`) — no dive', () => {
@@ -622,7 +627,9 @@ describe('live-check 2026-12-09: entry-side rest stations (rec-mxfvb413-0)', () 
   it('2026-12-09 prose (unary skip, → direction): entering the paren row from the left rests at the lead-glyph seam between `(` and `−` before diving to b', () => {
     const env = envRoot(BIG());
     const seam0 = rowc(['num', 'child'], 0);
-    expect(envMoved(env.root, nodeSide([], 'left'), 'right')).toEqual(seam0); // was: tok b@0 — the `(|-b` spot was skipped
+    // 2026-12-14 testlog flag seq 13: the before-`(` fence flank is rested at
+    // first (OA-fence-flank) — was: the dive straight to the seam0, skipping it
+    expect(envMoved(env.root, nodeSide([], 'left'), 'right')).toEqual(nodeSide(['num'], 'left'));
     expect(envMoved(env.root, nodeSide(['num'], 'left'), 'right')).toEqual(seam0);
     expect(envMoved(env.root, seam0, 'right')).toEqual(tok(['num', 'child', 0, 0], 0)); // then the dive into the unary content
   });
@@ -631,14 +638,16 @@ describe('live-check 2026-12-09: entry-side rest stations (rec-mxfvb413-0)', () 
     const env = envRoot(BIG());
     const rootFlank = nodeSide(['num', 'child', 1], 'right');
     expect(envMoved(env.root, nodeSide(['num'], 'right'), 'left')).toEqual(rootFlank); // was: the radicand end dive — the root/`) ` spot was skipped
-    expect(envMoved(env.root, nodeSide([], 'right'), 'left')).toEqual(rootFlank);
+    // 2026-12-14 testlog flag seq 15: the after-`)` fence flank is rested at
+    // first (OA-fence-flank) — was: straight to the root's flank, skipping it
+    expect(envMoved(env.root, nodeSide([], 'right'), 'left')).toEqual(nodeSide(['num'], 'right'));
     expect(envMoved(env.root, rootFlank, 'left')).toEqual(tok(['num', 'child', 1, 'radicand', 1, 0, 1, 1], 1)); // then into the radicand end
   });
 
-  it('2026-12-09: entering the radicand from the root’s left flank rests at the pow’s left flank before the base (the bench border rule)', () => {
+  it('2026-12-09 re-pinned 2026-12-14 (testlog flag seq 7): entering the radicand from the root’s left flank skips the pow’s left flank for a bare-token base (OA-pow-base-flank — the base@0 pixel-twin) and dives straight to the base', () => {
     const env = envRoot(BIG());
     const powFlankL = nodeSide(['num', 'child', 1, 'radicand', 0], 'left');
-    expect(envMoved(env.root, nodeSide(['num', 'child', 1], 'left'), 'right')).toEqual(powFlankL); // was: base@0 — the pow flank was skipped
+    expect(envMoved(env.root, nodeSide(['num', 'child', 1], 'left'), 'right')).toEqual(tok(['num', 'child', 1, 'radicand', 0, 'base'], 0));
     expect(envMoved(env.root, powFlankL, 'right')).toEqual(tok(['num', 'child', 1, 'radicand', 0, 'base'], 0));
   });
 });

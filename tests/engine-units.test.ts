@@ -178,12 +178,13 @@ describe('S-104 — the granular unit label (typed edits inside/after the run)',
     expectLegal(next);
   });
 
-  it('a digit at the unit EDGES (label offset len = the right edge, offset 0 = the value/label seam) continues the VALUE — OA-unit-single-seam', () => {
-    // `50 mm|` + `7` → `507 mm`, caret in the value at its new end
+  it('a digit at the unit RIGHT edge (label offset len, `50 mm|`) glues into the LABEL — the digit lands at the caret (amended 2026-12-14, flag seq 23); at the LEFT edge (offset 0 = the value/label seam) it continues the VALUE — OA-unit-single-seam', () => {
+    // `50 mm|` + `7` → `50·mm7` — mm7 is blocked as a unit, so the run reverts to the symbol pair
     const back = typeToken(at(unitn(num(50), 'mm'), { kind: 'token', path: [], index: 2 }), d('7'));
-    expectTree(back, unitn(num(507), 'mm'));
-    expect(back.caret).toEqual({ kind: 'token', path: ['value'], index: 3 });
-    // `50|mm` + `7` → the same value channel (the seam is one station)
+    expectTree(back, imp(num(50), sym('mm7')));
+    expect(back.caret).toEqual({ kind: 'token', path: [1], index: 3 });
+    expectLegal(back);
+    // `50|mm` + `7` → the value channel: the caret IS the value/label seam, the number continues (`507|mm`)
     const front = typeToken(at(unitn(num(50), 'mm'), { kind: 'token', path: [], index: 0 }), d('7'));
     expectTree(front, unitn(num(507), 'mm'));
     expect(front.caret).toEqual({ kind: 'token', path: ['value'], index: 3 });
@@ -372,13 +373,24 @@ describe('chunk 1 (2026-12-12): the square/cube convention is blocked as a unit 
     expect(units.has('mmH2O')).toBe(true);
   });
 
-  it('a digit growing a settled unit label reverts on an unknown name (the blocked names included); the label EDGE keeps the value channel', () => {
+  it('a digit growing a settled unit label reverts on an unknown name (the blocked names included); at the label RIGHT EDGE every digit glues into the label — 2/3 open the pow-alias band, the others are legal symbol names (2026-12-14 flag seq 23)', () => {
     const mid = at(unitn(num(50), 'mm'), { kind: 'token', path: [], index: 1 }); // interior: m|mm label grows
     const grown = typeToken(mid, d('2'));
     expectTree(grown, imp(num(50), sym('m2m'))); // unknown label → the derived reversion
     const edge = at(unitn(num(50), 'mm'), { kind: 'token', path: [], index: 2 }); // label right edge
-    const valued = typeToken(edge, d('2'));
-    expectTree(valued, unitn(num(502), 'mm')); // OA-unit-single-seam: the digit continues the VALUE
+    // 2026-12-14 testlog flag seq 23 (owner ruling): mm2 is blocked as a unit,
+    // so the edge digit glues into the LABEL — the run reverts to the
+    // symbol pair and the suggestion band opens with the pow-unit alias
+    // (Tab converts to a structural mm^2).
+    const powDigit = typeToken(edge, d('2'));
+    expectTree(powDigit, imp(num(50), sym('mm2')));
+    expect(powDigit.caret).toEqual({ kind: 'token', path: [1], index: 3 });
+    // Any other digit also lands at the caret (`50 mm|` + `5` → `50·mm5`,
+    // NOT the value channel `505 mm`) — mm5 is just a legal symbol name.
+    const plainDigit = typeToken(edge, d('5'));
+    expectTree(plainDigit, imp(num(50), sym('mm5')));
+    expect(plainDigit.caret).toEqual({ kind: 'token', path: [1], index: 3 });
+    expectLegal(plainDigit);
   });
 });
 

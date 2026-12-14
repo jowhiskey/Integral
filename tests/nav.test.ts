@@ -473,10 +473,13 @@ describe('pow: chained horizontally and vertical as a raised script', () => {
 
   it('horizontal arrival dives into a container target; vertical arrival rests at the content end', () => {
     const fracExpEnv = envOf(SEEDS.powFracExp);
-    // 4a: the horizontal entry benches at the frac's numerator start; the
-    // vertical arrival follows OA-vertical-default — the inner frac's den
-    // content end ("rest at the end of the frac", never ON it).
-    expect(resolveMove(fracExpEnv, nodeCaret(['base']), 'right')).toEqual({ kind: 'token', path: ['exp', 'num'], index: 0 });
+    // 4a + 2026-12-14 slot-entry flank rest (OA-entry-side-stations mirror):
+    // the horizontal arrival rests at the exp slot's boundary flank first,
+    // the next press benches at the frac's numerator start; the vertical
+    // arrival follows OA-vertical-default — the inner frac's den content end
+    // ("rest at the end of the frac", never ON it).
+    expect(resolveMove(fracExpEnv, nodeCaret(['base']), 'right')).toEqual({ kind: 'node', path: ['exp'], side: 'left' });
+    expect(resolveMove(fracExpEnv, { kind: 'node', path: ['exp'], side: 'left' }, 'right')).toEqual({ kind: 'token', path: ['exp', 'num'], index: 0 });
     expect(resolveMove(fracExpEnv, nodeCaret(['base']), 'up')).toEqual({ kind: 'token', path: ['exp', 'den'], index: 1 });
   });
 });
@@ -544,7 +547,11 @@ describe('deep climbs and jumps through nested structures', () => {
   const env = envOf(SEEDS.canonical); // (5 + 4·3) / 2
 
   it('horizontal flow walks continuously into nested containers; slot barriers rest the overflow at the innermost row seam', () => {
-    expect(resolveMove(env, nodeCaret(), 'right')).toEqual({ kind: 'token', path: ['num', 'child', 0], index: 0 });
+    // 2026-12-14 testlog flags seq 13/15: entering the frac's group slot rests
+    // at the group's outside fence flank first (OA-fence-flank — the before-`(`
+    // spot was skipped); the next press dives to the numerator content.
+    expect(resolveMove(env, nodeCaret(), 'right')).toEqual({ kind: 'node', path: ['num'], side: 'left' });
+    expect(resolveMove(env, { kind: 'node', path: ['num'], side: 'left' }, 'right')).toEqual({ kind: 'token', path: ['num', 'child', 0], index: 0 });
     expect(resolveMove(env, nodeCaret(['num', 'child', 0]), 'right')).toEqual({ kind: 'token', path: ['num', 'child', 1, 0], index: 0 });
     // 4b-1 re-pin (OA-flank-stations/OA-fence-flank): the group's parens
     // stop nothing — the content end exits to the post-`)` station INSIDE
@@ -553,10 +560,13 @@ describe('deep climbs and jumps through nested structures', () => {
     // spot; the next exit leaves the fraction to its after-station.
     expect(resolveMove(env, { kind: 'token', path: ['num', 'child', 1, 1], index: 1 }, 'right')).toEqual({ kind: 'node', path: ['num'], side: 'right' });
     expect(resolveMove(env, { kind: 'node', path: ['num'], side: 'right' }, 'right')).toEqual({ kind: 'node', path: [], side: 'right' });
-    // S-094 + OA-vertical-default: ← into the fraction reaches the
-    // numerator's INTERIOR end — inside the fences, after the last content
-    // char (the `1/(a+b|)` station, distinct from the after-`)` position).
-    expect(resolveMove(env, nodeCaret(), 'left')).toEqual({ kind: 'token', path: ['num', 'child', 1, 1], index: 1 });
+    // S-094 + OA-vertical-default, re-pinned 2026-12-14 (testlog flag seq 15):
+    // ← into the fraction rests at the after-`)` fence flank first
+    // (OA-fence-flank), the next ← reaches the numerator's INTERIOR end —
+    // inside the fences, after the last content char (the `1/(a+b|)` station,
+    // distinct from the after-`)` position).
+    expect(resolveMove(env, nodeCaret(), 'left')).toEqual({ kind: 'node', path: ['num'], side: 'right' });
+    expect(resolveMove(env, { kind: 'node', path: ['num'], side: 'right' }, 'left')).toEqual({ kind: 'token', path: ['num', 'child', 1, 1], index: 1 });
   });
 
   it('vertical movement climbs out of rows and rests at the region content end (4a: OA-vertical-default)', () => {

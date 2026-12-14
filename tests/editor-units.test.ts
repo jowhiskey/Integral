@@ -411,12 +411,25 @@ describe('chunk 1 (2026-12-12): digit-glue at the run end (the 50mm2 reorder fix
     );
   });
 
-  it('the settled path is unchanged: 50mm + arrow (settle → unit) + digit → the digit continues the VALUE (502mm)', () => {
+  it('the settled path: 50mm + arrow (settle → unit) + a digit at the label edge lands AT THE CARET — every digit glues into the label (blocked as a unit → symbol pair); only 2/3 open the band (pow alias), other digits are legal names with the band closed (2026-12-14 testlog flag seq 23)', () => {
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
     typeRun(container);
     press(container, 'ArrowRight'); // settles: unit{50, mm}, caret at the label end
     press(container, '2');
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'unit', value: num(502), unit: 'mm' }));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(
+      j({ type: 'op', op: 'multiply', args: [num(50), sym('mm2')], implicit: true }),
+    );
+    expect(controller.suggestionOpen()).toBe(true); // prefix "mm2" — the pow-unit alias match
+    const c2 = make({ v: 1, root: null });
+    c2.container.focus();
+    typeRun(c2.container);
+    press(c2.container, 'ArrowRight');
+    press(c2.container, '5');
+    // `50 mm|` + `5` → `50·mm5` (NOT the value channel `505 mm`); mm5 has no pow alias → band stays closed
+    expect(j(envelopeOf(c2.controller.getState()).root)).toBe(
+      j({ type: 'op', op: 'multiply', args: [num(50), sym('mm5')], implicit: true }),
+    );
+    expect(c2.controller.suggestionOpen()).toBe(false);
   });
 });

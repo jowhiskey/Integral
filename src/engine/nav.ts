@@ -236,9 +236,7 @@ function arriveAtSlot(
   const content = slotValue(owner, slot);
   if (content === null) return { kind: 'slot', path: ownerPath, slot };
   if (dir === 'up' || dir === 'down') return contentEnd(env, [...ownerPath, slot], registry);
-  return dir === 'right'
-    ? bench(env, [...ownerPath, slot], 'left', registry)
-    : enterFromSide(env, [...ownerPath, slot], 'right', registry);
+  return slotEntry(env, [...ownerPath, slot], dir === 'right' ? 'left' : 'right', registry);
 }
 
 /** Edge lookup inside one owner: the slot `dir` from position `from` targets,
@@ -361,6 +359,17 @@ function hasSeparatorAt(row: NodeJson, i: number, side: Side): boolean {
   return side === 'left' ? i > 0 && i < args.length : i >= 0 && i < args.length - 1;
 }
 
+/** OA-pow-base-flank (testlog rec-mxls8hvk-5, 2026-12-13): a pow cell's LEFT
+ *  flank with a bare-token base paints exactly at the base token's offset 0
+ *  (the T-11 twin elimination) — the flank is not a station, the in-token
+ *  edge stays. A container base keeps the flank: there the pow's left edge
+ *  is a distinct pixel (the D5/typing seat). */
+function powLeftFlankIsTwin(cell: NodeJson): boolean {
+  if (cell.type !== 'pow') return false;
+  const base = slotValue(cell, 'base');
+  return base !== null && isTokenNode(base);
+}
+
 /** The side station of the args cell at `cellPath`, when its boundary on
  *  `side` carries a visible separator (the mid-row glyph zone); null
  *  otherwise (the row border keeps its seam station). */
@@ -371,15 +380,7 @@ function cellFlank(env: Envelope, cellPath: Path, side: Side): Caret | null {
   const cell = nodeAt(env, cellPath);
   if (row === null || cell === null || !isFlankable(cell)) return null;
   if (!hasSeparatorAt(row, ref.index, side)) return null;
-  // OA-pow-base-flank, cell side (testlog rec-mxls8hvk-5, 2026-12-13): a pow
-  // cell's LEFT flank with a bare-token base paints exactly at the base
-  // token's offset 0 (the T-11 twin elimination) — the flank is skipped, the
-  // in-token edge stays. A container base keeps the flank: there the pow's
-  // left edge is a distinct pixel (the D5/typing seat).
-  if (side === 'left' && cell.type === 'pow') {
-    const base = slotValue(cell, 'base');
-    if (base !== null && isTokenNode(base)) return null;
-  }
+  if (side === 'left' && powLeftFlankIsTwin(cell)) return null;
   return { kind: 'node', path: cellPath, side };
 }
 
@@ -424,6 +425,22 @@ function textLikeEnd(node: NodeJson): boolean {
  *  distinct visual spot from the row's content edge (2026-12-08 cluster). */
 function isExplicitUnaryOp(node: NodeJson): boolean {
   return node.type === 'op' && !isImplicitRow(node) && UNARY_OPS.has((node as { op: string }).op);
+}
+
+/** Entering a slot whose content is a flankable container rests at the
+ *  container's slot-boundary flank first when that flank is a distinct visual
+ *  spot (OA-fence-flank / OA-entry-side-stations: the pre-/post-fence spots
+ *  are rested at in each walk direction; the next inward press dives).
+ *  `containerExitFlank` encodes the exceptions — the pow's base-slot flank is
+ *  NOT a station (OA-pow-base-flank: contract-rejected insertion, and its
+ *  pixel is the pow's own left edge). Null flank → the plain bench dive. */
+function slotEntry(env: Envelope, slotPath: Path, side: Side, registry: NavRegistry): Caret | null {
+  const content = nodeAt(env, slotPath);
+  if (content !== null) {
+    const flank = containerExitFlank(env, content, slotPath, side);
+    if (flank !== null) return flank;
+  }
+  return bench(env, slotPath, side, registry);
 }
 
 /**
@@ -472,7 +489,7 @@ function bench(env: Envelope, path: Path, side: Side, registry: NavRegistry): Ca
       if (slot === undefined) return null;
       return slotValue(node, slot) === null
         ? { kind: 'slot', path, slot }
-        : bench(env, [...path, slot], side, registry);
+        : slotEntry(env, [...path, slot], side, registry);
     }
     case 'args': {
       if (!isRowNode(node)) return null;
@@ -493,7 +510,9 @@ function bench(env: Envelope, path: Path, side: Side, registry: NavRegistry): Ca
       // border spot.
       const borderCell = args[i] as NodeJson;
       if (path.length > 0 && side === 'left' && isExplicitUnaryOp(borderCell)) return { kind: 'row', path, index: 0 };
-      if (path.length > 0 && isFlankable(borderCell)) return { kind: 'node', path: [...path, i], side };
+      if (path.length > 0 && isFlankable(borderCell) && !(side === 'left' && powLeftFlankIsTwin(borderCell))) {
+        return { kind: 'node', path: [...path, i], side };
+      }
       // the crossing into a structure cell honors its enterRight interface
       // (S-094 — a fraction's horizontal right boundary is its numerator)
       return enterFromSide(env, [...path, i], side, registry);
@@ -523,7 +542,7 @@ export function enterFromSide(env: Envelope, path: Path, side: Side, registry: N
     if (slot !== null) {
       return slotValue(node, slot) === null
         ? { kind: 'slot', path, slot }
-        : bench(env, [...path, slot], 'right', registry);
+        : slotEntry(env, [...path, slot], 'right', registry);
     }
   }
   return bench(env, path, side, registry);
@@ -720,7 +739,10 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
       // in-token edge (a twin — resting there would paint in place).
       const border = args[step];
       if (border !== null && (dir === 'left' || dir === 'right')) {
-        if (isFlankable(border)) {
+        // OA-pow-base-flank: the pow border cell's left flank with a bare-token
+        // base is the base@0 pixel-twin — skipped here too (2026-12-14 testlog
+        // flag: ← from the base@0 rested a second station on the same spot).
+        if (isFlankable(border) && !(dir === 'left' && powLeftFlankIsTwin(border))) {
           const borderFlank: Caret = { kind: 'node', path: [...ownerPath, step], side: dir };
           if (origin === undefined || !sameCaret(origin, borderFlank)) return borderFlank;
         } else if (dir === 'left' && isExplicitUnaryOp(border)) {
@@ -900,6 +922,11 @@ function rowStep(
     const next = caret.index + 1;
     if (next >= args.length) return climb(env, caret.path, dir, registry, caret);
     if (args[next] === null) return { kind: 'row', path: caret.path, index: next };
+    // OA-exit-side-stations (2026-12-08 cluster, the climb's twin): entering
+    // an EXPLICIT UNARY op row rests at the seam before its lead glyph (the
+    // distinct spot between the separator and the `−`) before diving into
+    // the row content (2026-12-14 testlog flag seq 11).
+    if (isExplicitUnaryOp(args[next] as NodeJson)) return { kind: 'row', path: caret.path, index: next };
     const flankN = cellFlank(env, [...caret.path, next], 'left');
     if (flankN !== null) return flankN;
     return bench(env, [...caret.path, next], 'left', registry);

@@ -524,6 +524,32 @@ describe('chunk 1 (2026-12-12): square/cube runs alias-match a pow-unit entry; m
     });
   });
 
+  it('2026-12-14 testlog W51 flag seq 23 — the SETTLED path: 50mm + Backspace settles unit{50,m}; typing "2" at the label edge glues into the label (m2 is blocked as a unit → the pair 50·m2, NOT the value channel 502m), the band opens with the pow alias, Tab converts to a structural m^2', () => {
+    const { controller, container } = make({ v: 1, root: null });
+    press(container, '5');
+    press(container, '0');
+    press(container, 'm');
+    press(container, 'm');
+    press(container, 'Backspace'); // mm → m, the run settles → unit{50, m}, caret at the label end
+    expect(controller.getEnvelope().root).toEqual({ type: 'unit', value: { type: 'num', value: 50 }, unit: 'm' });
+    press(container, '2');
+    expect(controller.getEnvelope().root).toEqual({
+      type: 'op',
+      op: 'multiply',
+      args: [{ type: 'num', value: 50 }, sym('m2')],
+      implicit: true,
+    });
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [1], index: 2 });
+    expect(controller.suggestionOpen()).toBe(true); // prefix "m2" — the pow-unit alias match
+    press(container, 'Tab'); // single match: confirm directly → [50, pow(sym m, 2)]
+    expect(controller.getEnvelope().root).toEqual({
+      type: 'op',
+      op: 'multiply',
+      args: [{ type: 'num', value: 50 }, { type: 'pow', base: sym('m'), exp: { type: 'num', value: 2 } }],
+      implicit: true,
+    });
+  });
+
   it('a pow of a valueless unit is fromJSON-valid, declines evaluation while dangling, folds to a Unit once valued', () => {
     const dangling = fromJSON(
       { v: 1, root: { type: 'pow', base: { type: 'unit', value: null, unit: 'mm' }, exp: { type: 'num', value: 2 } } } as never,
