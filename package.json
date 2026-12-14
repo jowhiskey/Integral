@@ -23,7 +23,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.editor.json && cp src/editor/*.svelte dist/editor/",
     "test": "vitest run",
-    "dev": "vite demo"
+    "dev": "vite demo",
+    "triage": "node scripts/triage.mjs"
   },
   "packageManager": "pnpm@10.34.5",
   "dependencies": {
