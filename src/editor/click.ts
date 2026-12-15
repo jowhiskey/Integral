@@ -42,7 +42,7 @@
 // enters the undo log, and never reads or writes the vertical-position memory
 // (the controller sets the caret directly, not via moveCaret).
 
-import type { Envelope } from '../ast/json.js';
+import type { Envelope, NodeJson } from '../ast/json.js';
 
 import {
   NAV_PROFILES,
@@ -65,6 +65,7 @@ import {
 } from '../engine/index.js';
 
 import { pathKey, type RenderedMath } from './mathml-dom.js';
+import { unionRect } from './caret-overlay.js';
 
 /** What a click hit, after resolving the event against the element maps. */
 export type ClickHit =
@@ -181,17 +182,40 @@ function subLabelHit(rendered: RenderedMath, target: Element, clientX: number): 
  *  left half → `|sin(` (before the head), right half → `sin(|` (right after
  *  the open paren). Null when `path` is not an fn (groups keep per-glyph
  *  halves). */
+/** Which outer edge zone a hit fraction falls in (null = the middle zone). */
+function edgeSide(fraction: number): 'left' | 'right' | null {
+  if (fraction >= 1 - EDGE_ZONE) return 'right';
+  if (fraction <= EDGE_ZONE) return 'left';
+  return null;
+}
+
+/** The two cells flanking a row gap plus the station a click on the gap
+ *  resolves to: the right cell's own offset 0 when it is a token (the seam's
+ *  twin), else the raw row seam. */
+function gapStation(
+  env: Envelope,
+  rowPath: Path,
+  index: number,
+): { readonly left: NodeJson | null; readonly right: NodeJson | null; readonly station: Caret } {
+  const row = nodeAt(env, rowPath);
+  const args = row !== null && isRowNode(row) ? rowArgs(row) : [];
+  const left = index > 0 ? args[index - 1] : null;
+  const right = index < args.length ? args[index] : null;
+  const station: Caret =
+    right !== null && isTokenNode(right)
+      ? { kind: 'token', path: [...rowPath, index], index: 0 }
+      : { kind: 'row', path: rowPath, index };
+  return { left: left ?? null, right: right ?? null, station };
+}
+
 function fnHeadBlockFraction(clientX: number, path: Path, rendered: RenderedMath): number | null {
   let name: Element | undefined;
   let open: Element | undefined;
   for (const [el, p] of rendered.fnHeads) if (pathKey(p) === pathKey(path)) name = el;
   for (const [el, f] of rendered.fenceGlyphs) if (f.side === 'open' && pathKey(f.path) === pathKey(path)) open = el;
   if (name === undefined || open === undefined) return null;
-  const a = name.getBoundingClientRect();
-  const b = open.getBoundingClientRect();
-  const left = Math.min(a.left, b.left);
-  const right = Math.max(a.right, b.right);
-  return right > left ? clamp01((clientX - left) / (right - left)) : 0.5;
+  const block = unionRect(name.getBoundingClientRect(), open.getBoundingClientRect());
+  return block.right > block.left ? clamp01((clientX - block.left) / (block.right - block.left)) : 0.5;
 }
 
 /** The nearest rendered element to a background click's x — deepest containing
@@ -251,9 +275,8 @@ function nearestBackgroundHit(clientX: number, rendered: RenderedMath): ClickHit
     const own = rendered.elementByPath.get(key);
     if (own === undefined) continue;
     const path = JSON.parse(key) as Path;
-    const a = ext.first.getBoundingClientRect();
-    const b = ext.last.getBoundingClientRect();
-    consider(Math.min(a.left, b.left), Math.max(a.right, b.right), own, (f) => ({ kind: 'node', path, fraction: f }));
+    const span = unionRect(ext.first.getBoundingClientRect(), ext.last.getBoundingClientRect());
+    consider(span.left, span.right, own, (f) => ({ kind: 'node', path, fraction: f }));
   }
   let best: Candidate | null = null;
   for (const c of candidates) {
@@ -310,12 +333,7 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
         // left-entry spot when that cell is a token (the seam's twin), so the
         // click resolves straight to the token's offset 0 (as the seamGap
         // branch already does); other right cells keep the raw row seam.
-        const row = nodeAt(env, hit.path);
-        const args = row !== null && isRowNode(row) ? rowArgs(row) : [];
-        const right = hit.index < args.length ? args[hit.index] : null;
-        caret = right !== null && isTokenNode(right)
-          ? { kind: 'token', path: [...hit.path, hit.index], index: 0 }
-          : { kind: 'row', path: hit.path, index: hit.index };
+        caret = gapStation(env, hit.path, hit.index).station;
       }
       break;
     }
@@ -326,9 +344,9 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
       // gap — left half → the left cell's right edge, right half → the right
       // cell's left edge.
       const row = nodeAt(env, hit.path);
-      const args = row !== null && isRowNode(row) ? rowArgs(row) : [];
-      const left = hit.index > 0 ? args[hit.index - 1] : null;
-      const right = hit.index < args.length ? args[hit.index] : null;
+      const gap = gapStation(env, hit.path, hit.index);
+      const left = hit.index > 0 ? gap.left : null;
+      const right = gap.right;
       // 2026-12-15 rework: an expr's seam marker is always an ILLEGAL split —
       // the same two edge stations across the wide red gap (left half → the
       // left cell's right edge, right half → the right cell's left edge).
@@ -397,8 +415,8 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
       // diving into the far flow end; the middle zones keep the
       // enter-from-side dive. Non-row roots keep the dive unchanged.
       const root = env.root;
-      if (root !== null && (hit.fraction <= EDGE_ZONE || hit.fraction >= 1 - EDGE_ZONE)) {
-        const side: 'left' | 'right' = hit.fraction >= 1 - EDGE_ZONE ? 'right' : 'left';
+      if (root !== null && edgeSide(hit.fraction) !== null) {
+        const side = edgeSide(hit.fraction) as 'left' | 'right';
         if (root.type === 'fn') {
           caret = { kind: 'node', path: [], side };
           break;
@@ -461,8 +479,8 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
       // mid-row flank / slot-boundary station / lone-root border / row-border
       // seam — OA-flank-stations, OA-fence-flank), then the outside exit; the
       // middle dives into the nearest flow end by click side
-      if (hit.fraction >= 1 - EDGE_ZONE || hit.fraction <= EDGE_ZONE) {
-        const side = hit.fraction >= 1 - EDGE_ZONE ? ('right' as const) : ('left' as const);
+      if (edgeSide(hit.fraction) !== null) {
+        const side = edgeSide(hit.fraction) as 'left' | 'right';
         caret =
           firstResolving(env, [
             // a row's own edge zone parks at its canonical border seam

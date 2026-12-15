@@ -56,7 +56,7 @@ import {
 } from '../engine/index.js';
 
 import { caretAnchor, updateCaretOverlay } from './caret-overlay.js';
-import { buildClassifier, buildJsonClassifier, CLASSIFY_CSS, variableNameOfJson } from './classify.js';
+import { buildClassifier, buildJsonClassifier, CLASSIFY_CSS, variableNameOfJson, type ClassifyContext } from './classify.js';
 import { caretFromHit, hitFromMouseEvent } from './click.js';
 import { charFromCode, classifyKey, deadComposedBase, deadCompositionBase, isTypingToken, KEYMAP } from './keys.js';
 import { buildMathML, fenceRefKey, pathKey, type RenderedMath } from './mathml-dom.js';
@@ -445,16 +445,24 @@ export class EditorController {
    *  (activePath included), so a name paints the moment the caret leaves it
    *  and stays plain while the caret sits inside it. No tree/caret/log
    *  change, nothing logged. */
-  private repaintNamesAround(prev: Caret): void {
-    if (!this.suppressActiveName || this.rendered === null) return;
-    const classify = buildJsonClassifier({
+  /** The classifier inputs, built in ONE place: a full rebuild and the surgical
+   *  name repaint must classify a node identically, so they cannot drift. The
+   *  caret's own name stays plain (the activePath) and a force-painted name
+   *  wins over that. */
+  private classifyContext(): ClassifyContext {
+    return {
       vocabulary: this.state.vocabulary,
       contextual: this.effectiveContextual(),
       washed: this.washedVariable,
       paintNames: this.paintNames,
       activePath: this.activePathKey(),
       paintDespiteActive: this.forcePaint.size > 0 ? this.forcePaint : undefined,
-    });
+    };
+  }
+
+  private repaintNamesAround(prev: Caret): void {
+    if (!this.suppressActiveName || this.rendered === null) return;
+    const classify = buildJsonClassifier(this.classifyContext());
     const env = toJSON(this.state.root);
     const seen = new Set<string>();
     for (const c of [prev, this.state.caret]) {
@@ -548,7 +556,7 @@ export class EditorController {
    *  unfocused or without a resolvable anchor. */
   private updateSuggestOverlay(): void {
     const s = this.suggest;
-    if (s === null || this.rendered === null || !this.focused) {
+    if (s === null || this.rendered === null || !this.caretVisible()) {
       this.bandDiv.style.display = 'none';
       this.boxDiv.style.display = 'none';
       return;
@@ -600,14 +608,7 @@ export class EditorController {
     }
     if (key === 'Tab') {
       event.preventDefault();
-      if (s.boxOpen) {
-        this.confirmSuggestion(s.matches[s.selected] ?? s.matches[0]);
-      } else if (s.matches.length === 1) {
-        this.confirmSuggestion(s.matches[0]);
-      } else {
-        this.suggest = { ...s, boxOpen: true, selected: 0 };
-        this.paintSuggest();
-      }
+      this.advanceSuggestion(s);
       return true;
     }
     if (key === ' ') {
@@ -653,17 +654,24 @@ export class EditorController {
       if (Number.isInteger(i) && i >= 0 && i < s.matches.length) this.confirmSuggestion(s.matches[i]);
       return;
     }
-    if (target.closest('.integral-suggest-band') === this.bandDiv) {
-      if (s.boxOpen) {
-        this.confirmSuggestion(s.matches[s.selected] ?? s.matches[0]);
-      } else if (s.matches.length === 1) {
-        this.confirmSuggestion(s.matches[0]);
-      } else {
-        this.suggest = { ...s, boxOpen: true, selected: 0 };
-        this.paintSuggest();
-      }
-    }
+    if (target.closest('.integral-suggest-band') === this.bandDiv) this.advanceSuggestion(s);
   };
+
+  /** The band's advance gesture, shared by Tab and a band click: an open box
+   *  confirms its selected row, a one-match band confirms that match, and
+   *  anything wider opens the box on its first row. */
+  private advanceSuggestion(s: SuggestUIState): void {
+    if (s.boxOpen) {
+      this.confirmSuggestion(s.matches[s.selected] ?? s.matches[0]);
+      return;
+    }
+    if (s.matches.length === 1) {
+      this.confirmSuggestion(s.matches[0]);
+      return;
+    }
+    this.suggest = { ...s, boxOpen: true, selected: 0 };
+    this.paintSuggest();
+  }
 
   /** Moving the mouse over a box row preselects it (the click then confirms
    *  it) — but ONLY on actual movement (mousemove, fixing round 4): while the
@@ -1010,18 +1018,39 @@ export class EditorController {
    *  wanted classes, so a same-key wipe by repaintNamesAround is healed by the
    *  refresh that follows it. */
   private refreshFencePaint(): void {
+    const pair = this.caretVisible() ? this.caretFencePair() : null;
+    this.fencePainted = this.restampFence(pair, this.fencePainted, 'integral-fence-paint');
+  }
+
+  /** The caret overlay shows while the container is focused, or ALWAYS on a
+   *  static view-only state; the fence paint rides the same rule, so blur
+   *  clears both and focus restores both. */
+  private caretVisible(): boolean {
+    return this.focused || this.staticCaret;
+  }
+
+  /** Re-stamp one class across a fence pair: the wanted glyphs gain `cls`,
+   *  everything previously stamped but no longer wanted loses it. Re-asserts
+   *  (never skips) the wanted classes, so a same-key wipe by
+   *  repaintNamesAround is healed by the refresh that follows it. */
+  private restampFence(
+    pair: readonly [FenceRef, FenceRef] | null,
+    prev: ReadonlyMap<string, Element>,
+    cls: string,
+  ): Map<string, Element> {
     const want = new Map<string, Element>();
-    if ((this.focused || this.staticCaret) && this.rendered !== null) {
-      for (const ref of this.caretFencePair() ?? []) {
-        const el = this.rendered.fenceByRef.get(fenceRefKey(ref));
-        if (el !== undefined) want.set(fenceRefKey(ref), el);
+    if (pair !== null && this.rendered !== null) {
+      for (const ref of pair) {
+        const key = fenceRefKey(ref);
+        const el = this.rendered.fenceByRef.get(key);
+        if (el !== undefined) want.set(key, el);
       }
     }
-    for (const [key, el] of this.fencePainted) {
-      if (!want.has(key)) el.classList.remove('integral-fence-paint');
+    for (const [key, el] of prev) {
+      if (!want.has(key)) el.classList.remove(cls);
     }
-    for (const el of want.values()) el.classList.add('integral-fence-paint');
-    this.fencePainted = want;
+    for (const el of want.values()) el.classList.add(cls);
+    return want;
   }
 
   /** Paren redesign chunk 3 (2026-12-14): the fence glyph under the pointer
@@ -1066,18 +1095,7 @@ export class EditorController {
    *  repaintNamesAround). Coexists with the caret paint: a different class,
    *  both may be present on one glyph. */
   private refreshFenceHover(): void {
-    const want = new Map<string, Element>();
-    if (this.rendered !== null) {
-      for (const ref of this.hoverFencePair() ?? []) {
-        const el = this.rendered.fenceByRef.get(fenceRefKey(ref));
-        if (el !== undefined) want.set(fenceRefKey(ref), el);
-      }
-    }
-    for (const [key, el] of this.fenceHovered) {
-      if (!want.has(key)) el.classList.remove('integral-fence-hover');
-    }
-    for (const el of want.values()) el.classList.add('integral-fence-hover');
-    this.fenceHovered = want;
+    this.fenceHovered = this.restampFence(this.hoverFencePair(), this.fenceHovered, 'integral-fence-hover');
   }
 
   /** One Backspace key (D1–D9; Ctrl = the D3 variants): at most one engine
@@ -1087,25 +1105,7 @@ export class EditorController {
    *  no-op changes nothing; a rejected decision (typed EngineError) is a
    *  no-op, never thrown to the DOM. */
   private backspaceKey(ctrl: boolean, confirm: Path | null): void {
-    this.editCarry = true; // a Backspace can (re)open the band if the caret never left the symbol
-    this.lastAction = 'other'; // Backspace is a non-typing action — it closes the run (U1)
-    const decision = this.tryEngine(() =>
-      decideBackspace(toJSON(this.state.root), this.state.caret, {
-        ctrl,
-        highlighted: confirm,
-        units: unitSetOf(this.state),
-      }),
-    );
-    if (decision === null) return;
-    if (decision.kind === 'highlight' && decision.target !== undefined) {
-      this.highlighted = decision.target;
-      this.paintHighlight(this.highlighted, true);
-      return;
-    }
-    // U1: one key = one undo unit ({ops:[...]})
-    const next = this.tryEngine(() => applyOps(this.state, decision.ops));
-    if (next === null || next === this.state) return; // rejected or defined no-op
-    this.commitState(next);
+    this.decisionKey(decideBackspace, ctrl, confirm);
   }
 
   /** One forward Delete key (the D1/D3 mirrors + the named no-op defaults +
@@ -1115,10 +1115,23 @@ export class EditorController {
    *  confirming Del (the armed target passed back through opts) deletes the
    *  structure WITH its content. At most one op = one log entry. */
   private deleteKey(ctrl: boolean, confirm: Path | null): void {
-    this.editCarry = true;
-    this.lastAction = 'other'; // Delete is a non-typing action — it closes the run (U1)
+    this.decisionKey(decideDelete, ctrl, confirm);
+  }
+
+  /** One deletion key, both directions (BS and Del take the same options and
+   *  yield the same decision shape): the first press on a D5 structure arms
+   *  the transient highlight (nothing applied, nothing logged — U2), the
+   *  confirming press applies its at-most-one op (U1: one key = one undo
+   *  unit). A rejected decision is a no-op, never thrown to the DOM. */
+  private decisionKey(
+    decide: typeof decideBackspace | typeof decideDelete,
+    ctrl: boolean,
+    confirm: Path | null,
+  ): void {
+    this.editCarry = true; // a deletion can (re)open the band if the caret never left the symbol
+    this.lastAction = 'other'; // a deletion is a non-typing action — it closes the run (U1)
     const decision = this.tryEngine(() =>
-      decideDelete(toJSON(this.state.root), this.state.caret, {
+      decide(toJSON(this.state.root), this.state.caret, {
         ctrl,
         highlighted: confirm,
         units: unitSetOf(this.state),
@@ -1195,14 +1208,7 @@ export class EditorController {
    */
   render(): void {
     const rendered = buildMathML(this.state.root, this.container.ownerDocument, {
-      classify: buildClassifier({
-        vocabulary: this.state.vocabulary,
-        contextual: this.effectiveContextual(),
-        washed: this.washedVariable,
-        paintNames: this.paintNames,
-        activePath: this.activePathKey(), // fixing round 4: the caret's own name stays plain
-        paintDespiteActive: this.forcePaint.size > 0 ? this.forcePaint : undefined, // fixing round 5
-      }),
+      classify: buildClassifier(this.classifyContext()),
     });
     if (this.mathEl !== null && this.mathEl.parentNode === this.container) {
       this.container.replaceChild(rendered.math, this.mathEl);
@@ -1224,7 +1230,7 @@ export class EditorController {
    *  ruled 2026-12-14), painted red without the blink. */
   updateCaret(): void {
     if (this.rendered === null) return;
-    if (!this.focused && !this.staticCaret) {
+    if (!this.caretVisible()) {
       this.caretDiv.style.display = 'none';
       return;
     }

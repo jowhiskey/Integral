@@ -40,7 +40,7 @@ import { exprSeamIndicesJson } from '../ast/validation.js';
 
 import { isRowNode, nodeAt, rowArgs, tokenText, type Caret, type Path } from '../engine/caret.js';
 
-import { caretKey, pathKey, type RenderedMath } from './mathml-dom.js';
+import { fenceRefKey, caretKey, pathKey, type RenderedMath } from './mathml-dom.js';
 
 /** A pixel anchor for the caret div: left edge, top, height. */
 export interface CaretAnchor {
@@ -139,13 +139,8 @@ function seamAnchorElement(caret: Caret, spec: SeamAnchorSpec | null, rendered: 
 
 /** The open fence glyph rendered for the container at `path` (a group/fn),
  *  null when the node renders no open fence. */
-function openFenceAt(rendered: RenderedMath, path: Path): Element | null {
-  const key = pathKey(path);
-  for (const [el, f] of rendered.fenceGlyphs) {
-    if (f.side === 'open' && pathKey(f.path) === key) return el;
-  }
-  return null;
-}
+const openFenceAt = (rendered: RenderedMath, path: Path): Element | null =>
+  rendered.fenceByRef.get(fenceRefKey({ path, side: 'open' })) ?? null;
 
 interface RectLike {
   readonly left: number;
@@ -157,15 +152,18 @@ interface RectLike {
 
 const rectOf = (e: Element): RectLike => e.getBoundingClientRect();
 
+/** The union of two rects: the horizontal/vertical envelope of both. */
+export const unionRect = (a: RectLike, b: RectLike): RectLike => {
+  const top = Math.min(a.top, b.top);
+  const bottom = Math.max(a.bottom, b.bottom);
+  return { left: Math.min(a.left, b.left), top, right: Math.max(a.right, b.right), bottom, height: bottom - top };
+};
+
 /** The extent rect of a node path: union of its first/last fragment element rects. */
 const extentRect = (rendered: RenderedMath, path: Path): RectLike | null => {
   const ext = rendered.extents.get(pathKey(path));
   if (!ext) return null;
-  const a = rectOf(ext.first);
-  const b = rectOf(ext.last);
-  const top = Math.min(a.top, b.top);
-  const bottom = Math.max(a.bottom, b.bottom);
-  return { left: a.left, top, right: b.right, bottom, height: bottom - top };
+  return unionRect(rectOf(ext.first), rectOf(ext.last));
 };
 
 /** OA-unit-seam-paint (I-22, ruled live 2026-11-10, cleanup-session live
@@ -232,6 +230,22 @@ function pairSeamGap(env: Envelope, caret: Caret): { readonly rowPath: Path; rea
     }
   }
   return null;
+}
+
+/** The caret anchor of a LEGAL pair seam — the row gap between two cells and
+ *  both of its edge twins (the right cell's offset 0, the left cell's in-token
+ *  end): midway between the two cells (OA-unit-seam-paint generalized), at the
+ *  left cell's height (OA-seam-caret-height). Null when the caret is not on a
+ *  legal pair seam or either cell has no rendered element. */
+function pairSeamAnchor(
+  env: Envelope,
+  caret: Caret,
+  rendered: RenderedMath,
+): { x: number; y: number; height: number } | null {
+  const gap = pairSeamGap(env, caret);
+  if (gap === null) return null;
+  const mid = pairSeamMidX(rendered, gap.rowPath, gap.i);
+  return mid === null ? null : { x: mid.x, y: mid.top, height: mid.height };
 }
 
 /** The midway x between a pair gap's two cells (OA-unit-seam-paint
@@ -461,16 +475,8 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
         }
         const r = extentRect(rendered, [...caret.path, caret.index]);
         if (r === null) return null;
-        // OA-seam-family (1): a legal pair's row gap paints MID-WAY between
-        // the two cells (OA-unit-seam-paint generalized), at the left cell's
-        // height (OA-seam-caret-height).
-        {
-          const gap = pairSeamGap(env, caret);
-          if (gap !== null) {
-            const mid = pairSeamMidX(rendered, gap.rowPath, gap.i);
-            if (mid !== null) return { x: mid.x, y: mid.top, height: mid.height };
-          }
-        }
+        const pairMid = pairSeamAnchor(env, caret, rendered);
+        if (pairMid !== null) return pairMid;
         // K-07 / M-15 #5: an interior seam with a separator glyph on its left
         // anchors at the glyph — x at its RIGHT edge (the after-glyph spot,
         // not touching the right neighbor), y/height at the glyph's rect —
@@ -535,16 +541,8 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
           if (mid !== null) return { x: mid, y: rect.top, height: rect.height };
         }
       }
-      // OA-seam-family (1): a legal pair seam's edge states (the right cell's
-      // offset 0, the left cell's in-token end — the twins) paint MID-WAY
-      // between the two cells, at the left cell's height.
-      {
-        const gap = pairSeamGap(env, caret);
-        if (gap !== null) {
-          const mid = pairSeamMidX(rendered, gap.rowPath, gap.i);
-          if (mid !== null) return { x: mid.x, y: mid.top, height: mid.height };
-        }
-      }
+      const pairMid = pairSeamAnchor(env, caret, rendered);
+      if (pairMid !== null) return pairMid;
       // OA-token-glyph-paint (rec-mwes18zj-1): per-glyph x when the platform
       // measures ranges; linear interpolation over the extent otherwise.
       const gx = glyphBoundaryX(rendered, caret, node, caret.index);

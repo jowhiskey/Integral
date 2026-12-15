@@ -483,16 +483,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
   };
 
   const math = el('math');
-  if (root !== null) {
-    const frag = fragment(root, []);
-    if (frag.length === 1) {
-      math.appendChild(frag[0]);
-    } else {
-      const mrow = el('mrow');
-      for (const f of frag) mrow.appendChild(f);
-      math.appendChild(mrow);
-    }
-  }
+  if (root !== null) math.appendChild(wrapSlot(fragment(root, [])));
 
   return { math, uidByPath, pathByUid, elementByPath, extents, placeholders, placeholderByCaret, separators, seamGaps, gapBySeam, separatorBySeam, bareAnchors, subLabels, fenceGlyphs, fenceByRef, fencesMissingClose, fnHeads, assignGlyphs };
 }

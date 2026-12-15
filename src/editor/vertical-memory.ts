@@ -56,22 +56,25 @@ export const regionKey = (region: MemoryRegion): string => `${JSON.stringify(reg
  *  return fresh maps): region key → stored caret position. */
 export type VerticalMemory = Map<string, Caret>;
 
+/** The owner's vertically aligned slots, in profile order (the regions a
+ *  vertical move can enter from this node). */
+function verticalSlots(registry: NavRegistry, owner: NodeJson): SlotName[] {
+  return (registry[owner.type]?.vertical ?? [])
+    .map((edge) => edge.from)
+    .filter((slot): slot is SlotName => slot !== undefined);
+}
+
 /** True iff the owner's nav profile has a vertical edge FROM `slot` (the
  *  slot is one of the parent's vertically aligned regions). */
-function hasVerticalEdge(registry: NavRegistry, owner: NodeJson, slot: SlotName): boolean {
-  const profile = registry[owner.type];
-  return (profile?.vertical ?? []).some((edge) => edge.from === slot);
-}
+const hasVerticalEdge = (registry: NavRegistry, owner: NodeJson, slot: SlotName): boolean =>
+  verticalSlots(registry, owner).includes(slot);
 
 /** One exited structure's own layer memor(ies): the regions wiped on a
  *  sideways exit (OA-vmem-nesting) — the structure's own vertical slots. */
 function ownRegions(registry: NavRegistry, env: Envelope, structurePath: Path): MemoryRegion[] {
   const node = nodeAt(env, structurePath);
   if (node === null) return [];
-  const profile = registry[node.type];
-  return (profile?.vertical ?? [])
-    .filter((edge) => edge.from !== undefined)
-    .map((edge) => ({ parentPath: structurePath, slot: edge.from }));
+  return verticalSlots(registry, node).map((slot) => ({ parentPath: structurePath, slot }));
 }
 
 /** The caret's enclosing vertical regions, deepest first (every slot entry
@@ -194,18 +197,20 @@ export function applyVerticalKey(env: Envelope, caret: Caret, dir: NavDir, mem: 
   const target = resolveMove(env, caret, dir);
   if (target === null || sameCaret(target, caret)) return { caret, mem, fired: false };
   const next: VerticalMemory = new Map(mem);
-  const from = regionOf(env, caret);
+  const fromRegions = verticalRegions(env, caret, NAV_PROFILES);
+  const from = fromRegions[0] ?? null;
   // 2026-12-14 testlog (flag seq 135): the press stores the caret in EVERY
   // region it leaves — a from-region counts as left when the target's path
   // does not pass through it (its key is not among the target's regions).
   // Storing only the deepest region left a deep origin's outer layers
   // unwritten, so the return press fell to the structural default instead of
   // retracing (the flagged double station at the region content end).
-  const toKeys = new Set(verticalRegions(env, target, NAV_PROFILES).map(regionKey));
-  for (const region of verticalRegions(env, caret, NAV_PROFILES)) {
+  const toRegions = verticalRegions(env, target, NAV_PROFILES);
+  const toKeys = new Set(toRegions.map(regionKey));
+  for (const region of fromRegions) {
     if (!toKeys.has(regionKey(region))) next.set(regionKey(region), caret);
   }
-  const to = regionOf(env, target);
+  const to = toRegions[0] ?? null;
   // OA-vmem-nesting (4b-1) + the M-17 fix (consolidated cleanup): on a
   // DESCENT the nesting chain is consulted FIRST — a remembered nested
   // numerator position wins over the arrival region's own store (the nested
