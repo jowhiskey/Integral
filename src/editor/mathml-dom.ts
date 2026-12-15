@@ -94,6 +94,11 @@ export interface BareAnchor {
 export const pathKey = (path: Path): string => JSON.stringify(path);
 export const caretKey = (caret: Caret): string => JSON.stringify(caret);
 
+/** Stable map key for a fence ref (`pathKey(path)/side`) — the reverse-lookup
+ *  key of fenceByRef, matching the engine's FenceRef shape structurally. */
+export const fenceRefKey = (ref: { readonly path: Path; readonly side: string }): string =>
+  `${pathKey(ref.path)}/${ref.side}`;
+
 /** buildMathML options (additive). */
 export interface BuildMathOptions {
   /** Optional styling-seam classifier: returns the CSS class(es) to stamp on the
@@ -152,6 +157,9 @@ export interface RenderedMath {
    *  NO close element — those containers appear in `fencesMissingClose`
    *  bound to their own container element (the missing-close state). */
   readonly fenceGlyphs: ReadonlyMap<Element, { readonly path: Path; readonly side: 'open' | 'close' }>;
+  /** Fence ref key (`fenceRefKey`) → the glyph element — the reverse of
+   *  fenceGlyphs, for ref-driven paint (the caret/hover fence pair). */
+  readonly fenceByRef: ReadonlyMap<string, Element>;
   /** path key → the element of a group/fn whose close fence is absent
    *  (close: false — the movable-paren model's missing-close state). */
   readonly fencesMissingClose: ReadonlyMap<string, Element>;
@@ -194,6 +202,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
   const bareAnchors = new Map<string, BareAnchor>();
   const subLabels = new Map<string, { base: Element; script: Element }>();
   const fenceGlyphs = new Map<Element, { path: Path; side: 'open' | 'close' }>();
+  const fenceByRef = new Map<string, Element>();
   const fencesMissingClose = new Map<string, Element>();
   const fnHeads = new Map<Element, Path>();
   const assignGlyphs = new Map<Element, Path>();
@@ -211,12 +220,18 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
     separatorBySeam.set(`${pathKey(path)}/${index}`, sep);
   };
 
+  /** Register a fence glyph in both directions (element map + ref-key reverse map). */
+  const registerFence = (glyph: Element, path: Path, side: 'open' | 'close'): void => {
+    fenceGlyphs.set(glyph, { path, side });
+    fenceByRef.set(fenceRefKey({ path, side }), glyph);
+  };
+
   /** The movable close fence: appended when present; close:false binds the
    *  container element to the missing-close map instead. */
   const appendCloseFence = (mrow: Element, path: Path, close: boolean): void => {
     if (close) {
       const closeEl = mo(')', true);
-      fenceGlyphs.set(closeEl, { path, side: 'close' });
+      registerFence(closeEl, path, 'close');
       mrow.appendChild(closeEl);
     } else {
       fencesMissingClose.set(pathKey(path), mrow);
@@ -405,7 +420,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         fnHeads.set(name, path);
         mrow.appendChild(name);
         const open = mo('(', true);
-        fenceGlyphs.set(open, { path, side: 'open' });
+        registerFence(open, path, 'open');
         mrow.appendChild(open);
         // An empty argument BEYOND the first renders BARE — no placeholder
         // (the owner's B-23 live ruling: the trailing comma carries the
@@ -436,14 +451,14 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         const f = el('mo');
         f.setAttribute('fence', 'true');
         f.textContent = ')';
-        fenceGlyphs.set(f, { path, side: 'close' });
+        registerFence(f, path, 'close');
         return own(path, [f], f);
       }
       case 'group': {
         const group = node as GroupNode;
         const mrow = el('mrow');
         const openFence = mo('(', true);
-        fenceGlyphs.set(openFence, { path, side: 'open' });
+        registerFence(openFence, path, 'open');
         mrow.appendChild(openFence);
         for (const f of hostedChild(path, group.child, openFence)) mrow.appendChild(f);
         // close = false: see the fn case.
@@ -571,5 +586,5 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
     }
   }
 
-  return { math, uidByPath, pathByUid, elementByPath, extents, placeholders, placeholderByCaret, separators, seamGaps, gapBySeam, separatorBySeam, bareAnchors, subLabels, fenceGlyphs, fencesMissingClose, fnHeads, assignGlyphs };
+  return { math, uidByPath, pathByUid, elementByPath, extents, placeholders, placeholderByCaret, separators, seamGaps, gapBySeam, separatorBySeam, bareAnchors, subLabels, fenceGlyphs, fenceByRef, fencesMissingClose, fnHeads, assignGlyphs };
 }

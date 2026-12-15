@@ -26,6 +26,8 @@ import {
   decideDelete,
   EngineError,
   envelopeOf,
+  fenceAtCaret,
+  fencePartnerOf,
   initSession,
   insertRoot as engineInsertRoot,
   insertSubscript as engineInsertSubscript,
@@ -43,6 +45,7 @@ import {
   unitSetOf,
   type Caret,
   type EditingState,
+  type FenceRef,
   type NavDir,
   type Op,
   type OpLog,
@@ -54,7 +57,7 @@ import { caretAnchor, updateCaretOverlay } from './caret-overlay.js';
 import { buildClassifier, buildJsonClassifier, CLASSIFY_CSS, variableNameOfJson } from './classify.js';
 import { caretFromHit, hitFromMouseEvent } from './click.js';
 import { charFromCode, classifyKey, deadComposedBase, deadCompositionBase, isTypingToken, KEYMAP } from './keys.js';
-import { buildMathML, pathKey, type RenderedMath } from './mathml-dom.js';
+import { buildMathML, fenceRefKey, pathKey, type RenderedMath } from './mathml-dom.js';
 import { candidatesFor, paintSuggestBand, paintSuggestBox, SUGGEST_CSS, suggestionPrefix, type Suggestion, type SuggestUIState } from './suggest.js';
 import { applyVerticalKey, wipeSideways, type VerticalMemory } from './vertical-memory.js';
 
@@ -147,6 +150,9 @@ const CARET_CSS = `
   background: rgba(255, 0, 0, 0.25);
   border-radius: 2px;
 }
+.integral-fence-paint {
+  color: #2d6247;
+}
 `;
 
 const styledDocs = new WeakSet<Document>();
@@ -195,6 +201,12 @@ export class EditorController {
    *  if it never had happened; the confirming BS deletes the structure WITH
    *  its content. Survives only caret movement (the visual-state roll). */
   private highlighted: Path | null = null;
+  /** Paren redesign chunk 2 (2026-12-14): the fence glyph pair the caret
+   *  touches, currently carrying the `.integral-fence-paint` class — keyed by
+   *  fence ref key, valued by the stamped element (so the unstamp always hits
+   *  the exact element that was stamped, even across surgical re-stamps).
+   *  Transient UI state, never logged, never serialized. */
+  private fencePainted: ReadonlyMap<string, Element> = new Map();
   /** U1 run-closing (rework session 5): the last action kind. A consecutive
    *  typing run coalesces into ONE log entry; any non-typing action (structure
    *  key, Backspace, arrow, Home/End, click, undo/redo, blur-commit) closes
@@ -718,6 +730,7 @@ export class EditorController {
     this.state = { root: this.state.root, caret, log: this.state.log, redo: this.state.redo, vocabulary: this.state.vocabulary };
     this.updateCaret();
     this.repaintNamesAround(prev); // fixing round 4: name paint follows the caret surgically
+    this.refreshFencePaint(); // paren redesign chunk 2: fence paint follows the caret surgically too
     this.refreshSuggestions();
     this.onCaretChange?.(caret);
     this.onStateChange?.(this.state);
@@ -924,6 +937,42 @@ export class EditorController {
     return armed;
   }
 
+  /** Paren redesign chunk 2 (2026-12-14): the fence pair the caret touches —
+   *  the touched glyph plus its partner per the engine matchers
+   *  (fenceAtCaret + fencePartnerOf); null when the caret touches no fence or
+   *  the touch is DANGLING (no partner — dangling parens get no paint). */
+  private caretFencePair(): readonly [FenceRef, FenceRef] | null {
+    const env = toJSON(this.state.root);
+    const at = fenceAtCaret(env, this.state.caret);
+    if (at === null) return null;
+    const partner = fencePartnerOf(env, at.path, at.side);
+    if (partner === null) return null;
+    return [at, partner];
+  }
+
+  /** Re-stamp the fence paint: the caret's touched pair gets
+   *  `.integral-fence-paint` (#2d6247), everything previously painted but no
+   *  longer wanted loses it. Called after every full rebuild AND after every
+   *  caret-only move (surgical — no MathML rebuild), and on focus/blur: the
+   *  paint shows exactly while the caret overlay shows (focused, or always on
+   *  a static view-only caret) and clears on blur. Re-asserts (never skips) the
+   *  wanted classes, so a same-key wipe by repaintNamesAround is healed by the
+   *  refresh that follows it. */
+  private refreshFencePaint(): void {
+    const want = new Map<string, Element>();
+    if ((this.focused || this.staticCaret) && this.rendered !== null) {
+      for (const ref of this.caretFencePair() ?? []) {
+        const el = this.rendered.fenceByRef.get(fenceRefKey(ref));
+        if (el !== undefined) want.set(fenceRefKey(ref), el);
+      }
+    }
+    for (const [key, el] of this.fencePainted) {
+      if (!want.has(key)) el.classList.remove('integral-fence-paint');
+    }
+    for (const [key, el] of want) el.classList.add('integral-fence-paint');
+    this.fencePainted = want;
+  }
+
   /** One Backspace key (D1–D9; Ctrl = the D3 variants): at most one engine
    *  decision = at most one op = one log entry; the first-press D5 highlight
    *  arms the transient UI state (nothing applied, nothing logged — U2) and
@@ -1055,6 +1104,7 @@ export class EditorController {
     }
     this.mathEl = rendered.math;
     this.rendered = rendered;
+    this.refreshFencePaint(); // fresh elements: re-stamp the caret's fence pair
     this.updateCaret();
     this.refreshSuggestions();
   }
@@ -1143,12 +1193,14 @@ export class EditorController {
   private readonly handleFocus = (): void => {
     this.focused = true; // OA-caret-focus (rec-mwes87dv-3): show the caret while focused
     this.updateCaret();
+    this.refreshFencePaint(); // the fence pair paints with the caret
   };
 
   private readonly handleBlur = (): void => {
     this.focused = false; // OA-caret-focus (rec-mwes87dv-3): hide the caret on blur
     this.commit();
     this.updateCaret(); // re-anchors → hidden while unfocused
+    this.refreshFencePaint(); // ...and the fence pair clears with it
   };
 
   /** Resolve a pending dead-^ with (at most) one typed character: the power
@@ -1341,6 +1393,7 @@ export class EditorController {
       this.state = next;
       this.updateCaret();
       this.repaintNamesAround(caret); // fixing round 4: name paint follows the caret surgically
+      this.refreshFencePaint(); // paren redesign chunk 2: fence paint follows the caret surgically too
       this.onCaretChange?.(next.caret);
       this.onStateChange?.(this.state);
     } else {
