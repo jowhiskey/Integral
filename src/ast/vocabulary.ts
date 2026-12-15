@@ -48,13 +48,6 @@ export function isParserShadowed(name: string): boolean {
   return math[name] !== undefined;
 }
 
-/** True iff `name` is a unit name mathjs itself recognizes (the autoconvert
- *  predicate for typed letter runs, 2026-12-15 ruling 6 — a letter run
- *  exactly matching a unit becomes a valueless unit, not a symbol). */
-export function isUnitName(name: string): boolean {
-  return math.Unit.isValuelessUnit(name);
-}
-
 /**
  * True iff `name` is a legal flat symbol name (2026-12-15 ruling 6): one
  *  mathjs identifier token (ASCII letter, then letters/digits — the shape

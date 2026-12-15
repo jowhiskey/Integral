@@ -75,7 +75,6 @@ export const BEFORE_FENCE_SHIFT_PX = 2;
 // element's height (the prototype's offset-0-of-current exception — a
 // row starting with a fraction paints the caret at fraction height).
 
-import { NAV_PROFILES, type NavRegistry } from '../engine/index.js';
 import { refOfPath } from '../engine/caret.js';
 
 /** The element a seam station's caret takes its height from (the pure
@@ -85,7 +84,7 @@ export type SeamAnchorSpec =
   | { readonly kind: 'element'; readonly path: Path };
 
 /** True iff the node's own left/right edge is a station state (`side`). */
-const hasSide = (env: Envelope, caret: Caret): caret is Extract<Caret, { kind: 'node' }> & { side: 'left' | 'right' } =>
+const hasSide = (caret: Caret): caret is Extract<Caret, { kind: 'node' }> & { side: 'left' | 'right' } =>
   caret.kind === 'node' && caret.side !== undefined;
 
 /** The seam-anchor selection (seam state + tree → anchor element path):
@@ -93,9 +92,9 @@ const hasSide = (env: Envelope, caret: Caret): caret is Extract<Caret, { kind: '
  *  else the current element (the 4b-1 fallback rule). Row seams anchor
  *  per the 4a collapse rules: the end seam rides the last cell's extent,
  *  the start seam and bare cells ride the current element. */
-export function seamAnchorSpec(env: Envelope, caret: Caret, registry: NavRegistry = NAV_PROFILES): SeamAnchorSpec | null {
+export function seamAnchorSpec(env: Envelope, caret: Caret): SeamAnchorSpec | null {
   if (caret.kind === 'empty') return null;
-  if (hasSide(env, caret)) {
+  if (hasSide(caret)) {
     if (caret.side === 'right') return { kind: 'element', path: caret.path };
     const ref = refOfPath(caret.path);
     if (ref.at === 'cell') return { kind: 'separator', rowPath: ref.path, index: ref.index };

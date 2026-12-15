@@ -876,7 +876,7 @@ export class EditorController {
   }
 
   /** The live vertical-memory map (read-only view; tests/hosts may inspect it). */
-  getVerticalMemory(): ReadonlyMap<unknown, unknown> {
+  getVerticalMemory(): ReadonlyMap<string, Caret> {
     return this.vmem;
   }
 
@@ -1020,7 +1020,7 @@ export class EditorController {
     for (const [key, el] of this.fencePainted) {
       if (!want.has(key)) el.classList.remove('integral-fence-paint');
     }
-    for (const [key, el] of want) el.classList.add('integral-fence-paint');
+    for (const el of want.values()) el.classList.add('integral-fence-paint');
     this.fencePainted = want;
   }
 
@@ -1076,7 +1076,7 @@ export class EditorController {
     for (const [key, el] of this.fenceHovered) {
       if (!want.has(key)) el.classList.remove('integral-fence-hover');
     }
-    for (const [key, el] of want) el.classList.add('integral-fence-hover');
+    for (const el of want.values()) el.classList.add('integral-fence-hover');
     this.fenceHovered = want;
   }
 
@@ -1312,14 +1312,9 @@ export class EditorController {
     this.refreshFencePaint(); // ...and the fence pair clears with it
   };
 
-  /** Resolve a pending dead-^ with (at most) one typed character: the power
-   *  materializes first (its own op — undo parity with a live layout's `^`
-   *  followed by this key), then the character lands at the fresh exponent
-   *  caret. Ch null/'' = the empty □ exponent (the character could not be
-   *  recovered — retyped by hand); KEYMAP-unknown characters are swallowed
-   *  (never re-dispatched). */
   /** Resolve the pending dead-^ with (at most) one typed token: the power
-   *  materializes first, then the token lands at the fresh exponent caret.
+   *  materializes first (its own op — undo parity with a live layout's `^`
+   *  followed by this key), then the token lands at the fresh exponent caret.
    *  Undefined token = the empty □ exponent; a `pow` token is the swallow case. */
   private resolvePendingPowToken(token: TypedToken | undefined): void {
     if (!this.pendingDeadPow) return;

@@ -210,7 +210,7 @@ export function powBaseViolation(root: unknown, path = 'root'): string | null {
       case 'frac':
         return visit(node.num, `${at}.num`) ?? visit(node.den, `${at}.den`);
       case 'root':
-        return visit(node.radicand, `${at}.radicand`) ?? (node.index !== undefined ? visit(node.index, `${at}.index`) : null);
+        return visit(node.radicand, `${at}.radicand`) ?? visit(node.index, `${at}.index`);
       case 'unit':
         return visit(node.value, `${at}.value`);
       case 'assign':

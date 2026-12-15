@@ -220,7 +220,7 @@ function validateBudgets(root: unknown): void {
         break;
       case 'root':
         push(node.radicand);
-        if (node.index !== undefined) push(node.index);
+        push(node.index);
         break;
       case 'unit':
         push(node.value);

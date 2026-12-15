@@ -124,7 +124,7 @@ import {
   unitOf,
   withRefSet,
 } from './internal.js';
-import { edgeStation, entryStation, NAV_PROFILES, rowEndStation } from './nav.js';
+import { entryStation, NAV_PROFILES, rowEndStation } from './nav.js';
 
 import { applyOps, envelopeOf, type EditingState, type Op, type Position } from './ops.js';
 
@@ -245,7 +245,7 @@ function d5Gate(env: Envelope, target: Path, station: Caret, ctx: BsCtx): Backsp
   if (ctx.highlighted !== undefined && ctx.highlighted !== null && samePath(ctx.highlighted, target)) {
     // B-14/B-26: only the structure dies — at an args cell the cell becomes
     // the PENDING NULL so the neighboring operator keeps dangling.
-    const death = tokenDeath(env, target, station);
+    const death = tokenDeath(env, target);
     return { kind: 'delete-structure', ops: death.ops, caret: death.caret, target };
   }
   return { kind: 'highlight', ops: [], caret: station, target };
@@ -320,7 +320,7 @@ function exprCellDeath(env: Envelope, ref: Extract<Ref, { at: 'cell' }>, kind: B
 /** D1: a deletion that empties a token removes the NODE — at an args cell the
  *  cell becomes the PENDING NULL (the glyph survives as dangling; the D2 rule
  *  deletes it next), at a fixed slot the □, at the root the empty formula. */
-function tokenDeath(env: Envelope, path: Path, station?: Caret): BackspaceDecision {
+function tokenDeath(env: Envelope, path: Path): BackspaceDecision {
   const ref = refOfPath(path);
   if (ref.at === 'slot') {
     const parent = nodeAt(env, ref.path);
@@ -364,9 +364,9 @@ function charDrop(env: Envelope, node: NodeJson, path: Path, drop: number, to: C
   if (node.type === 'num' || node.type === 'sym') {
     const text = tokenText(node);
     const next = text.slice(0, drop) + text.slice(drop + 1);
-    if (next === '') return tokenDeath(env, path, to);
+    if (next === '') return tokenDeath(env, path);
     const replacement = node.type === 'sym' ? symOf(next) : numFromText(next);
-    if (replacement === null) return tokenDeath(env, path, to); // a bare `.` is unrepresentable
+    if (replacement === null) return tokenDeath(env, path); // a bare `.` is unrepresentable
     return { kind: 'char', ops: [{ op: 'place', node: replacement, at: replacePosOfRef(ref), to }], caret: to };
   }
   if (node.type === 'unit') {
@@ -392,7 +392,7 @@ function ctrlLeftRun(env: Envelope, node: NodeJson, path: Path, index: number, c
   if (node.type === 'sym' || node.type === 'num') {
     const rest = tokenText(node).slice(index);
     if (rest === '' || (node.type === 'num' && numFromText(rest) === null)) {
-      return tokenDeath(env, path, to);
+      return tokenDeath(env, path);
     }
     const replacement = node.type === 'sym' ? symOf(rest) : (numFromText(rest) as NodeJson);
     return { kind: 'char', ops: [{ op: 'place', node: replacement, at: replacePosOfRef(ref), to }], caret: to };
@@ -408,12 +408,12 @@ function ctrlLeftRun(env: Envelope, node: NodeJson, path: Path, index: number, c
     const runTo: Caret = { kind: 'token', path: [...pathOfRef(ref), 1], index: 0 };
     return { kind: 'char', ops: [{ op: 'place', node: re.node, at: replacePosOfRef(ref), to: runTo }], caret: runTo };
   }
-  return tokenDeath(env, path, to); // ctrl at a non-text token: the D4 pattern
+  return tokenDeath(env, path); // ctrl at a non-text token: the D4 pattern
 }
 
 // ——— sub labels (T9) ———
 
-function subLabelChar(env: Envelope, node: NodeJson, path: Path, label: SubLabel, index: number, ctx: BsCtx): BackspaceDecision {
+function subLabelChar(node: NodeJson, path: Path, label: SubLabel, index: number): BackspaceDecision {
   const text = subLabelText(node, label);
   const drop = index - 1;
   const next = text.slice(0, drop) + text.slice(drop + 1);
@@ -521,7 +521,7 @@ function fencedTail(env: Envelope, path: Path, node: NodeJson, station: Caret, c
   }
   if (args.length === 0 || args[args.length - 1] === null) {
     // The FIRST argument's □ (S-023 A): BS deletes the ENTIRE function.
-    return containerDeath(env, path, station);
+    return outrightDeath(env, path, 'container-death');
   }
   return tail(env, [...path, args.length - 1], station, ctx);
 }
@@ -532,10 +532,6 @@ function fencedTail(env: Envelope, path: Path, node: NodeJson, station: Caret, c
 function outrightDeath(env: Envelope, path: Path, kind: BackspaceKind): BackspaceDecision {
   const death = tokenDeath(env, path);
   return { kind, ops: death.ops, caret: death.caret };
-}
-
-function containerDeath(env: Envelope, path: Path, station: Caret): BackspaceDecision {
-  return outrightDeath(env, path, 'container-death');
 }
 
 // ——— A4: the assign's `=` glyph (2026-11-11, re-expressed for v2) ———
@@ -567,7 +563,7 @@ function spliceAssignSides(
 
 /** A4: remove the assign's `=` glyph, splicing lhs+rhs into one flat row at
  *  the assign's position. One place op = one undo unit. */
-function assignGlyphDelete(env: Envelope, assignPath: Path, station: Caret): BackspaceDecision {
+function assignGlyphDelete(env: Envelope, assignPath: Path): BackspaceDecision {
   const node = nodeAt(env, assignPath) as NodeJson;
   const spliced = spliceAssignSides(slotValue(node, 'lhs'), slotValue(node, 'rhs'));
   const ref = refOfPath(assignPath);
@@ -581,8 +577,8 @@ function assignGlyphDelete(env: Envelope, assignPath: Path, station: Caret): Bac
 }
 
 /** The A4 forward mirror as a DeleteDecision. */
-function assignGlyphDeleteFwd(env: Envelope, assignPath: Path, caret: Caret): DeleteDecision {
-  const d = assignGlyphDelete(env, assignPath, caret);
+function assignGlyphDeleteFwd(env: Envelope, assignPath: Path): DeleteDecision {
+  const d = assignGlyphDelete(env, assignPath);
   return { kind: 'glyph', ops: d.ops, caret: d.caret };
 }
 
@@ -664,7 +660,7 @@ function argCollapse(env: Envelope, rowPath: Path, drop: number): BackspaceDecis
  *  promote into one flat row, so that press is a silent no-op. */
 function headDelete(env: Envelope, fnPath: Path, fn: NodeJson, station: Caret): BackspaceDecision {
   const args = rowArgs(fn);
-  if (args.length === 0 || args[0] === null) return containerDeath(env, fnPath, station);
+  if (args.length === 0 || args[0] === null) return outrightDeath(env, fnPath, 'container-death');
   if (args.length > 1) return noopDecision(station);
   const arg = args[0] as NodeJson;
   const ref = refOfPath(fnPath);
@@ -690,11 +686,11 @@ function tail(env: Envelope, path: Path, station: Caret, ctx: BsCtx): BackspaceD
       if (node.type === 'unit' && tokenText(node) === '') {
         // An empty granular label: the visible tail is the value.
         const value = (node as { value: NodeJson | null }).value;
-        if (value === null) return containerDeath(env, path, station);
+        if (value === null) return outrightDeath(env, path, 'container-death');
         return tail(env, [...path, 'value'], station, ctx);
       }
       if (tokenText(node) === '') return noopDecision(station); // nothing visible to take
-      if (ctx.ctrl) return tokenDeath(env, path, station); // D3 word-delete at a gap
+      if (ctx.ctrl) return tokenDeath(env, path); // D3 word-delete at a gap
       return charDrop(env, node, path, tokenText(node).length - 1, station, ctx);
     }
     case 'sub':
@@ -708,7 +704,7 @@ function tail(env: Envelope, path: Path, station: Caret, ctx: BsCtx): BackspaceD
       // BS with the assign as the left-adjacent visual element descends into
       // its rhs; an empty rhs takes the A4 glyph rule (the rhs □ reading).
       const rhs = slotValue(node, 'rhs');
-      if (rhs === null) return assignGlyphDelete(env, path, station);
+      if (rhs === null) return assignGlyphDelete(env, path);
       return tail(env, [...path, 'rhs'], station, ctx);
     }
     case 'glyph': {
@@ -724,7 +720,7 @@ function tail(env: Envelope, path: Path, station: Caret, ctx: BsCtx): BackspaceD
       // caret on the expr itself: transparent at its right edge — descend to
       // the last cell; an empty expr (renders nothing) dies whole.
       const args = rowArgs(node);
-      if (args.length === 0) return tokenDeath(env, path, station);
+      if (args.length === 0) return tokenDeath(env, path);
       return tail(env, [...path, args.length - 1], station, ctx);
     }
     default:
@@ -773,7 +769,7 @@ function rowSeam(env: Envelope, rowPath: Path, index: number, station: Caret, ct
       const parent = nodeAt(env, ref.path) as NodeJson;
       if (ref.slot === 'radicand' && parent.type === 'root') return rootStrip(env, ref.path, parent, station);
       // A4: the rhs row's start seam is the glyph zone right of the `=`.
-      if (ref.slot === 'rhs' && parent.type === 'assign') return assignGlyphDelete(env, ref.path, station);
+      if (ref.slot === 'rhs' && parent.type === 'assign') return assignGlyphDelete(env, ref.path);
     }
     // OA-sinarg-merge (ruled 2026-11-10): the function-argument start station
     // and the row seam painting at the same spot are ONE station — the D7b
@@ -807,7 +803,7 @@ function stationLeftOf(env: Envelope, caret: Caret, ctx: BsCtx): BackspaceDecisi
     if (parent.type === 'assign' && ref.slot === 'rhs') {
       // A4 (2026-11-11): BS at the rhs start (a token's offset 0 landing
       // here) is the `=` glyph zone — the glyph rule fires.
-      return assignGlyphDelete(env, ref.path, caret);
+      return assignGlyphDelete(env, ref.path);
     }
     if (parent.type === 'pow' && ref.slot === 'base') {
       // 2026-12-13 testlog cluster 2 (rec-mxlw8pmu-1): the base token's
@@ -829,7 +825,7 @@ function tokenStation(env: Envelope, caret: Extract<Caret, { kind: 'token' }>, c
   const node = nodeAt(env, caret.path) as NodeJson;
   if (node.type === 'sub') {
     if (caret.label === undefined) return noopDecision(caret);
-    if (caret.index > 0) return subLabelChar(env, node, caret.path, caret.label, caret.index, ctx);
+    if (caret.index > 0) return subLabelChar(node, caret.path, caret.label, caret.index);
     return subLabelAtStart(env, node, caret.path, caret.label, ctx);
   }
   if (caret.index > 0) {
@@ -870,7 +866,7 @@ function nodeStation(env: Envelope, caret: Extract<Caret, { kind: 'node' }>, ctx
       // A4: the left flank of the rhs content (the slot-boundary station in
       // front of the rhs) is the glyph zone right of the `=`.
       const assignPath = atAssignRhsStart(env, caret);
-      if (assignPath !== null) return assignGlyphDelete(env, assignPath, caret);
+      if (assignPath !== null) return assignGlyphDelete(env, assignPath);
       return noopDecision(caret);
     }
     switch (node.type) {
@@ -890,13 +886,13 @@ function nodeStation(env: Envelope, caret: Extract<Caret, { kind: 'node' }>, ctx
     case 'sym':
     case 'unit': {
       // The node caret on a leaf reads as the token's right edge (D1/D3).
-      if (ctx.ctrl) return tokenDeath(env, caret.path, to);
+      if (ctx.ctrl) return tokenDeath(env, caret.path);
       if (node.type === 'unit' && tokenText(node) === '') {
         const value = (node as { value: NodeJson | null }).value;
-        if (value === null) return containerDeath(env, caret.path, caret);
+        if (value === null) return outrightDeath(env, caret.path, 'container-death');
         return tail(env, [...caret.path, 'value'], caret, ctx);
       }
-      if (tokenText(node) === '') return tokenDeath(env, caret.path, to);
+      if (tokenText(node) === '') return tokenDeath(env, caret.path);
       return charDrop(env, node, caret.path, tokenText(node).length - 1, to, ctx);
     }
     case 'fn':
@@ -918,7 +914,7 @@ function slotStation(env: Envelope, caret: Extract<Caret, { kind: 'slot' }>): Ba
   switch (parent.type) {
     case 'unit':
       // A valueless unit has no ruled inner chain: the whole token goes.
-      return containerDeath(env, caret.path, caret);
+      return outrightDeath(env, caret.path, 'container-death');
     case 'frac':
     case 'pow':
     case 'root':
@@ -927,7 +923,7 @@ function slotStation(env: Envelope, caret: Extract<Caret, { kind: 'slot' }>): Ba
       // A4/A3: BS at either □ of an assign is the `=` glyph rule — the splice
       // with the other side empty coincides with the D6 unwrap-promote, and
       // both-empty is the outright death inside assignGlyphDelete.
-      return assignGlyphDelete(env, caret.path, caret);
+      return assignGlyphDelete(env, caret.path);
     default:
       return noopDecision(caret); // an unaddressed slot: D4 pattern
   }
@@ -966,7 +962,7 @@ function rowStationEntry(env: Envelope, caret: Extract<Caret, { kind: 'row' }>, 
     // the owner's B-23 live re-ruling: an empty argument BEYOND the first
     // carries NO placeholder — it collapses WITH its comma instead.
     return caret.index === 0
-      ? containerDeath(env, caret.path, caret)
+      ? outrightDeath(env, caret.path, 'container-death')
       : argCollapse(env, caret.path, caret.index);
   }
   return rowSeam(env, caret.path, caret.index, caret, ctx);
@@ -1050,15 +1046,15 @@ const delNoop = (caret: Caret): DeleteDecision => ({ kind: 'noop', ops: [], care
  *  pending null stays (OA-pending-null). Nothing logs on the highlight (U2). */
 function d5GateFwd(env: Envelope, target: Path, station: Caret, ctx: { readonly highlighted?: Path | null }): DeleteDecision {
   if (ctx.highlighted !== undefined && ctx.highlighted !== null && samePath(ctx.highlighted, target)) {
-    const death = tokenDeath(env, target, station);
+    const death = tokenDeath(env, target);
     return { kind: 'delete-structure', ops: death.ops, caret: death.caret, target };
   }
   return { kind: 'highlight', ops: [], caret: station, target };
 }
 
 /** Del's whole-token death: the D3-mirror freeing mechanics (identical to BS). */
-function delTokenDeath(env: Envelope, path: Path, caret: Caret): DeleteDecision {
-  const decision = tokenDeath(env, path, caret);
+function delTokenDeath(env: Envelope, path: Path): DeleteDecision {
+  const decision = tokenDeath(env, path);
   return { kind: 'token-death', ops: decision.ops, caret: decision.caret };
 }
 
@@ -1095,14 +1091,14 @@ function forwardText(env: Envelope, node: NodeJson, path: Path, keep: string, to
     return { kind: 'char', ops: [{ op: 'place', node: re.node, at: replacePosOfRef(ref), to: runTo }], caret: runTo };
   }
   if (node.type === 'sym') {
-    if (keep === '') return delTokenDeath(env, path, to);
+    if (keep === '') return delTokenDeath(env, path);
     return { kind: 'char', ops: [{ op: 'place', node: symOf(keep), at: replacePosOfRef(ref), to }], caret: to };
   }
   if (node.type === 'num') {
-    if (keep === '') return delTokenDeath(env, path, to);
+    if (keep === '') return delTokenDeath(env, path);
     const replacement = numFromText(keep);
     return replacement === null
-      ? delTokenDeath(env, path, to)
+      ? delTokenDeath(env, path)
       : { kind: 'char', ops: [{ op: 'place', node: replacement, at: replacePosOfRef(ref), to }], caret: to };
   }
   return delNoop(to);
@@ -1198,7 +1194,7 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
       if (caret.index >= args.length || args[caret.index] === null) {
         // A4 mirror: Del at the lhs row's end seam is the glyph zone left of `=`.
         const assignPath = atAssignLhsEnd(env, caret);
-        if (assignPath !== null) return assignGlyphDeleteFwd(env, assignPath, caret);
+        if (assignPath !== null) return assignGlyphDeleteFwd(env, assignPath);
         return delNoop(caret);
       }
       const target = args[caret.index] as NodeJson;
@@ -1214,20 +1210,17 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
       if (isRowNode(target) || target.type === 'fn') {
         return delNoop(caret); // rows/containers right-adjacent: unruled
       }
-      if (!isTokenNodeLeft(target)) return delNoop(caret);
-      if (ctx.ctrl) return delTokenDeath(env, [...caret.path, caret.index], caret);
+      if (!isTokenNode(target)) return delNoop(caret);
+      if (ctx.ctrl) return delTokenDeath(env, [...caret.path, caret.index]);
       return forwardText(env, target, [...caret.path, caret.index], tokenText(target).slice(1), caret, ctx);
     }
   }
 }
 
-const isTokenNodeLeft = (node: NodeJson): boolean =>
-  node.type === 'sym' || node.type === 'num' || node.type === 'unit';
-
 /** Del at a closed fn's content end: the movable close glyph deletes
  *  (close → false), the caret stays at the content end — `sin(a+b|)` + Del
  *  → `sin(a+b|`. One op. */
-function flipCloseFwd(env: Envelope, containerPath: Path, container: NodeJson, caret: Caret): DeleteDecision {
+function flipCloseFwd(containerPath: Path, container: NodeJson, caret: Caret): DeleteDecision {
   const rebuilt = fenceFlip(container, false);
   return {
     kind: 'close-fence',
@@ -1247,7 +1240,7 @@ function forwardGap(env: Envelope, caret: Caret, ctx: { ctrl: boolean; units: Re
     // Root/slot content ends sit past the tree edge (the N3 mirror).
     // A4 mirror: Del at the lhs content's end is the glyph zone left of the `=`.
     const assignPath = atAssignLhsEnd(env, caret);
-    if (assignPath !== null) return assignGlyphDeleteFwd(env, assignPath, caret);
+    if (assignPath !== null) return assignGlyphDeleteFwd(env, assignPath);
     return delNoop(caret);
   }
   const row = nodeAt(env, ref.path) as NodeJson;
@@ -1258,7 +1251,7 @@ function forwardGap(env: Envelope, caret: Caret, ctx: { ctrl: boolean; units: Re
     // — but a fenced content end takes the Del close-flip first: the row may
     // be an fn (then the caret sits at the LAST argument's end).
     if (row.type === 'fn') {
-      return isClosed(row) ? flipCloseFwd(env, ref.path, row, caret) : delNoop(caret);
+      return isClosed(row) ? flipCloseFwd(ref.path, row, caret) : delNoop(caret);
     }
     if (next >= args.length && ref.at === 'cell') {
       // the caret's own row ends here, but the forward gap continues in the
@@ -1276,7 +1269,7 @@ function forwardGap(env: Envelope, caret: Caret, ctx: { ctrl: boolean; units: Re
   if (isD5Structure(target) || isRowNode(target) || target.type === 'fn') {
     return delNoop(caret); // structures/nested rows/containers: unruled mirrors
   }
-  if (ctx.ctrl) return delTokenDeath(env, [...ref.path, next], caret);
+  if (ctx.ctrl) return delTokenDeath(env, [...ref.path, next]);
   return forwardText(env, target, [...ref.path, next], tokenText(target).slice(1), caret, ctx);
 }
 
@@ -1293,7 +1286,7 @@ function forwardGapAscend(env: Envelope, caret: Caret, startRef: Extract<Ref, { 
     const args = rowArgs(row);
     const next = cellRef.index + 1;
     if (row.type === 'fn' && next >= args.length && isClosed(row)) {
-      return flipCloseFwd(env, cellRef.path, row, caret);
+      return flipCloseFwd(cellRef.path, row, caret);
     }
     if (next < args.length && args[next] !== null) {
       const target = args[next] as NodeJson;

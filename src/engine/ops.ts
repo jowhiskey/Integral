@@ -379,7 +379,7 @@ function applyMutatingRaw<T extends InsertOp | DeleteAtOp | PlaceOp>(
     throw new EngineError('contract-rejected', `applyOps: the op would produce ${baseViolation}`);
   }
   const root = fromJSON(env, state.vocabulary);
-  const caret = relocateCaret(state.caret, op, env, before);
+  const caret = relocateCaret(state.caret, op, before);
   if (!caretResolvesIn(env, caret)) {
     // unreachable: the relocation rules cover every removal/shift case
     throw new Error('engine invariant: caret normalization failed');
@@ -667,7 +667,6 @@ function preservedTokenCaret(
 function relocateCaret(
   caretBefore: Caret,
   op: InsertOp | DeleteAtOp | PlaceOp,
-  env: Envelope,
   before: Envelope,
 ): Caret {
   if (op.op === 'place') {

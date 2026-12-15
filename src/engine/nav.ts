@@ -804,10 +804,6 @@ function rowStep(
   // climb applies. From a seam with a FILLED right cell the walk keeps the
   // direct dive (S-094: the seam is the right cell's entry twin), and tokens
   // keep the dive too (their in-token end IS the seam's spot).
-  if (caret.index < args.length && args[caret.index] === null) {
-    const flankL = cellFlank(env, [...caret.path, prev], 'right');
-    if (flankL !== null) return flankL;
-  }
   // 2026-12-09 live-check follow-ups (rec-mxfvb413-0): ← from a seam into a
   // FILLED left neighbor rests at that cell's right flank when the boundary is
   // a distinct spot — a separator glyph on its right (mid-row), or the cell

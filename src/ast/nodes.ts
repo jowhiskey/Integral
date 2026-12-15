@@ -18,9 +18,6 @@ export type NodeTag =
   | 'num' | 'sym' | 'fn' | 'frac' | 'pow' | 'root' | 'sub' | 'unit' | 'assign'
   | 'expr' | 'glyph';
 
-/** mathjs function name → operator symbol (for mathjs OperatorNode construction). */
-type MathJsOperatorFn = ConstructorParameters<typeof MathOperatorNode>[1];
-
 const incomplete = (what: string): Error => new Error(`toMathNode: incomplete tree (${what})`);
 
 // ——— MathML Core rendering (visual-first: display, not evaluation) ———
@@ -108,12 +105,6 @@ export abstract class MathNode {
     return child === null ? EMPTY_SLOT : child.mathmlContent();
   }
 
-  /** Render a row cell: null renders BARE (T7 split — a row-level missing
-   *  operand shows no placeholder; the neighboring glyphs carry the state). */
-  protected bareMathml(child: MathNode | null): string {
-    return child === null ? '' : child.mathmlContent();
-  }
-
   /**
    * Render a child into a fixed-arity slot (<mfrac>, <msup>, <msqrt>, <mroot>):
    * null = empty slot → visible placeholder. A multi-element fragment (a
@@ -131,13 +122,11 @@ const jsonOrNull = (node: MathNode | null): NodeJson | null => (node === null ? 
 
 export class NumberNode extends MathNode {
   readonly type = 'num' as const;
-  /** The in-progress trailing decimal point (T4/S-012): renders `5.`; the
+  /** `dot` is the in-progress trailing decimal point: renders `5.`, and the
    *  in-token offsets address the dot. Evaluates as its value — visual/editing
    *  state only, never evaluation semantics. */
-  readonly dot: boolean;
-  constructor(readonly value: number, dot: boolean = false) {
+  constructor(readonly value: number, readonly dot: boolean = false) {
     super();
-    this.dot = dot;
   }
   toJSON(): NodeJson {
     return this.dot ? { type: 'num', value: this.value, dot: true } : { type: 'num', value: this.value };
@@ -195,14 +184,13 @@ export class FunctionNode extends MathNode {
   }
   protected mathmlContent(): string {
     // Name + fenced args; commas separate multiple args, a zero-arg call
-    // (complete, evaluable — host zero-arg functions are legal) shows ().
-    // The FIRST argument is placeholder territory (T7/S-023 A: its null
-    // cell renders exactly one □); an argument BEYOND the first renders BARE
-    // when empty (the owner's B-23 live re-ruling: no placeholder — the
+    // (complete, evaluable — host zero-arg functions are legal) shows (). The
+    // FIRST argument is placeholder territory (its null cell renders exactly
+    // one □); an argument BEYOND the first renders BARE when empty (the
     // trailing comma carries the state). close = false: the movable closing
     // fence is absent — the row stands open.
     const args = this.args
-      .map((a, i) => (a === null && i > 0 ? this.bareMathml(a) : this.childMathml(a)))
+      .map((a, i) => (a === null && i > 0 ? '' : this.childMathml(a)))
       .join('<mo>,</mo>');
     const close = this.close ? '<mo fence="true">)</mo>' : '';
     return `<mrow><mi>${escapeMathml(this.name)}</mi><mo fence="true">(</mo>${args}${close}</mrow>`;
@@ -447,22 +435,12 @@ export function isReservedPlaceholderName(name: string): boolean {
   return PLACEHOLDER_NAME_PATTERN.test(name);
 }
 
-/** Displayed glyph for a stored flat glyph cell (ASCII stored, Unicode shown). */
-const GLYPH_DISPLAY: Readonly<Record<ExprGlyph, string>> = {
+/** Displayed glyph for a stored flat glyph cell (ASCII stored, Unicode shown).
+ *  Shared with the DOM renderer, which cannot read this module's private const. */
+export const GLYPH_DISPLAY: Readonly<Record<ExprGlyph, string>> = {
   '+': '+',
   '-': '\u2212', // −
   '*': '\u00D7', // ×
-  mod: 'mod',
-  '(': '(',
-  ')': ')',
-  ',': ',',
-};
-
-/** The mathjs token a glyph cell stringifies to (identity — mathjs parses the ASCII forms). */
-const GLYPH_TOKEN: Readonly<Record<ExprGlyph, string>> = {
-  '+': '+',
-  '-': '-',
-  '*': '*',
   mod: 'mod',
   '(': '(',
   ')': ')',
@@ -553,7 +531,7 @@ function exprCellTokens(cells: readonly MathNode[]): { kind: ExprOperandKind | '
       i += 1;
       continue;
     }
-    tokens.push({ kind: exprCellUnitKind(cell) ?? 'fence', start: i });
+    tokens.push({ kind: exprCellUnitKind(cell)!, start: i });
     i += 1;
   }
   return tokens;
@@ -608,7 +586,7 @@ function exprCellString(cell: MathNode, structureCells: MathNode[]): string {
       return name;
     }
     case 'glyph':
-      return GLYPH_TOKEN[(cell as GlyphNode).glyph];
+      return (cell as GlyphNode).glyph;
     case 'sub': {
       const sub = cell as SubscriptNode;
       if (sub.base === '' || sub.sub === '') throw incomplete('subscript label is empty');

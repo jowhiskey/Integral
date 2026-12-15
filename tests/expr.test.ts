@@ -21,7 +21,6 @@ import {
   fromJSON,
   isEvaluable,
   isSymNameLegal,
-  isUnitName,
   isReservedPlaceholderName,
   exprGatePasses,
   SYM_NAME_PATTERN,

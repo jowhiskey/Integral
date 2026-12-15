@@ -38,7 +38,6 @@ import { exprSeamIndicesJson, exprUnitTokensJson, type ExprUnitTokenJson } from 
 import { defaultStaticVocabulary, isSymNameLegal } from '../ast/vocabulary.js';
 import {
   caretResolvesIn,
-  isRowNode,
   isTokenNode,
   nodeAt,
   pathOfRef,
@@ -637,7 +636,7 @@ function exprTokenSplitAt(node: NodeJson, text: string, offset: number): { left:
 
 /** The expr arg adjacent to an fn-row seam (left at the row end preferred),
  *  as the flat-row target with its edge seam, or null. */
-function fnSeamExprTarget(env: Envelope, station: SeamStation): { readonly exprPath: Path; readonly index: number } | null {
+function fnSeamExprTarget(station: SeamStation): { readonly exprPath: Path; readonly index: number } | null {
   if (station.row.type !== 'fn') return null;
   const args = station.args;
   const left = station.index > 0 ? args[station.index - 1] : null;
@@ -654,7 +653,7 @@ function fnSeamExprTarget(env: Envelope, station: SeamStation): { readonly exprP
 /** A typed token at an fn-row seam with an adjacent expr arg: the arg's flat
  *  row absorbs it at its edge (the seam's own index inside that expr). */
 function fnSeamType(ctx: Ctx, station: SeamStation, token: TypedToken): EditingState | null {
-  const target = fnSeamExprTarget(ctx.env, station);
+  const target = fnSeamExprTarget(station);
   if (target === null) return null;
   const exprNode = nodeAt(ctx.env, target.exprPath) as NodeJson;
   return exprTypeToken(ctx, target.exprPath, {
@@ -1179,10 +1178,6 @@ export function insertSubscript(state: EditingState): EditingState {
       const left = station.index > 0 ? args[station.index - 1] : null;
       if (left !== null && left.type === 'sym' && subLabelShapeOk('base', (left as { name: string }).name)) {
         return place(ctx, subJson((left as { name: string }).name, ''), replacePosOf(refOfPath([...station.path, station.index - 1])), scriptCaret([...station.path, station.index - 1]));
-      }
-      const right = station.index < args.length ? args[station.index] : null;
-      if (right !== null) {
-        return place(ctx, empty, { at: 'row', path: station.path, index: station.index }, baseCaret([...station.path, station.index]));
       }
       return place(ctx, empty, { at: 'row', path: station.path, index: station.index }, baseCaret([...station.path, station.index]));
     }
