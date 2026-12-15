@@ -10,6 +10,8 @@
 // chain dies with a stack overflow between 1500 and 2000 levels on this
 // runtime), so the node budget must stay well below that.
 
+import { exprSeamLegal, type ExprOperandKind } from './nodes.js';
+
 /** Structural budgets enforced by fromJSON. Exported so hosts can apply the
  *  same limits at their own input seams (text import, paste, API payloads). */
 export const AST_LIMITS = {
@@ -72,15 +74,27 @@ function isGlyphJson(value: unknown, glyph?: string): boolean {
   return glyph === undefined || rec.glyph === glyph;
 }
 
-/** Top-level operand-unit scan of a raw expr cells array (2026-12-15 rework):
- *  paren spans are atomic via a LOCAL stack-scan — the same tokenization as
- *  the nodes.ts gate; separator glyphs and unmatched fences are not units.
- *  Returns the unit count and whether the whole expr is one paren span
- *  (fully paren-wrapped). */
-function rawExprUnits(cells: unknown): { count: number; singleSpan: boolean } {
-  if (!Array.isArray(cells)) return { count: 0, singleSpan: false };
-  let count = 0;
-  let span = false;
+/** One token of the raw expr-cell scan: an operand unit (num / sym /
+ *  structure / an atomic paren span) or a non-unit glyph class ('sep' for
+ *  + - * mod ,; 'fence' for unmatched fences and every ')'). Mirrors the
+ *  nodes.ts gate tokenization — a paren span is atomic via a LOCAL
+ *  stack-scan; cross-expr parens never match. */
+type ExprTokenJson = ExprOperandKind | 'sep' | 'fence';
+
+/** The operand-unit kind of a non-glyph raw cell (mirrors nodes.ts
+ *  exprCellUnitKind: num; sym + sub; every other node is a structure cell). */
+function exprCellKindJson(cell: unknown): ExprOperandKind {
+  const t = (cell as { type?: unknown }).type;
+  if (t === 'num') return 'num';
+  if (t === 'sym' || t === 'sub') return 'sym';
+  return 'structure';
+}
+
+/** The operand-unit scan of a raw expr cells array (2026-12-15 rework): each
+ *  token carries its kind and the cell index it STARTS at (a span reports
+ *  its opening cell). Separator glyphs and fences are not units. */
+function exprUnitTokensJson(cells: readonly unknown[]): { kind: ExprTokenJson; start: number }[] {
+  const tokens: { kind: ExprTokenJson; start: number }[] = [];
   let i = 0;
   while (i < cells.length) {
     const cell = cells[i];
@@ -95,23 +109,60 @@ function rawExprUnits(cells: unknown): { count: number; singleSpan: boolean } {
         }
       }
       if (j < cells.length) {
-        count += 1;
-        if (count === 1 && i === 0 && j === cells.length - 1) span = true;
+        tokens.push({ kind: 'span', start: i });
         i = j + 1;
         continue;
       }
-      i += 1; // unmatched open fence: not a unit
+      tokens.push({ kind: 'fence', start: i }); // unmatched open fence
+      i += 1;
       continue;
     }
     if (isGlyphJson(cell)) {
-      i += 1; // other glyphs: separators/fences, never units
+      tokens.push({ kind: (cell as { glyph: string }).glyph === ')' ? 'fence' : 'sep', start: i });
+      i += 1;
       continue;
     }
-    count += 1;
-    span = false;
+    tokens.push({ kind: exprCellKindJson(cell), start: i });
     i += 1;
   }
-  return { count, singleSpan: span && count === 1 };
+  return tokens;
+}
+
+/** The illegal-juxtaposition seams of a raw expr cells array (2026-12-15
+ *  ruling 5): the cell indices where an operand unit directly follows
+ *  another with no separator glyph between and exprSeamLegal rejects the
+ *  pair. The seam is rendered FROM THE GATE — this is the gate's own pairwise
+ *  check per boundary; fences never seam. Exported so the editing engine's
+ *  matchers (and the editor's seam paint) consume the same predicate the
+ *  projection gate runs. */
+export function exprSeamIndicesJson(cells: readonly unknown[]): number[] {
+  if (!Array.isArray(cells)) return [];
+  const tokens = exprUnitTokensJson(cells);
+  const seams: number[] = [];
+  for (let t = 1; t < tokens.length; t += 1) {
+    const prev = tokens[t - 1].kind;
+    const cur = tokens[t].kind;
+    if (prev !== 'sep' && prev !== 'fence' && cur !== 'sep' && cur !== 'fence' && !exprSeamLegal(prev, cur)) {
+      seams.push(tokens[t].start);
+    }
+  }
+  return seams;
+}
+
+/** True iff the raw expr cells pass the pairwise gate (no illegal seam) —
+ *  the raw-JSON mirror of nodes.ts exprGatePasses. */
+export function exprGatePassesJson(cells: readonly unknown[]): boolean {
+  return exprSeamIndicesJson(cells).length === 0;
+}
+
+/** Top-level operand-unit scan of a raw expr cells array (2026-12-15 rework):
+ *  returns the unit count and whether the whole expr is one paren span
+ *  (fully paren-wrapped). */
+function rawExprUnits(cells: unknown): { count: number; singleSpan: boolean } {
+  if (!Array.isArray(cells)) return { count: 0, singleSpan: false };
+  const tokens = exprUnitTokensJson(cells);
+  const count = tokens.filter((t) => t.kind !== 'sep' && t.kind !== 'fence').length;
+  return { count, singleSpan: count === 1 && tokens.length === 1 && tokens[0].kind === 'span' };
 }
 
 /** The pow-base violation of a candidate base, or null. A valued unit counts

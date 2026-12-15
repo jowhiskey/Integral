@@ -35,9 +35,9 @@ const SLOTS: Readonly<Record<NodeJson['type'], readonly SlotName[]>> = {
   fence: [], // a close-fence glyph token is a leaf (session 1, additive)
   // assign (2026-11-11, the `=` key): lhs/rhs slots, each any single node or null
   assign: ['lhs', 'rhs'],
-  // expr/glyph (2026-12-15 rework, chunk 1 — AST-only, inert here): an expr's
-  // cells are addressed by numeric steps (like an args row), so it owns no
-  // named slots; a glyph cell is a leaf.
+  // expr/glyph (2026-12-15 rework): an expr's cells are addressed by numeric
+  // steps (like an args row — chunk 2 makes it a row container), so it owns
+  // no named slots; a glyph cell is a leaf.
   expr: [],
   glyph: [],
 };
@@ -60,10 +60,11 @@ const SLOTS: Readonly<Record<NodeJson['type'], readonly SlotName[]>> = {
  *               glyph zones and slot/root boundaries (4a's lone-root
  *               border ruling); never serialized.
  * - `slot`    — in an empty fixed slot of the node at `path`.
- * - `row`     — insertion point into an args row: index 0..args.length
- *               (args.length = after the last arg). A null entry in a row is
- *               not addressed by this — it is an empty slot like any other,
- *               addressed structurally by index when an op targets it.
+ * - `row`     — insertion point into a row (op/fn args, or an expr's cells):
+ *               index 0..row.length (row.length = after the last cell). A
+ *               null entry in an op/fn row is not addressed by this — it is
+ *               an empty slot like any other, addressed structurally by
+ *               index when an op targets it. Expr cells are never null.
  * - `token`   — inside a text-like token: on the node at `path`, at character
  *               offset `index` (0..len of the addressed text). Numbers and
  *               symbols (rework session 2a, T3 glue/split at any caret offset;
@@ -197,16 +198,20 @@ export function setSlot(node: NodeJson, slot: SlotName, content: NodeJson | null
   (node as JsonRecord)[slot] = content;
 }
 
-/** True iff the node is an n-ary row container (op or fn). */
+/** True iff the node is an n-ary row container (op, fn — and expr, whose
+ *  flat cells are addressed by numeric steps exactly like an args row;
+ *  2026-12-15 rework, chunk 2). */
 export function isRowNode(node: NodeJson): boolean {
-  return node.type === 'op' || node.type === 'fn';
+  return node.type === 'op' || node.type === 'fn' || node.type === 'expr';
 }
 
-/** The args row of an op/fn node, as a mutable array (working copy). */
+/** The child row of a row container, as a mutable array (working copy):
+ *  an op/fn's `args`, an expr's `cells` (never null entries there — expr
+ *  cells are never empty slots, so a `fill` position always rejects). */
 export function rowArgs(node: NodeJson): (NodeJson | null)[] {
-  const args = (node as JsonRecord).args;
+  const args = node.type === 'expr' ? (node as JsonRecord).cells : (node as JsonRecord).args;
   if (!Array.isArray(args)) {
-    throw new Error('engine: row node without args array (fromJSON output always has one)');
+    throw new Error('engine: row node without args/cells array (fromJSON output always has one)');
   }
   return args as (NodeJson | null)[];
 }
@@ -220,8 +225,8 @@ export function nodeAt(env: Envelope, path: Path): NodeJson | null {
     if (current === null) return null;
     if (typeof step === 'number') {
       if (!isRowNode(current)) return null;
-      const args = (current as JsonRecord).args as (NodeJson | null)[] | undefined;
-      if (!Array.isArray(args) || step < 0 || step >= args.length) return null;
+      const args = rowArgs(current);
+      if (step < 0 || step >= args.length) return null;
       current = args[step] ?? null;
     } else {
       if (!hasSlot(current, step)) return null;
@@ -260,8 +265,7 @@ export function caretResolvesIn(env: Envelope, caret: Caret): boolean {
     case 'row': {
       const parent = nodeAt(env, caret.path);
       if (parent === null || !isRowNode(parent)) return false;
-      const args = (parent as JsonRecord).args as unknown;
-      if (!Array.isArray(args)) return false;
+      const args = rowArgs(parent);
       return caret.index >= 0 && caret.index <= args.length;
     }
     case 'token': {
