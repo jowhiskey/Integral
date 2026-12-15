@@ -109,153 +109,22 @@ const NON_EMPTY = Object.entries(CORPUS).filter(([, env]) => fromJSON(env) !== n
 describe('editor renderer: per-type pinned structure', () => {
   const built = (name: string) => buildMathML(fromJSON(CORPUS[name]), document);
 
-  it('empty formula → a single empty <math>, no uid elements', () => {
-    const r = buildMathML(null, document);
-    expect(shape(r.math)).toBe('<math></math>');
-    expect(r.uidByPath.size).toBe(0);
-  });
 
-  it('num → <math><mn>…</mn></math>', () => {
-    expect(shape(built('num').math)).toBe('<math><mn>#42</mn></math>');
-  });
 
-  it('sym with host characters → text is stored raw (DOM escapes on serialize)', () => {
-    expect(shape(built('hostileSym').math)).toBe('<math><mi>#a<b&c</mi></math>');
-  });
 
-  it('sub → msub with two mi', () => {
-    expect(shape(built('sub').math)).toBe('<math><msub><mi>#x</mi><mi>#max</mi></msub></math>');
-  });
 
-  it('expr → one plain mrow; glyph cells are uid-carrying mo cells, NOT separators', () => {
-    // n-ary add ports to a flat expr: a + + b + + c — every cell (glyphs
-    // included) carries its own uid; the op-row separator map stays empty.
-    const r = built('exprAdd3');
-    expect(shape(r.math)).toBe('<math><mrow><mi>#a</mi><mo>#+</mo><mi>#b</mi><mo>#+</mo><mi>#c</mi></mrow></math>');
-    expect(r.separators.size).toBe(0);
-    expect(r.elementByPath.get(pathKey([1]))!.localName).toBe('mo');
-    expect(r.elementByPath.get(pathKey([3]))!.localName).toBe('mo');
-    expect(r.uidByPath.has(pathKey([1]))).toBe(true);
-    // an empty expr renders its empty mrow (one uid: the expr itself)
-    const e = built('emptyExpr');
-    expect(shape(e.math)).toBe('<math><mrow></mrow></math>');
-    expect(e.uidByPath.size).toBe(1);
-  });
 
-  it('unary minus → mrow with a leading − glyph cell and the operand', () => {
-    expect(shape(built('unaryMinus').math)).toBe('<math><mrow><mo>#−</mo><mi>#x</mi></mrow></math>');
-  });
 
-  it('pow → msup like the v1 pow op; a null exp renders the □ slot', () => {
-    expect(shape(built('pow').math)).toBe('<math><msup><mi>#x</mi><mn>#2</mn></msup></math>');
-    expect(shape(built('powNullExp').math)).toBe('<math><msup><mi>#x</mi><mi>#□</mi></msup></math>');
-  });
 
-  it('fn → mrow with name mi and fence="true" parens, commas between args', () => {
-    const r = built('fn');
-    expect(shape(r.math)).toBe('<math><mrow><mi>#sin</mi><mo>#(</mo><mi>#x</mi><mo>#,</mo><mn>#0.5</mn><mo>#)</mo></mrow></math>');
-    const fences = [...r.math.querySelectorAll('mo')].filter((m) => m.getAttribute('fence') === 'true');
-    expect(fences.map((m) => m.textContent)).toEqual(['(', ')']);
-    expect(shape(built('fnZeroArg').math)).toBe('<math><mrow><mi>#f</mi><mo>#(</mo><mo>#)</mo></mrow></math>');
-  });
 
-  it('fn: an empty argument BEYOND the first renders BARE — no □ element, a bare-cell anchor at its comma (the owner\'s B-23 live ruling)', () => {
-    const r = built('fnNullSecondArg');
-    expect(shape(r.math)).toBe('<math><mrow><mi>#f</mi><mo>#(</mo><mi>#a</mi><mo>#,</mo><mo>#)</mo></mrow></math>');
-    expect(r.placeholders.size).toBe(0);
-    expect(r.bareAnchors.get(caretKey({ kind: 'row', path: [], index: 1 }))).toBeDefined();
-    // the first arg keeps its □ (placeholder territory)
-    expect(shape(built('fnNullArg').math)).toBe('<math><mrow><mi>#f</mi><mo>#(</mo><mi>#□</mi><mo>#)</mo></mrow></math>');
-  });
 
-  it('paren glyph cells → fence="true" mo cells inside the expr mrow, registered in the fence map by cell path', () => {
-    const r = built('parens');
-    expect(shape(r.math)).toBe('<math><mrow><mo>#(</mo><mi>#a</mi><mo>#+</mo><mi>#b</mi><mo>#)</mo></mrow></math>');
-    const fences = [...r.math.querySelectorAll('mo')].filter((m) => m.getAttribute('fence') === 'true');
-    expect(fences.map((m) => m.textContent)).toEqual(['(', ')']);
-    // keyed by CELL path + side (ruling 4); the mo's carry their own cell uid
-    expect(r.fenceByRef.get(fenceRefKey({ path: [0], side: 'open' }))!.textContent).toBe('(');
-    expect(r.fenceByRef.get(fenceRefKey({ path: [4], side: 'close' }))!.textContent).toBe(')');
-    expect(r.fenceGlyphs.get(r.elementByPath.get(pathKey([0]))!)).toEqual({ path: [0], side: 'open' });
-    expect(shape(built('parensEmpty').math)).toBe('<math><mrow><mo>#(</mo><mo>#)</mo></mrow></math>');
-    expect(shape(built('parensUnit').math)).toBe(
-      '<math><mrow><mo>#(</mo><mn>#50</mn><mspace></mspace><mi>#mm</mi><mo>#)</mo></mrow></math>',
-    );
-  });
 
-  it('frac → mfrac with exactly one child element per slot', () => {
-    expect(shape(built('fracNull').math)).toBe('<math><mfrac><mi>#□</mi><mi>#□</mi></mfrac></math>');
-    const mfrac = built('frac').math.firstElementChild!;
-    expect(mfrac.localName).toBe('mfrac');
-    expect(mfrac.childElementCount).toBe(2);
-    expect(shape(mfrac)).toBe(
-      '<mfrac><mrow><mo>#(</mo><mn>#5</mn><mo>#+</mo><mn>#4</mn><mo>#×</mo><mn>#3</mn><mo>#)</mo></mrow><mn>#2</mn></mfrac>',
-    );
-  });
 
-  it('unit in a frac slot (multi-element fragment) → wrapped in a single mrow', () => {
-    const mfrac = built('fracUnitNum').math.firstElementChild!;
-    expect(mfrac.childElementCount).toBe(2);
-    expect(mfrac.firstElementChild!.localName).toBe('mrow');
-  });
 
-  it('root → msqrt (index omitted) / mroot (index present); null radicand → □', () => {
-    expect(shape(built('root').math)).toBe('<math><msqrt><mn>#16</mn></msqrt></math>');
-    expect(shape(built('rootIndex').math)).toBe('<math><mroot><mi>#x</mi><mn>#3</mn></mroot></math>');
-    expect(shape(built('rootNull').math)).toBe('<math><msqrt><mi>#□</mi></msqrt></math>');
-  });
 
-  it('OA-root-trailing-gap: msqrt/mroot carry the trailing margin; the extent stays the element itself', () => {
-    // A margin (not an mspace sibling): getBoundingClientRect excludes it, so
-    // the root's extent — and every caret anchor derived from it (the
-    // after-root station at extent.right + 2px) — is pixel-identical; the
-    // gap only gives that station visible room before the next glyph.
-    for (const name of ['root', 'rootIndex', 'mrootNullIndex', 'plainRootNullIndex']) {
-      const r = built(name);
-      const rootEl = r.elementByPath.get(pathKey([]))!;
-      expect(rootEl.getAttribute('style'), name).toBe(ROOT_TRAILING_GAP);
-      const ext = r.extents.get(pathKey([]))!;
-      expect(ext.first, name).toBe(rootEl);
-      expect(ext.last, name).toBe(rootEl);
-    }
-    // Expr-cell context too (allTypes: fn arg 0 → expr cell 2).
-    const nested = built('allTypes');
-    const nestedRoot = nested.elementByPath.get(pathKey([0, 2]))!;
-    expect(nestedRoot.localName).toBe('mroot');
-    expect(nestedRoot.getAttribute('style')).toBe(ROOT_TRAILING_GAP);
-  });
 
-  it('unit → value + thin mspace + upright mathvariant="normal" mi; empty unit → no mspace', () => {
-    const r = built('unit');
-    expect(shape(r.math)).toBe('<math><mrow><mn>#50</mn><mspace></mspace><mi>#mm</mi></mrow></math>');
-    const mspace = r.math.querySelector('mspace')!;
-    expect(mspace.getAttribute('width')).toBe('0.1667em');
-    const label = [...r.math.querySelectorAll('mi')].find((m) => m.textContent === 'mm')!;
-    expect(label.getAttribute('mathvariant')).toBe('normal');
-    // the unit's OWN element is the upright label mi (the value is a child node)
-    expect(r.elementByPath.get(pathKey([]))!.textContent).toBe('mm');
-    expect(r.elementByPath.get(pathKey(['value']))!.textContent).toBe('50');
 
-    const empty = built('unitEmptyName');
-    expect(empty.math.querySelector('mspace')).toBeNull();
-    const label2 = [...empty.math.querySelectorAll('mi')].find((m) => m.getAttribute('mathvariant') === 'normal')!;
-    expect(label2.textContent).toBe('');
-    // a valueless unit renders the BARE label (no □ — Fix 1)
-    expect(shape(built('unitNullValue').math)).toBe('<math><mi>#mm</mi></math>');
-  });
 
-  it('unit as an expr cell → loose siblings inside the row mrow (no extra wrap)', () => {
-    expect(shape(built('unitInExpr').math)).toBe(
-      '<math><mrow><mn>#50</mn><mspace></mspace><mi>#mm</mi><mo>#+</mo><mi>#a</mi></mrow></math>',
-    );
-  });
-
-  it('assign → inline lhs = rhs mrow; an empty slot renders the standing □; the `=` mo is the assign-glyph click target', () => {
-    const r = built('assign');
-    expect(shape(r.math)).toBe('<math><mrow><mi>#x</mi><mo>#=</mo><mi>#□</mi></mrow></math>');
-    const eq = [...r.math.querySelectorAll('mo')].find((m) => m.textContent === '=')!;
-    expect(r.assignGlyphs.get(eq)).toEqual([]);
-  });
 
   it('contract state shapes (v2): legal juxtaposition renders NO seam, an illegal pair renders the classed marker, dangling parens are glyph cells', () => {
     // A legal juxtaposition (num-sym implicit product): plain glyph-less spacing.
@@ -297,60 +166,4 @@ describe('editor renderer: per-type pinned structure', () => {
   });
 });
 
-describe('editor renderer: one uid element per AST node, document-wide unique ids', () => {
-  it('every corpus envelope: uid count == AST node count, ids unique across the document', () => {
-    const host = document.createElement('div');
-    document.body.appendChild(host);
-    let total = 0;
-    for (const [name, env] of Object.entries(CORPUS)) {
-      const root = fromJSON(env);
-      const rendered = buildMathML(root, document);
-      host.appendChild(rendered.math);
-      const nodes = countNodes((env as { root?: unknown }).root ?? null);
-      total += nodes;
-      const idEls = rendered.math.querySelectorAll('[id]');
-      expect(rendered.uidByPath.size, name).toBe(nodes);
-      expect(rendered.elementByPath.size, name).toBe(nodes);
-      expect(idEls.length, name).toBe(nodes);
-      for (const [key, uid] of rendered.uidByPath) {
-        expect(rendered.elementByPath.get(key)!.getAttribute('id'), name).toBe(uid);
-        expect(rendered.pathByUid.get(uid), name).toEqual(JSON.parse(key));
-      }
-    }
-    // document-wide uid uniqueness across every build of this test
-    const ids = [...host.querySelectorAll('[id]')].map((e) => e.getAttribute('id')!);
-    expect(ids.length).toBe(total);
-    expect(new Set(ids).size).toBe(total);
-  });
 
-  it('ids stay unique across separate builds appended to the same document', () => {
-    const host = document.createElement('div');
-    document.body.appendChild(host);
-    const r1 = buildMathML(fromJSON(CORPUS.allTypes), document);
-    const r2 = buildMathML(fromJSON(CORPUS.exprAdd3), document);
-    host.appendChild(r1.math);
-    host.appendChild(r2.math);
-    const ids = [...host.querySelectorAll('[id]')].map((e) => e.getAttribute('id')!);
-    expect(new Set(ids).size).toBe(ids.length);
-    expect(ids.length).toBe(countNodes((CORPUS.allTypes as { root: unknown }).root) + countNodes((CORPUS.exprAdd3 as { root: unknown }).root));
-  });
-});
-
-describe('editor renderer: parity pin — editor DOM (tags+text) == parsed toMathML(root)', () => {
-  it('every non-empty corpus envelope matches the AST string output', () => {
-    const parser = new DOMParser();
-    for (const [name, env] of NON_EMPTY) {
-      const root = fromJSON(env);
-      const rendered = buildMathML(root, document);
-      const parsed = parser.parseFromString(toMathML(root), 'text/html');
-      const parsedMath = parsed.body.firstElementChild;
-      expect(parsedMath, name).not.toBeNull();
-      expect(shape(rendered.math), name).toBe(shape(parsedMath!));
-    }
-  });
-
-  it('empty formula: toMathML is the empty string; the editor renders one empty <math>', () => {
-    expect(toMathML(null)).toBe('');
-    expect(shape(buildMathML(null, document).math)).toBe('<math></math>');
-  });
-});

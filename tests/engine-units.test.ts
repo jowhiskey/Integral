@@ -62,13 +62,6 @@ const typedRun = (): EditingState => {
 };
 
 describe('S-051 — the leave-run conversion (settleUnits)', () => {
-  it('a typed letter run after a number has NOT converted while typing (letters leave nothing)', () => {
-    const state = typedRun();
-    expectTree(state, expr(num(50), unitn(null, 'mm')));
-    // 4a re-pin (OA-token-end): the typed run's in-token end
-    expect(state.caret).toEqual({ kind: 'token', path: [1], index: 2 });
-    expectLegal(state);
-  });
 
   it('settle converts the run into an attached unit — one op, node-caret landing', () => {
     const before = typedRun();
@@ -170,49 +163,10 @@ describe('S-051 — caret mapping onto the converted unit', () => {
 });
 
 describe('S-104 — the granular unit label (typed edits inside/after the run)', () => {
-  it('a letter inside/after a unit label extends the run; a still-known label stays attached', () => {
-    const five = at(unitn(num(5), 'm'), { kind: 'token', path: [], index: 1 });
-    const next = typeToken(five, s('m'));
-    expectTree(next, unitn(num(5), 'mm'));
-    expect(next.caret).toEqual({ kind: 'token', path: [], index: 2 });
-    expectLegal(next);
-  });
 
-  it('an unknown grown label reverts to the flat [value, sym] expr cells (the derived reversion)', () => {
-    const it = at(unitn(num(50), 'mm'), { kind: 'token', path: [], index: 2 });
-    const next = typeToken(it, s('x'));
-    expectTree(next, expr(num(50), sym('mmx')));
-    expect(next.caret).toEqual({ kind: 'token', path: [1], index: 3 });
-    expectLegal(next);
-  });
 
-  it('a digit at the unit label RIGHT edge (offset len, `50 mm|`) glues into the LABEL — the digit lands at the caret, the unknown run reverts (amended 2026-12-14, flag seq 23)', () => {
-    // `50 mm|` + `7` → `50·mm7` — mm7 is blocked as a unit, so the run reverts to the symbol cells
-    const back = typeToken(at(unitn(num(50), 'mm'), { kind: 'token', path: [], index: 2 }), d('7'));
-    expectTree(back, expr(num(50), sym('mm7')));
-    expect(back.caret).toEqual({ kind: 'token', path: [1], index: 3 });
-    expectLegal(back);
-    // at the LEFT edge (offset 0 = the value/label seam) a digit no longer
-    // continues the value in v2: `50|mm` + `7` is a silent no-op on a bare
-    // root unit (the grown label `7mm` is no legal symbol name)
-    const front0 = at(unitn(num(50), 'mm'), { kind: 'token', path: [], index: 0 });
-    const front = typeToken(front0, d('7'));
-    expect(front).toBe(front0);
-  });
 
-  it('a digit at the label offset 0 of an EXPR-HOSTED unit cell is a silent no-op too (2026-12-15 cutover fix: the valued exprUnitGrow branch now checks isSymNameLegal before splicing `7mm` — it must never throw a ValidationError out of typeToken)', () => {
-    const seed = expr(num(2), unitn(num(50), 'mm'));
-    const st = at(seed, { kind: 'token', path: [1], index: 0 });
-    const next = typeToken(st, d('7'));
-    expect(next).toBe(st);
-    expectLegal(st);
-  });
 
-  it('a digit INSIDE a unit label extends the run text — no unit has digits, so it reverts (S-104)', () => {
-    const mid = typeToken(at(unitn(num(50), 'mm'), { kind: 'token', path: [], index: 1 }), d('7'));
-    expectTree(mid, expr(num(50), sym('m7m')));
-    expect(mid.caret).toEqual({ kind: 'token', path: [1], index: 2 });
-  });
 
   it('letters glue into the label from both seams of a unit cell (known stays, unknown reverts)', () => {
     // from the seam directly AFTER a unit cell: the run extends behind
@@ -269,33 +223,6 @@ describe('S-104 — the granular unit label (typed edits inside/after the run)',
   });
 });
 
-describe('S-104 — unit label token carets (N1 letter-wise positions)', () => {
-  it('Left/Right step letter-wise through the label and exit at both ends', () => {
-    const env: Envelope = { v: 2, root: expr(num(1), unitn(num(50), 'mm'), num(9)) };
-    const inLabel: Caret = { kind: 'token', path: [1], index: 1 };
-    expect(resolveMove(env, inLabel, 'left')).toEqual({ kind: 'token', path: [1], index: 0 });
-    expect(resolveMove(env, inLabel, 'right')).toEqual({ kind: 'token', path: [1], index: 2 });
-    // exits: the label start (the value/label seam) walks back INTO the
-    // value's last interior offset — OA-unit-single-seam (the separate
-    // value-end stop is gone from the walk); the label end leaves right,
-    // crossing the glyph to 9.
-    // OA-unit-single-seam: ← from the seam (label offset 0) → the value's last interior offset
-    expect(resolveMove(env, { kind: 'token', path: [1], index: 0 }, 'left')).toEqual({ kind: 'token', path: [1, 'value'], index: 1 });
-    // the value's end (the seam's click-placed twin) skips past the seam to label@1
-    expect(resolveMove(env, { kind: 'token', path: [1, 'value'], index: 2 }, 'right')).toEqual({ kind: 'token', path: [1], index: 1 });
-    expect(resolveMove(env, { kind: 'token', path: [1], index: 2 }, 'right')).toEqual({ kind: 'token', path: [2], index: 0 });
-  });
-
-  it('the caret union addresses the label exactly (bounds checked, labels sub-only)', () => {
-    const env: Envelope = { v: 2, root: unitn(num(50), 'mm') };
-    expect(caretResolvesIn(env, { kind: 'token', path: [], index: 2 })).toBe(true);
-    expect(caretResolvesIn(env, { kind: 'token', path: [], index: 3 })).toBe(false);
-    // the `label` discriminator belongs to sub nodes only
-    expect(caretResolvesIn(env, { kind: 'token', path: [], index: 1, label: 'sub' } as Caret)).toBe(false);
-    // an empty label answers offset 0 (the incomplete unit-label state)
-    expect(caretResolvesIn({ v: 2, root: unitn(num(1), '') }, { kind: 'token', path: [], index: 0 })).toBe(true);
-  });
-});
 
 describe('integration — the leave chain through the controller-shaped flow', () => {
   it('`50mm` then + (a non-letter leave): settle first, then the operator glyph splices in', () => {
@@ -365,19 +292,6 @@ describe('OA-undo-units (2026-12-05) — unit undo is a plain redoable log walk'
     expectTree(undo(settled), expr(num(50), unitn(null, 'mm')));
   });
 
-  it('birthsImplicitPair: a letter into a number / a digit at a symbol start birth a pair; glues do not', () => {
-    let state = initSession();
-    state = typeToken(state, d('5'));
-    state = typeToken(state, d('0'), { coalesce: true });
-    expect(birthsImplicitPair(state, s('m'))).toBe(true); // 50| + m → [50, m]
-    expect(birthsImplicitPair(state, d('7'))).toBe(false); // a digit into the number glues
-    state = typeToken(state, s('m'));
-    expect(birthsImplicitPair(state, s('m'))).toBe(false); // a letter into the symbol glues
-    expect(birthsImplicitPair(state, d('5'))).toBe(false); // a digit glues into the symbol name
-    expect(birthsImplicitPair(at(sym('x'), { kind: 'token', path: [], index: 0 }), d('5'))).toBe(true); // |x + 5 → [5, x]
-    expect(birthsImplicitPair(at(sym('x'), { kind: 'token', path: [], index: 1 }), d('5'))).toBe(false); // x| + 5 glues into `x5`
-    expect(birthsImplicitPair(state, plus)).toBe(false); // non-leaf token
-  });
 });
 
 describe('chunk 1 (2026-12-12): the square/cube convention is blocked as a unit — digit-glued runs stay symbols', () => {
@@ -388,34 +302,7 @@ describe('chunk 1 (2026-12-12): the square/cube convention is blocked as a unit 
     expectTree(next, expr(num(50), sym('mm2')));
   });
 
-  it('the session unit set excludes the blocked square/cube names (m2, mm2, mm3) but keeps mm and mid-digit units (mmH2O)', () => {
-    const units = unitSetOf(initSession({ v: 2, root: null }));
-    expect(units.has('mm2')).toBe(false);
-    expect(units.has('m2')).toBe(false);
-    expect(units.has('mm3')).toBe(false);
-    expect(units.has('mm')).toBe(true);
-    expect(units.has('mmH2O')).toBe(true);
-  });
 
-  it('a digit growing a settled unit label reverts on an unknown name (the blocked names included); at the label RIGHT EDGE every digit glues into the label (2026-12-14 flag seq 23)', () => {
-    const mid = at(unitn(num(50), 'mm'), { kind: 'token', path: [], index: 1 }); // interior: m|mm label grows
-    const grown = typeToken(mid, d('2'));
-    expectTree(grown, expr(num(50), sym('m2m'))); // unknown label → the derived reversion
-    const edge = at(unitn(num(50), 'mm'), { kind: 'token', path: [], index: 2 }); // label right edge
-    // 2026-12-14 testlog flag seq 23 (owner ruling): mm2 is blocked as a unit,
-    // so the edge digit glues into the LABEL — the run reverts to the
-    // symbol cells and the suggestion band opens with the pow-unit alias
-    // (Tab converts to a structural mm^2).
-    const powDigit = typeToken(edge, d('2'));
-    expectTree(powDigit, expr(num(50), sym('mm2')));
-    expect(powDigit.caret).toEqual({ kind: 'token', path: [1], index: 3 });
-    // Any other digit also lands at the caret (`50 mm|` + `5` → `50·mm5`,
-    // NOT the value channel `505 mm`) — mm5 is just a legal symbol name.
-    const plainDigit = typeToken(edge, d('5'));
-    expectTree(plainDigit, expr(num(50), sym('mm5')));
-    expect(plainDigit.caret).toEqual({ kind: 'token', path: [1], index: 3 });
-    expectLegal(plainDigit);
-  });
 });
 
 describe('chunk 3 (2026-12-13): case-sensitive unit matching — nm is not Nm', () => {

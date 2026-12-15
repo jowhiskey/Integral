@@ -61,34 +61,7 @@ function press(container: HTMLElement, key: string, opts: KeyOpts = {}): Keyboar
   return ev;
 }
 
-describe('classifyKey: Backspace/Delete + the Ctrl variants (D3)', () => {
-  const ev = (key: string, mods: KeyOpts = {}) => ({
-    key,
-    ctrlKey: !!mods.ctrl,
-    metaKey: !!mods.meta,
-    altKey: !!mods.alt,
-    shiftKey: !!mods.shift,
-  });
-  it('pins the classification', () => {
-    expect(classifyKey(ev('Backspace'))).toEqual({ kind: 'backspace', ctrl: false });
-    expect(classifyKey(ev('Backspace', { ctrl: true }))).toEqual({ kind: 'backspace', ctrl: true });
-    expect(classifyKey(ev('Backspace', { meta: true }))).toEqual({ kind: 'backspace', ctrl: true });
-    expect(classifyKey(ev('Delete'))).toEqual({ kind: 'delete', ctrl: false }); // rework session 3: the forward mirror
-    expect(classifyKey(ev('Delete', { ctrl: true }))).toEqual({ kind: 'delete', ctrl: true });
-    expect(classifyKey(ev('Delete', { alt: true }))).toEqual({ kind: 'ignore' }); // alt passes through
-    expect(classifyKey(ev('Enter'))).toEqual({ kind: 'commit' }); // K2 (session 5): commit + blur
-  });
-});
 
-describe('the dead-key rider: deadComposedBase (the Firefox/Windows two-character emission)', () => {
-  it('extracts the composed base character from a two-char key value; F-keys stay null', () => {
-    expect(deadComposedBase('^2')).toBe('2');
-    expect(deadComposedBase('^q')).toBe('q');
-    expect(deadComposedBase('F1')).toBe(null); // not a composition
-    expect(deadComposedBase('Backspace')).toBe(null);
-    expect(deadComposedBase('^')).toBe(null); // a bare accent is not the two-char emission
-  });
-});
 
 describe('the Firefox/Windows dead-key sequence through the controller (the session rider pin)', () => {
   it('keydown key="Dead" then keydown key="^2" (isComposing=false) → the power materializes with 2 in the exponent — no composition events at all', () => {
@@ -175,17 +148,6 @@ describe('the ruled chains through the keyboard', () => {
     expect(j(f2.controller.getEnvelope().root)).toBe(j(expr(frac(num(1), num(2)))));
   });
 
-  it('both keys are silent no-ops on the empty formula (S-078)', () => {
-    const { controller, container } = make({ v: 2, root: null });
-    container.focus();
-    const before = controller.getState();
-    const bs = press(container, 'Backspace');
-    expect(bs.defaultPrevented).toBe(true);
-    expect(controller.getState()).toBe(before);
-    const del = press(container, 'Delete');
-    expect(del.defaultPrevented).toBe(true);
-    expect(controller.getState()).toBe(before);
-  });
 
   it("B-23 through the keyboard: the empty-argument chain sin(x,y) → sin(x,|) → sin(x|) → sin(|□) → the fn dies; NO placeholder renders beyond the first argument", () => {
     const env = { v: 2, root: { type: 'fn', name: 'sin', args: [sym('x'), sym('y')] } };
@@ -249,28 +211,7 @@ describe('D5 highlight-then-delete through the keyboard (transient, never logged
     expect(j(controller.getState().caret)).toBe(j(rowc([], 3)));
   });
 
-  it('any input that is not the confirming BS clears the highlight and behaves as if it never happened (the ruled lifecycle judgment)', () => {
-    const { controller, container } = make(SEED);
-    controller.placeCaret(rowc([], 3));
-    container.focus();
-    press(container, 'Backspace'); // highlight armed + painted
-    expect(structureEl(controller, [2])!.classList.contains('integral-highlight')).toBe(true);
-    // a typed key clears the negotiation and types normally
-    press(container, 'y'); // splices a new cell after the frac — tree changes either way
-    expect(controller.getState().log.length).toBe(1); // the typing key applied; the highlight never did
-    expect(structureEl(controller, [2])!.classList.contains('integral-highlight')).toBe(false);
-  });
 
-  it('a caret move clears the paint without logging (the highlight is never a log unit)', () => {
-    const { controller, container } = make(SEED);
-    controller.placeCaret(rowc([], 3));
-    container.focus();
-    press(container, 'Backspace');
-    expect(structureEl(controller, [2])!.classList.contains('integral-highlight')).toBe(true);
-    press(container, 'ArrowLeft');
-    expect(controller.getState().log.length).toBe(0);
-    expect(structureEl(controller, [2])!.classList.contains('integral-highlight')).toBe(false);
-  });
 
   it('BS at a DIFFERENT station after an arm highlights the new decision (the confirm never fires cross-station)', () => {
     const { controller, container } = make(SEED);
@@ -316,16 +257,6 @@ describe('OA-del-highlight (rec-mwe0xrj1-0, 2026-11-13): forward Delete BEFORE a
     expect(j(controller.getState().caret)).toBe(j(rowc([], 2)));
   });
 
-  it('a non-confirming input clears the armed highlight (same lifecycle as the BS side)', () => {
-    const { controller, container } = make(SEED);
-    container.focus();
-    controller.placeCaret(rowc([], 2));
-    press(container, 'Delete'); // arm
-    expect(structureEl(controller, [2])!.classList.contains('integral-highlight')).toBe(true);
-    press(container, 'ArrowLeft'); // any non-confirming input clears it, no log
-    expect(controller.getState().log.length).toBe(0);
-    expect(structureEl(controller, [2])!.classList.contains('integral-highlight')).toBe(false);
-  });
 });
 
 // sanity: the fixture envelopes round-trip

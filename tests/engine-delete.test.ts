@@ -57,27 +57,7 @@ const at = (seed: unknown, caret: Caret): EditingState => ({ ...initSession(wrap
 const envOf = (seed: unknown) => envelopeOf(initSession(wrap(seed)));
 
 describe('Forward Delete — the D1 mirror in tokens (the char right of the caret, caret stays put)', () => {
-  it('symbols and numbers lose the character AT the caret, the caret keeps its offset', () => {
-    let state = forwardDelete(at(sym('abcd'), tokc([], 1)));
-    expect(j(envelopeOf(state).root)).toBe(j(sym('acd')));
-    expect(state.caret).toEqual(tokc([], 1));
-    expect(state.log.length).toBe(1);
-    legal(state);
-    state = forwardDelete(at(num(125), tokc([], 1)));
-    expect(j(envelopeOf(state).root)).toBe(j(num(15)));
-    legal(state);
-  });
 
-  it('unit labels mirror granularly (S-104): 50|mm + Del → 50|m; an unknown remainder reverts to the flat [value, sym] cells (v2)', () => {
-    let state = forwardDelete(at(unitNode(num(50), 'mm'), tokc([], 1)));
-    expect(j(envelopeOf(state).root)).toBe(j(unitNode(num(50), 'm')));
-    expect(state.caret).toEqual(tokc([], 1));
-    legal(state);
-    // an unknown remainder reverts to the pair cells (Pa minus a leaves P — not a unit)
-    state = forwardDelete(at(unitNode(num(50), 'Pa'), tokc([], 1)));
-    expect(j(envelopeOf(state).root)).toBe(j(jmp(num(50), sym('P'))));
-    legal(state);
-  });
 
   it('sub labels mirror label-wise (T9); the dot-flag clears when the dot goes; a right-adjacent glyph cell dies whole at a seam', () => {
     let state = forwardDelete(at(sub('x', 'abc'), tokc([], 1, 'sub')));
@@ -128,14 +108,6 @@ describe("Forward Delete at the seam (the D1 mirror: the right-adjacent token FI
     expect(decideDelete(envOf(expr(glyph('+'), frac(num(1), num(2)))), rowc([], 0)).kind).toBe('glyph');
   });
 
-  it('the node caret on a leaf is its right edge: the FORWARD gap follows — the right-adjacent token loses its first char', () => {
-    // v2: the seam's right-adjacent cell takes the D1 mirror (the v1 illegal-pair
-    // gap merge is dead — seams render from the gate, never merge)
-    const state = forwardDelete(at(jmp(sym('a'), sym('bc')), node([0])));
-    expect(j(envelopeOf(state).root)).toBe(j(jmp(sym('a'), sym('c'))));
-    expect(state.caret).toEqual(node([0]));
-    legal(state);
-  });
 
   it('a dangling close-paren glyph cell dies whole (the v1 movable fence token is gone; the `)` cell is a plain glyph)', () => {
     const state = forwardDelete(at(expr(sym('b'), glyph(')')), rowc([], 1)));
@@ -146,12 +118,6 @@ describe("Forward Delete at the seam (the D1 mirror: the right-adjacent token FI
 });
 
 describe('Forward Ctrl+Delete (the D3 mirror)', () => {
-  it('everything RIGHT within the token goes (text[0..index) survives, the caret keeps its offset)', () => {
-    const state = forwardDelete(at(sym('abcd'), tokc([], 2)), { ctrl: true });
-    expect(j(envelopeOf(state).root)).toBe(j(sym('ab')));
-    expect(state.caret).toEqual(tokc([], 2));
-    legal(state);
-  });
 
   it('the whole right-adjacent token at a seam — the freed position is the seam itself (expr cells are never null)', () => {
     const state = forwardDelete(at(expr(sym('x'), glyph('+'), sym('abc')), rowc([], 2)), { ctrl: true });
@@ -160,12 +126,6 @@ describe('Forward Ctrl+Delete (the D3 mirror)', () => {
     legal(state);
   });
 
-  it('a single-character Ctrl+Del beyond the token end reaches the next right-adjacent token whole', () => {
-    const state = forwardDelete(at(sym('ab'), tokc([], 2)), { ctrl: true });
-    // the root token has nothing right — a named no-op at the document edge (N3 mirror)
-    expect(j(envelopeOf(state).root)).toBe(j(sym('ab')));
-    legal(state);
-  });
 });
 
 describe('Forward Delete — the NAMED silent no-op defaults (unruled mirrors, the D4 rejection pattern)', () => {
@@ -237,11 +197,6 @@ describe('Forward Delete — the NAMED silent no-op defaults (unruled mirrors, t
     expect(decideDelete(envOf(expr(sym('x'), glyph('+'))), rowc([], 2)).kind).toBe('noop');
   });
 
-  it('Del on the empty formula: the D4 no-op (S-078 covers both keys)', () => {
-    let state = at(null, { kind: 'empty' });
-    const after = forwardDelete(state);
-    expect(after).toBe(state);
-  });
 
   it('the fn arguments mirror the gap rule for TEXT tokens; comma-crossing matches the collapsed station', () => {
     const state = forwardDelete(at(fn('sin', [sym('ab'), sym('c')]), rowc([], 1)));

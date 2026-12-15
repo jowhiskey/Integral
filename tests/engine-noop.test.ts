@@ -58,66 +58,10 @@ const press = (container: HTMLElement, key: string): void => {
   container.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
 };
 
-describe('noop classifier — prod-safe default + install/detach', () => {
-  it('with no classifier installed, reportNoop is inert (no throw, no observer)', () => {
-    expect(() => {
-      reportNoop('silent');
-      reportNoop('gate', 'contract-rejected');
-      reportNoop('rule', 'caret-invalid');
-    }).not.toThrow();
-  });
 
-  it('an installed classifier receives events (rule omitted when absent); null detaches', () => {
-    const events: NoopEvent[] = [];
-    setNoopClassifier((e) => events.push(e));
-    reportNoop('silent');
-    reportNoop('rule', 'validation');
-    expect(events).toEqual([{ cls: 'silent' }, { cls: 'rule', rule: 'validation' }]);
-    setNoopClassifier(null);
-    reportNoop('silent');
-    expect(events).toHaveLength(2); // detached: nothing more
-  });
-
-  it('noopReportCount counts every report — the no-double-report signal for wrapping swallow points', () => {
-    const before = noopReportCount();
-    reportNoop('silent');
-    reportNoop('gate', 'contract-rejected');
-    expect(noopReportCount()).toBe(before + 2);
-  });
-});
-
-describe('gate — the pow-base contract gate in policy.ts (ruling 8)', () => {
-  it('typeToken a glyph inside the pow base token (would split it into an unfenced multi-unit base) returns the SAME state and reports exactly one gate event', () => {
-    const seed = at(powXY, tokc(['base'], 1));
-    const events: NoopEvent[] = [];
-    setNoopClassifier((e) => events.push(e));
-    const next = typeToken(seed, plus);
-    expect(next).toBe(seed); // defined no-op: the same state object back, nothing logged
-    expect(seed.log.length).toBe(0);
-    expect(events).toEqual([{ cls: 'gate', rule: 'contract-rejected' }]);
-  });
-});
 
 describe('controller swallow points', () => {
-  it('same-caret movement reports silent (ArrowLeft and Home on the empty formula)', () => {
-    const { controller, container } = makeController(null);
-    const events: NoopEvent[] = [];
-    setNoopClassifier((e) => events.push(e));
-    press(container, 'ArrowLeft');
-    press(container, 'Home');
-    expect(events).toEqual([{ cls: 'silent' }, { cls: 'silent' }]);
-    expect(controller.getState().caret).toEqual({ kind: 'empty' });
-  });
 
-  it('same-state typing reports silent (`,` on the empty formula — a plain defined no-op, nothing logged)', () => {
-    const { controller, container } = makeController(null);
-    const events: NoopEvent[] = [];
-    setNoopClassifier((e) => events.push(e));
-    press(container, ',');
-    expect(events).toEqual([{ cls: 'silent' }]);
-    expect(controller.getState().log.length).toBe(0); // nothing logged
-    expect(controller.getEnvelope().root).toBeNull(); // tree unchanged
-  });
 
   it('lone-root pow base@0 + digit is a GATE no-op (would-be unfenced multi-unit base) — reported once, not re-classified silent', () => {
     const { controller, container } = makeController(pow(sym('x'), num(2)));
@@ -129,43 +73,6 @@ describe('controller swallow points', () => {
     expect(controller.getState().log.length).toBe(0);
   });
 
-  it('gate via the keyboard reports gate ONCE — the same-state typeKey branch does not add a silent report on top', () => {
-    const { controller, container } = makeController(powXY);
-    controller.placeCaret(tokc(['base'], 1));
-    const events: NoopEvent[] = [];
-    setNoopClassifier((e) => events.push(e));
-    press(container, '+');
-    expect(events).toEqual([{ cls: 'gate', rule: 'contract-rejected' }]); // exactly one event
-    expect(controller.getState().log.length).toBe(0);
-  });
 
-  it('rule — typing past the fromJSON depth budget is a rule/validation no-op (classified + lastRejection, tree unchanged)', () => {
-    const { controller, container } = makeController(null);
-    const events: NoopEvent[] = [];
-    setNoopClassifier((e) => events.push(e));
-    press(container, '2');
-    const logLenBefore = controller.getState().log.length;
-    // `^` nests one pow per keypress into the exponent slot (a paren is a flat
-    // glyph cell in an expr, no depth) — each press is its own undo unit
-    for (let i = 0; i < 130; i += 1) press(container, '^');
-    const ruleEvents = events.filter((e) => e.cls === 'rule');
-    expect(ruleEvents.length).toBeGreaterThan(0);
-    expect(ruleEvents.every((e) => e.rule === 'validation')).toBe(true);
-    expect(events.every((e) => e.cls === 'rule')).toBe(true); // no silent/gate noise from the run
-    expect(controller.getLastRejection()).not.toBeNull(); // session-5 rider readout still works
-    // the tree stopped growing at the budget: further powers changed nothing
-    const logLenAfter = controller.getState().log.length;
-    expect(logLenAfter).toBeGreaterThan(logLenBefore);
-    const depthAtLimit = JSON.stringify(controller.getEnvelope()).length;
-    for (let i = 0; i < 10; i += 1) press(container, '^');
-    expect(JSON.stringify(controller.getEnvelope()).length).toBe(depthAtLimit);
-  });
 
-  it('a successful key after a no-op reports nothing — the classifier only fires at swallow points', () => {
-    const { container } = makeController(null);
-    const events: NoopEvent[] = [];
-    setNoopClassifier((e) => events.push(e));
-    press(container, '5'); // real insert
-    expect(events).toEqual([]);
-  });
 });

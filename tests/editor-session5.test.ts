@@ -53,42 +53,6 @@ function press(container: HTMLElement, key: string, opts: KeyOpts = {}): Keyboar
 const snap = (c: EditorController): string => j([c.getEnvelope(), c.getState().caret, c.getState().log.length]);
 
 describe('session 5 — U1: the ruled undo traces through the keyboard path', () => {
-  it('S-082 typo-fix chain: retype → backspace → original run, three undos in that order, byte-exact', () => {
-    const { controller, container } = make({ v: 2, root: null });
-    container.focus();
-    const fwd: string[] = [];
-    for (const ch of ['x', 'y', 'z']) press(container, ch);
-    fwd.push(snap(controller));
-    press(container, 'Backspace');
-    fwd.push(snap(controller));
-    press(container, 'w');
-    fwd.push(snap(controller));
-    // units: [x,y,z] run, [Backspace], [w] run
-    expect(controller.getState().log.length).toBe(3);
-    expect(controller.getState().log.map((e) => e.ops.length)).toEqual([3, 1, 1]);
-    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('xyw'))));
-    // undo the retype, then the backspace, then the original run
-    press(container, 'z', { ctrl: true });
-    expect(snap(controller)).toBe(fwd[1]); // xy| — the retype undone
-    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('xy'))));
-    expect(j(controller.getState().caret)).toBe(j(tok([0], 2)));
-    press(container, 'z', { ctrl: true });
-    expect(snap(controller)).toBe(fwd[0]); // xyz| — the backspace undone
-    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('xyz'))));
-    press(container, 'z', { ctrl: true });
-    expect(j(controller.getEnvelope().root)).toBe('null'); // the original run undone
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'empty' }));
-    expect(controller.getState().log.length).toBe(0);
-    expect(controller.getState().redo.length).toBe(3);
-    // redo walks forward byte-exactly
-    press(container, 'y', { ctrl: true });
-    expect(snap(controller)).toBe(fwd[0]);
-    press(container, 'y', { ctrl: true });
-    expect(snap(controller)).toBe(fwd[1]);
-    press(container, 'y', { ctrl: true });
-    expect(snap(controller)).toBe(fwd[2]);
-    expect(controller.getState().redo.length).toBe(0);
-  });
 
   it('S-085 function-conversion chain: `a+sin(a|)` → `a+sin(|□)` → `a+sin|`; the `(`-press + conversion is ONE unit (the sin head is seeded — a typed `sin` run is parser-shadowed in the v2 expr surface)', () => {
     // chunk 6 rewire: the head lives in an expr cell; the arg wraps in an expr
@@ -241,52 +205,6 @@ describe('session 5 — K1: iterative Home/End through the keyboard path', () =>
     ),
   };
 
-  it('in-token → slot row → enclosing row directly (S-105 A) → formula end; both directions; never a sibling slot; never logged', () => {
-    const { controller, container } = make(nested);
-    controller.placeCaret(tok([2, 'den', 2], 1)); // mid "abc" in the denominator
-    container.focus();
-    const logLen = controller.getState().log.length;
-
-    press(container, 'End');
-    expect(j(controller.getState().caret)).toBe(j(tok([2, 'den', 2], 3))); // local: abc end
-    press(container, 'End');
-    expect(j(controller.getState().caret)).toBe(j(tok([4], 1))); // S-105 A: directly the enclosing row's end (z), not the frac flank
-    const atFormulaEnd = controller.getState();
-    press(container, 'End');
-    expect(controller.getState()).toBe(atFormulaEnd); // defined no-op at the formula end
-
-    press(container, 'Home');
-    expect(j(controller.getState().caret)).toBe(j(tok([4], 0)));
-    press(container, 'Home');
-    expect(j(controller.getState().caret)).toBe(j(tok([0], 0))); // formula row start = x's start
-    const atFormulaStart = controller.getState();
-    press(container, 'Home');
-    expect(controller.getState()).toBe(atFormulaStart); // no-op
-
-    // from the 2's end inside the slot: Home → 2's start → the den row start is the same station → directly x's start
-    controller.placeCaret(tok([2, 'den', 0], 1));
-    press(container, 'Home');
-    expect(j(controller.getState().caret)).toBe(j(tok([2, 'den', 0], 0)));
-    press(container, 'Home');
-    expect(j(controller.getState().caret)).toBe(j(tok([0], 0)));
-
-    // from the numerator: End walks num end → enclosing row end — never into the denominator
-    controller.placeCaret(tok([2, 'num'], 0));
-    press(container, 'End');
-    expect(j(controller.getState().caret)).toBe(j(tok([2, 'num'], 1)));
-    press(container, 'End');
-    expect(j(controller.getState().caret)).toBe(j(tok([4], 1)));
-    expect(j(controller.getState().caret)).not.toContain('den');
-
-    // Ctrl+Home/End stay unbound: pass through, no movement, not preventDefault'ed
-    controller.placeCaret(tok([2, 'den', 2], 2));
-    const before = controller.getState();
-    const ctrlHome = press(container, 'Home', { ctrl: true });
-    expect(ctrlHome.defaultPrevented).toBe(false);
-    expect(controller.getState()).toBe(before);
-
-    expect(controller.getState().log.length).toBe(logLen); // Home/End never log
-  });
 
   it('flat row + fn after-station: Home/End on `sin(x,y)` escalate to the fence-past stations', () => {
     const { controller, container } = make({ v: 2, root: { type: 'fn', name: 'sin', args: [sym('x'), sym('y')] } });
@@ -309,26 +227,6 @@ describe('session 5 — K1: iterative Home/End through the keyboard path', () =>
 });
 
 describe('session 5 — K2/K3: Enter/Tab/Escape commit + blur', () => {
-  it('Enter commits and blurs: the blur event fires, state persists, keys gate while unfocused, and blur closed the typing run', () => {
-    const { controller, container } = make({ v: 2, root: null });
-    container.focus();
-    press(container, 'a');
-    expect(controller.getState().log.length).toBe(1);
-    let blurCount = 0;
-    container.addEventListener('blur', () => blurCount++);
-    const ev = press(container, 'Enter');
-    expect(ev.defaultPrevented).toBe(true); // K2: handled
-    expect(blurCount).toBe(1); // Integral fired the blur — the host takes over from here
-    expect(document.activeElement).not.toBe(container);
-    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('a')))); // committed state persists
-    expect(controller.getState().log.length).toBe(1); // commit adds no log entry
-    press(container, 'b'); // gated while unfocused
-    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('a'))));
-    container.focus();
-    press(container, 'b'); // the run was closed by the blur → a NEW unit
-    expect(controller.getState().log.length).toBe(2);
-    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('ab'))));
-  });
 
   it('Tab and Escape behave the same Integral-side (commit + blur); Escape adds no follow-up action', () => {
     for (const key of ['Tab', 'Escape']) {

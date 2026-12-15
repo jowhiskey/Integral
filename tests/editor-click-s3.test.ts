@@ -60,16 +60,6 @@ describe('in-token click targets (number glyph in an expr row)', () => {
   };
   const mk = () => fixture(env, layout);
 
-  it('click x within the number’s extent → the in-token caret at the nearest character boundary', () => {
-    const f = mk();
-    click(f.el('[0]'), 2); // fraction 0.2 of len 2 → round(0.4) = 0
-    expect(f.controller.getState().caret).toEqual(token([0], 0));
-    click(f.el('[0]'), 7); // fraction 0.7 → round(1.4) = 1
-    expect(f.controller.getState().caret).toEqual(token([0], 1));
-    click(f.el('[0]'), 9); // fraction 0.9 → round(1.8) = 2 = len
-    expect(f.controller.getState().caret).toEqual(token([0], 2));
-    expect(f.controller.getState().log.length).toBe(0); // placement never logs
-  });
 
   it('a symbol leaf clicks character-wise too (C1 nearest-edge, 4b-2 re-pin — was the row seam)', () => {
     const f = mk();

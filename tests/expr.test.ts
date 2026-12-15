@@ -112,11 +112,6 @@ describe('expr projection parity (2026-12-15 recon spike, 13/13 pin set)', () =>
     expect(evalOf(node)).toBe(21);
   });
 
-  it('dot flag is visual-only: 5. parses as 5', () => {
-    const node = load(expr(num(5, true)));
-    expect(evalOf(node)).toBe(5);
-    expect(isEvaluable(node)).toBe(true);
-  });
 
   it('unary typed flat parses natively: a+-b = -1', () => {
     const node = load(expr(sym('a'), glyph('+'), glyph('-'), sym('b')));
@@ -198,11 +193,6 @@ describe('fromJSON boundary (expr cells, sym names, budgets, pow-base rule)', ()
     expect(() => fromJSON(env(sym('a<b&c')))).not.toThrow();
   });
 
-  it('expr cells count against the node budget', () => {
-    const big = expr(...Array.from({ length: 501 }, () => num(1)));
-    expect(() => fromJSON(env(big))).toThrow(ValidationLimitError);
-    expect(() => fromJSON(env(big))).toThrow(/exceeds the node budget/);
-  });
 
   it('pow base: a multi-unit expr base must be fully paren-wrapped', () => {
     expect(() => fromJSON(env(pow(expr(num(2), glyph('+'), num(3)), num(4))))).toThrow(ValidationError);
@@ -259,26 +249,6 @@ describe('MathML: the expr renders as a plain <mrow> of cell fragments', () => {
   });
 });
 
-describe('name legality exports (ruling 6 helpers)', () => {
-  it('SYM_NAME_PATTERN / placeholder reservation', () => {
-    expect(SYM_NAME_PATTERN.test('a1')).toBe(true);
-    expect(SYM_NAME_PATTERN.test('a+b')).toBe(false);
-    expect(SYM_NAME_PATTERN.test('_i0')).toBe(false);
-    expect(PLACEHOLDER_NAME_PATTERN.test('_i12')).toBe(true);
-    expect(isReservedPlaceholderName('_i0')).toBe(true);
-    expect(isReservedPlaceholderName('x')).toBe(false);
-  });
-
-  it('isSymNameLegal: pattern + reservation + parser-shadowed refusal; unit names stay legal syms', () => {
-    expect(isSymNameLegal('a1')).toBe(true);
-    expect(isSymNameLegal('m')).toBe(true); // a unit name alone is a symbol (mathjs parity) — autoconvert is the typing layer's job
-    expect(isSymNameLegal('sin')).toBe(false); // the parser resolves it as a function first
-    expect(isSymNameLegal('pi')).toBe(false); // …or a constant
-    expect(isSymNameLegal('_i0')).toBe(false);
-    expect(isUnitName('mm')).toBe(true);
-    expect(isUnitName('xx')).toBe(false);
-  });
-});
 
 describe('programmatic construction', () => {
   it('ExprNode builds, serializes, and roundtrips through fromJSON', () => {

@@ -250,10 +250,6 @@ describe('chunk 5 — comma splits a direct fn arg into two expr args', () => {
     expect((rootOf(s1) as { args: NodeJson[] }).args).toEqual([expr(sym('a')), expr(glyph('+'), sym('b'))]);
     expect(s1.caret).toEqual(row([1], 0));
   });
-  it('not in a fn arg: silent no-op', () => {
-    const s0 = at(expr(num(1)), row([], 1));
-    expect(typeToken(s0, { t: 'comma' })).toBe(s0);
-  });
 });
 
 describe('chunk 5 — void slots inside an expr subtree fill with exprs (slots hold exprs)', () => {

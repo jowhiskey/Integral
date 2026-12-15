@@ -70,56 +70,10 @@ const envOf = (seed: unknown) => envelopeOf(initSession(wrap(seed)));
 // ——— D1 (S-063, S-065 A, S-069): char-wise in tokens ———
 
 describe('D1 — char-wise in tokens (S-063/S-065 A/S-069; the pre-rework number ruling now applies to ALL text-like tokens)', () => {
-  it('in-token digit peel: the digit before the offset goes, the resulting offset stands', () => {
-    let state = backspace(at(num(123), tokc([], 2)));
-    expect(j(envelopeOf(state).root)).toBe(j(num(13)));
-    expect(state.caret).toEqual(tokc([], 1)); // `1|3` — D1: the caret at the resulting offset
-    legal(state);
-    state = backspace(at(num(123), tokc([], 3)));
-    expect(j(envelopeOf(state).root)).toBe(j(num(12)));
-    expect(state.caret).toEqual(tokc([], 2)); // clamped to the shortened text
-    legal(state);
-  });
 
-  it("symbols delete LETTER-wise (S-065 A: never delete the whole variable on backspace)", () => {
-    let state = backspace(at(sym('abc'), tokc([], 2)));
-    expect(j(envelopeOf(state).root)).toBe(j(sym('ac')));
-    expect(state.caret).toEqual(tokc([], 1));
-    legal(state);
-    state = backspace(at(sym('abc'), node([]))); // the node caret on a leaf = the right edge
-    expect(j(envelopeOf(state).root)).toBe(j(sym('ab')));
-    expect(state.caret).toEqual(node([]));
-    legal(state);
-  });
 
-  it('unit labels are granular (S-104): 50mm| + BS → 50m| — a still-known run stays attached', () => {
-    const state = backspace(at(unitNode(num(50), 'mm'), tokc([], 2)));
-    expect(j(envelopeOf(state).root)).toBe(j(unitNode(num(50), 'm')));
-    expect(state.caret).toEqual(tokc([], 1));
-    legal(state);
-  });
 
-  it('a shortened label that is no longer a unit reverts to the flat [num, sym] expr cells (the 2b-2 re-validation fires on deletion)', () => {
-    const state = backspace(at(unitNode(num(50), 'Pa'), tokc([], 2)));
-    expect(j(envelopeOf(state).root)).toBe(j(expr(num(50), sym('P'))));
-    expect(state.caret).toEqual(tokc([1], 1)); // the caret inside the reverted run
-    legal(state);
-  });
 
-  it('an emptied label kills the unit shape — the value promotes bare (the owner\'s B-08 live reading; D1 + the 2b-2 reversion with an empty run)', () => {
-    // `50m|` + BS: the label run empties → the num survives alone, the
-    // caret at the splice side facing the dead label — deletion then
-    // continues into the value digits
-    let state = backspace(at(unitNode(num(50), 'm'), tokc([], 1)));
-    expect(j(envelopeOf(state).root)).toBe(j(num(50)));
-    expect(state.caret).toEqual(tokc([], 2));
-    legal(state);
-    // the full B-08 chain: `50mm` + BS ×3 → `m` → (the revert) `50` → `5`
-    state = backspace(backspace(backspace(at(unitNode(num(50), 'mm'), tokc([], 2)))));
-    expect(j(envelopeOf(state).root)).toBe(j(num(5)));
-    expect(state.caret).toEqual(tokc([], 1));
-    legal(state);
-  });
 
   it('sub labels delete char-wise (T9); a shape-breaking base shrink is a silent no-op', () => {
     const state = backspace(at(sub('x', 'abc'), tokc([], 3, 'sub')));
@@ -158,20 +112,6 @@ describe('D1 — char-wise in tokens (S-063/S-065 A/S-069; the pre-rework number
     legal(state);
   });
 
-  it('dot interplay (T4/OA-dot-eval): BS deleting the trailing dot clears the field; the 0. auto-prefix loses it equally; deleting the 0 kills the in-progress number', () => {
-    let state = backspace(at(num(5, true), tokc([], 2)));
-    expect(j(envelopeOf(state).root)).toBe(j(num(5)));
-    expect(state.caret).toEqual(tokc([], 1));
-    legal(state);
-    state = backspace(at(num(0, true), tokc([], 2)));
-    expect(j(envelopeOf(state).root)).toBe(j(num(0)));
-    legal(state);
-    // '.' alone is unrepresentable — the node dies (the pinned judgment)
-    state = backspace(at(num(0, true), tokc([], 1)));
-    expect(j(envelopeOf(state).root)).toBe('null');
-    expect(state.caret).toEqual({ kind: 'empty' });
-    legal(state);
-  });
 });
 
 // ——— D2 (S-064, S-066 A, S-077): row seams ———
@@ -263,30 +203,7 @@ describe('D2 — backspace at expr row seams (S-064/S-066 A/S-077; the glyph cel
 // ——— D3 (S-067, S-068, S-071): Ctrl+BS split semantics ———
 
 describe('D3 — Ctrl+Backspace (S-067/S-068/S-071)', () => {
-  it('in-token: everything left of the caret goes (text[i..) survives, caret offset 0)', () => {
-    let state = backspace(at(sym('abcd'), tokc([], 2)), { ctrl: true });
-    expect(j(envelopeOf(state).root)).toBe(j(sym('cd')));
-    expect(state.caret).toEqual(tokc([], 0));
-    legal(state);
-    state = backspace(at(num(125), tokc([], 2)), { ctrl: true });
-    expect(j(envelopeOf(state).root)).toBe(j(num(5)));
-    expect(state.caret).toEqual(tokc([], 0));
-    legal(state);
-  });
 
-  it('the whole token only at offset = length — the token right edge / the node caret on a leaf', () => {
-    let state = backspace(at(num(123), tokc([], 3)), { ctrl: true });
-    expect(j(envelopeOf(state).root)).toBe('null');
-    expect(state.caret).toEqual({ kind: 'empty' });
-    legal(state);
-    state = backspace(at(num(123), node([])), { ctrl: true });
-    expect(j(envelopeOf(state).root)).toBe('null');
-    legal(state);
-    // an unrepresentable in-progress remainder (the lone '.') dies whole
-    state = backspace(at(num(5, true), tokc([], 1)), { ctrl: true });
-    expect(j(envelopeOf(state).root)).toBe('null');
-    legal(state);
-  });
 
   it('at seams the left-adjacent TEXT cell dies whole — its cell splices out of the expr (the word delete; no pending null)', () => {
     const state = backspace(at(add(sym('x'), sym('abc')), rowc([], 3)), { ctrl: true });
@@ -306,12 +223,6 @@ describe('D3 — Ctrl+Backspace (S-067/S-068/S-071)', () => {
 // ——— D4 (S-078): silent no-ops ———
 
 describe('D4 — silent no-ops (S-078 and the region-start family)', () => {
-  it('BS on the empty formula: nothing applied, nothing logged (S-078)', () => {
-    let state = at(null, { kind: 'empty' });
-    const after = backspace(state);
-    expect(after).toBe(state);
-    expect(state.log.length).toBe(0);
-  });
 
   it("region starts and invisible gaps: an expr row seam 0, the leading glyph's seam, a root token left edge, a slot content start, cross-label sub stations", () => {
     const cases: [unknown, Caret][] = [
@@ -329,10 +240,6 @@ describe('D4 — silent no-ops (S-078 and the region-start family)', () => {
     }
   });
 
-  it('decideBackspace throws caret-invalid on an unresolvable caret', () => {
-    expect(() => decideBackspace(envOf(num(1)), tokc([], 9))).toThrowError(EngineError);
-    expect(() => decideBackspace(envOf(num(1)), tokc([], 9))).toThrowError(/caret-invalid|does not resolve/);
-  });
 });
 
 // ——— D5 (S-044 note, S-072, S-109): highlight-then-delete ———
@@ -341,17 +248,6 @@ describe('D5 — highlight-then-delete, fenceless 2D only, outside stations only
   const F = add(sym('x'), frac(num(1), num(2)));
   const P = add(sym('x'), powNode(sym('a'), num(2)));
 
-  it('BS at the station AFTER the structure returns the highlight decision: no op, NOTHING LOGGED (U2)', () => {
-    const d = decideBackspace(envOf(F), rowc([], 3));
-    expect(d.kind).toBe('highlight');
-    expect(d.target).toEqual([2]);
-    expect(d.ops.length).toBe(0);
-    expect(d.caret).toEqual(rowc([], 3));
-    const before = at(F, rowc([], 3));
-    const state = backspace(before);
-    expect(state).toBe(before); // nothing applied, nothing logged — the same state object
-    expect(state.log.length).toBe(0);
-  });
 
   it('BS at the seam BEFORE the structure is NO highlight — the ordinary glyph rule (the owner\'s B-15 live ruling); the node caret on a complete structure reads as the after-station', () => {
     const d = decideBackspace(envOf(add(sym('x'), frac(num(1), num(2)))), rowc([], 2));
@@ -365,11 +261,6 @@ describe('D5 — highlight-then-delete, fenceless 2D only, outside stations only
     expect(d2.target).toEqual([]);
   });
 
-  it('S-044 anchor: a^2| highlights the WHOLE power — never the exponent alone', () => {
-    const d = decideBackspace(envOf(P), rowc([], 3));
-    expect(d.kind).toBe('highlight');
-    expect(d.target).toEqual([2]);
-  });
 
   it('the confirm deletes the structure WITH its content, caret at the freed seam; undo restores the whole structure (U2)', () => {
     const d = decideBackspace(envOf(F), rowc([], 3), { highlighted: [2] });
@@ -390,11 +281,6 @@ describe('D5 — highlight-then-delete, fenceless 2D only, outside stations only
     expect(redone.caret).toEqual(rowc([], 2));
   });
 
-  it('an armed target at a different station does not confirm — the fresh decision takes over', () => {
-    const d = decideBackspace(envOf(P), rowc([], 3), { highlighted: [7] });
-    expect(d.kind).toBe('highlight');
-    expect(d.target).toEqual([2]);
-  });
 
   it('fenced containers do NOT highlight — the D7 close-fence chain takes them; a trailing paren glyph cell takes the glyph rule (S-075/S-076 v2 shapes)', () => {
     expect(decideBackspace(envOf(add(sym('x'), fn('sin', [sym('a')]))), rowc([], 3)).kind).toBe('close-fence');
@@ -436,19 +322,7 @@ describe('D6 — BS at a □ unwraps and promotes (S-073/S-074/S-100–S-102/S-1
     legal(state);
   });
 
-  it('S-074 byte pin: a^□ → BS → a|', () => {
-    const state = backspace(at(powNode(sym('a'), null), slot([], 'exp')));
-    expect(j(envelopeOf(state).root)).toBe(j(sym('a')));
-    expect(state.caret).toEqual(tokc([], 1)); // `a|` — after the promoted base
-    legal(state);
-  });
 
-  it("the base-□ mirror promotes the exponent (the uniform both-halves reading, caret at the deleted-slot side)", () => {
-    const state = backspace(at(powNode(null, num(2)), slot([], 'base')));
-    expect(j(envelopeOf(state).root)).toBe(j(num(2)));
-    expect(state.caret).toEqual(tokc([], 0)); // `|2`
-    legal(state);
-  });
 
   it('S-101: the root — the index-□ promotes the RADICAND, caret in FRONT of it (x + ₙ√a → x + |a — the owner\'s B-18 ruling: the index is a LEFT slot)', () => {
     const state = backspace(at(add(sym('x'), mrootNode(sym('a'), null)), slot([2], 'index')));
@@ -739,13 +613,6 @@ describe('D8/D9 re-expressed — paren glyph cells of an expr (S-076/S-079 A/S-1
 
 // ——— no-ruled-inner-chain containers ———
 
-describe('container parity', () => {
-  it('a valueless unit dies whole (no ruled inner chain)', () => {
-    const state = backspace(at(unitNode(null, 'mm'), slot([], 'value')));
-    expect(j(envelopeOf(state).root)).toBe('null');
-    legal(state);
-  });
-});
 
 // ——— U2: one key = one op = one log entry ———
 

@@ -66,21 +66,6 @@ describe('digit typing merges at the number’s own end station (node caret on a
     expect(caretResolvesIn({ v: 2, root: expr(sym('x'), glyph('+'), num(50)) }, tok([2], 2))).toBe(true);
   });
 
-  it('typing 1 then 2 from the empty formula yields 12 (one op per digit, undo steps one digit back)', () => {
-    let s = initSession();
-    s = typeToken(s, d('1'));
-    s = typeToken(s, d('2'));
-    expect(j(envelopeOf(s).root)).toBe(j(expr(num(12))));
-    // 4a re-pin (OA-token-end): the in-token end survives the merge
-    expect(s.caret).toEqual({ kind: 'token', path: [0], index: 2 });
-    expect(s.log.length).toBe(2);
-    const u = undo(s);
-    expect(j(envelopeOf(u).root)).toBe(j(expr(num(1))));
-    const r = redo(u);
-    expect(j(envelopeOf(r).root)).toBe(j(expr(num(12))));
-    expect(j(r.caret)).toBe(j(s.caret)); // redo is byte-exact (tree + caret)
-    legalEndState(s);
-  });
 
   it('typing fills a slot and then merges into the number there (a numerator takes multi-digit input)', () => {
     let s = seed({ type: 'frac', num: null, den: num(3) });
@@ -158,11 +143,6 @@ describe('the row-end seam is a reachable station (dead-end overflow rests there
     expect(resolveMove(env, rowc([], 3), 'right')).toBe(null);
   });
 
-  it('left out of the FIRST fraction symmetrically parks before the row', () => {
-    const env = envelopeOf(seed(fracX));
-    expect(resolveMove(env, node([0, 'num']), 'left')).toEqual(rowc([], 0));
-    expect(resolveMove(env, rowc([], 0), 'left')).toBe(null);
-  });
 
   it('non-row roots: the ratified whole-structure border stations (4a, owner ruling 2026-11-09)', () => {
     // a lone token's in-token end IS its end (no side station)

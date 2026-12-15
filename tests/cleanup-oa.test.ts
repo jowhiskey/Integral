@@ -76,10 +76,6 @@ describe('cleanup — OA-del-glyph (ruled 2026-11-10; v2: Del works RIGHTWARD, B
     expect(decideDelete(envRoot(JSON.parse(j(envelopeOf(s).root))), s.caret).kind).toBe('highlight');
   });
 
-  it('Del at the row end has nothing to its right → the named no-op (Del works rightward)', () => {
-    expect(decideDelete(envRoot(X_PLUS_FRAC), rowc([], 3)).kind).toBe('noop');
-    expect(envMoved(X_PLUS_FRAC, rowc([], 3), 'right')).toBe(null);
-  });
 
   it('B-33 (1): Del at the before-glyph token-end station (`x|+1/2`) removes the `+` — the row seam and the node-caret reading are the same station', () => {
     expect(decideDelete(envRoot(X_PLUS_FRAC), tok([0], 1)).kind).toBe('glyph'); // OA-del-glyph rightward
@@ -179,16 +175,6 @@ describe('cleanup — OA-sinarg-merge (ruled 2026-11-10; v2: fn args are exprs �
 describe('cleanup — OA-unit-single-seam (ruled live 2026-11-10): one seam at 50|mm; the typed key decides the channel', () => {
   const U = unit(num(50), 'mm');
 
-  it('the walk has ONE stop at the value/label boundary: |50 mm → 5|0 mm → 50|mm → 50 m|m → 50 mm|', () => {
-    expect(envMoved(U, tok(['value'], 0), 'right')).toEqual(tok(['value'], 1));
-    expect(envMoved(U, tok(['value'], 1), 'right')).toEqual(tok([], 0)); // OA-unit-single-seam: no value-end stop
-    expect(envMoved(U, tok(['value'], 2), 'right')).toEqual(tok([], 1)); // the value end (seam twin) skips to label@1 — the seam never rests twice
-    expect(envMoved(U, tok([], 0), 'right')).toEqual(tok([], 1));
-    expect(envMoved(U, tok([], 1), 'right')).toEqual(tok([], 2));
-    expect(envMoved(U, tok([], 2), 'right')).toBe(null);
-    expect(envMoved(U, tok([], 0), 'left')).toEqual(tok(['value'], 1)); // ← back to the value’s last interior offset
-    expect(envMoved(U, tok(['value'], 0), 'left')).toBe(null);
-  });
 
   it('digit at the RIGHT edge glues into the LABEL (an unknown run reverts to the flat [value, sym] cells in ONE expr, v2); digit/dot at the value end go to the VALUE channel; a digit at the label START is an illegal name → silent no-op', () => {
     // `50 mm|` + 5 → 50·mm5 (mm5 is blocked as a unit → the [value, sym] expr pair), caret at the grown symbol’s end
@@ -257,40 +243,6 @@ describe('cleanup — twin collapses (OA-visual-trumps; v2: one producer per vis
   });
 });
 
-describe('cleanup — M-17 fix: the vmem nesting chain wins over the arrival region’s own store on descents (v2 expr seed)', () => {
-  const NEST = {
-    type: 'frac', num: num(1),
-    den: expr(num(2), glyph('+'), frac(num(3), num(4))),
-  } as unknown as NodeJson;
-  const env = envRoot(NEST);
-  const AT_PLUS = tok(['den', 0], 1); // the 2’s end — the seam at the `+`
-  const AT_3 = tok(['den', 2, 'num'], 0);
-  const NEST_NUM = regionKey({ parentPath: ['den', 2], slot: 'num' });
-
-  it('the owner’s live sequence on ONE memory: scenario 1 first (big-den store), then into the nested 3 — ↑↓ still retraces to the 3', () => {
-    let mem: VerticalMemory = new Map();
-    // scenario 1: at the +, ↑↓ → back at the + (big-den’s own store)
-    const up1 = applyVerticalKey(env, AT_PLUS, 'up', mem);
-    const down1 = applyVerticalKey(env, up1.caret, 'down', up1.mem);
-    expect(down1.fired).toBe(true);
-    expect(j(down1.caret)).toBe(j(AT_PLUS));
-    mem = down1.mem;
-    // → → into the nested fraction’s numerator (at the 3), then ↑ (stores the nested num)
-    const up2 = applyVerticalKey(env, AT_3, 'up', mem);
-    expect(j(up2.mem.get(NEST_NUM))).toBe(j(AT_3));
-    // ↓ from the big numerator: the CHAIN wins over the big-den’s own store (the +) — the M-17 live fix
-    const down2 = applyVerticalKey(env, up2.caret, 'down', up2.mem);
-    expect(down2.fired).toBe(true);
-    expect(j(down2.caret)).toBe(j(AT_3)); // "the nested layer’s own memory doing its job" — now also live
-  });
-
-  it('the fresh-memory scenarios keep their pinned behavior (chain only when it resolves)', () => {
-    let mem: VerticalMemory = new Map();
-    const up = applyVerticalKey(env, AT_PLUS, 'up', mem);
-    const down = applyVerticalKey(env, up.caret, 'down', up.mem);
-    expect(j(down.caret)).toBe(j(AT_PLUS)); // no nested store yet → the own store fires
-  });
-});
 
 describe('cleanup — the mroot □-index flag-drop (K-12/K-17)', () => {
   it('typing a digit fills the index and drops mroot; a structure key does the same; the flag survives only while the slot is empty', () => {

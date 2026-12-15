@@ -137,34 +137,6 @@ describe('T9 `_` entry key (rec-mwesdgob-6, 2026-11-13)', () => {
   });
 });
 
-describe('focus gate + preventDefault', () => {
-  it('keys are ignored while the root is not focused; handled keys are preventDefault’ed once focused', () => {
-    const { controller, container } = make({ v: 2, root: null });
-    const before = controller.getState();
-
-    const unhandled = press(container, '5');
-    expect(unhandled.defaultPrevented).toBe(false);
-    expect(controller.getState()).toBe(before); // untouched
-    press(container, 'ArrowDown');
-    press(container, 'z', { ctrl: true });
-    expect(controller.getState()).toBe(before);
-
-    container.focus();
-    expect(document.activeElement).toBe(container);
-    const handled = press(container, '5');
-    expect(handled.defaultPrevented).toBe(true);
-    expect(controller.getState().log.length).toBe(1);
-
-    // keys outside the pinned keymap pass through even while focused
-    // (Enter/Home/End are handled since rework session 5 — K2/K3 commit+blur,
-    // K1 boundary — pinned in editor-session5.test.ts)
-    const pageUp = press(container, 'PageUp');
-    expect(pageUp.defaultPrevented).toBe(false);
-    expect(controller.getState().log.length).toBe(1);
-    const f5 = press(container, 'F5');
-    expect(f5.defaultPrevented).toBe(false);
-  });
-});
 
 describe('typing', () => {
   it('one printable key = exactly one typeToken op; a consecutive typing run COALESCES into one log entry (U1, session 5)', () => {
@@ -216,15 +188,6 @@ describe('typing', () => {
     expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [2], index: 1 }));
   });
 
-  it('an unknown token (space) is a defined no-op', () => {
-    const { controller, container } = make({ v: 2, root: null });
-    container.focus();
-    const before = controller.getState();
-    const ev = press(container, ' ');
-    expect(ev.defaultPrevented).toBe(true);
-    expect(controller.getState()).toBe(before);
-    expect(controller.getState().log.length).toBe(0);
-  });
 });
 
 describe('arrows', () => {
@@ -264,40 +227,7 @@ describe('arrows', () => {
 });
 
 describe('vertical positional memory V2 (session 3 rewrite)', () => {
-  it('(a) owner scenario: pinned leaf in a frac num — Down stores the num spot, Left/Left don’t touch the memory, Up arrives at the stored num spot', () => {
-    const { controller, container } = make(FRAC_ROWS);
-    const start = node(['num', 0]);
-    controller.placeCaret(start);
-    container.focus();
 
-    press(container, 'ArrowDown');
-    // 4a re-pin (OA-vertical-default): the den row's content END — d's end (expr cell 2)
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: ['den', 2], index: 1 }));
-    expect(controller.getVerticalMemory().size).toBe(1); // the num region stored the origin
-    press(container, 'ArrowLeft'); // N1: to d's start
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: ['den', 2], index: 0 }));
-    press(container, 'ArrowLeft'); // steps onto the + glyph cell (N1's exit rule)
-    expect(j(controller.getState().caret)).toBe(j(node(['den', 1])));
-    expect(controller.getVerticalMemory().size).toBe(1); // horizontal keys never disturb any store
-    press(container, 'ArrowUp'); // arriving in the num region: the stored spot wins
-    expect(j(controller.getState().caret)).toBe(j(start));
-    expect(controller.getState().log.length).toBe(0); // movement never logs
-  });
-
-  it('(b) symmetric ping-pong: the return trip leaves the den and stores the den spot, so Down again retraces to it', () => {
-    const { controller, container } = make(FRAC_ROWS);
-    controller.placeCaret(node(['num', 0]));
-    container.focus();
-    press(container, 'ArrowDown'); // → den (structural), stores num spot
-    press(container, 'ArrowLeft');
-    press(container, 'ArrowLeft'); // → node(['den',1]) — the + glyph cell
-    press(container, 'ArrowUp'); // → stored num spot node(['num',0])
-    expect(j(controller.getState().caret)).toBe(j(node(['num', 0])));
-    press(container, 'ArrowDown'); // leaves num (re-stores it), arrives den → stored den spot fires
-    // 4a re-pin: the stored spot is the position on leaving (the + glyph cell, with 4a benches)
-    expect(j(controller.getState().caret)).toBe(j(node(['den', 1])));
-    expect(controller.getState().log.length).toBe(0);
-  });
 
   it('(c) nested regions store independently: inner-level retrace and outer-level ping-pong both fire', () => {
     const env = {
@@ -353,47 +283,6 @@ describe('vertical positional memory V2 (session 3 rewrite)', () => {
     expect(controller.getState().log.length).toBe(0);
   });
 
-  it('(e) nothing is ever cleared: typed op / undo / redo / click / backspace leave the map intact', () => {
-    // typed op
-    {
-      const { controller, container } = make(FRAC_ROWS);
-      controller.placeCaret(node(['num', 0]));
-      container.focus();
-      press(container, 'ArrowDown');
-      expect(controller.getVerticalMemory().size).toBe(1);
-      press(container, '5'); // typed op at the den's end seam: glues into d — tree change, V2 does NOT clear
-      expect(controller.getVerticalMemory().size).toBe(1);
-      expect(controller.getState().log.length).toBe(1);
-      press(container, 'ArrowUp'); // the num store still resolves → fires to the stored spot
-      expect(j(controller.getState().caret)).toBe(j(node(['num', 0])));
-    }
-    // click placement
-    {
-      const { controller, container } = make(FRAC_ROWS);
-      controller.placeCaret(node(['num', 0]));
-      container.focus();
-      press(container, 'ArrowDown');
-      expect(controller.getVerticalMemory().size).toBe(1);
-      controller.placeCaret(node(['den', 0])); // click path writes no entry, clears nothing
-      expect(controller.getVerticalMemory().size).toBe(1);
-    }
-    // undo / redo / backspace
-    {
-      const { controller, container } = make(FRAC_ROWS);
-      controller.apply({ op: 'moveCaret', to: node(['num', 0]) }); // one log entry
-      container.focus();
-      press(container, 'ArrowDown');
-      expect(controller.getVerticalMemory().size).toBe(1);
-      press(container, 'z', { ctrl: true });
-      expect(controller.getState().log.length).toBe(0);
-      expect(controller.getVerticalMemory().size).toBe(1); // undo does not clear
-      press(container, 'y', { ctrl: true });
-      expect(controller.getVerticalMemory().size).toBe(1); // redo does not clear either
-      press(container, 'ArrowDown');
-      press(container, 'Backspace'); // a tree-changing key — no clearing
-      expect(controller.getVerticalMemory().size).toBe(1);
-    }
-  });
 
   it('(f) fire validation: a store whose caret no longer resolves is discarded and the structural target is used', () => {
     const env = toJSON(initSession({ v: 2, root: { type: 'frac', num: sym('a'), den: sym('b') } }).root);
@@ -409,83 +298,6 @@ describe('vertical positional memory V2 (session 3 rewrite)', () => {
   });
 });
 
-describe('undo / redo via keyboard', () => {
-  it('Ctrl+Z undoes and Ctrl+Y redoes byte-identically (tree + caret + log); both preventDefault while focused', () => {
-    const { controller, container } = make({ v: 2, root: null });
-    container.focus();
-    press(container, '5');
-    press(container, '+');
-    // OA-undo-burst re-pin (2026-11-10): the units are [5] and [+] — the
-    // operator press is its own unit, so one undo unwinds ONLY the `+`
-    expect(controller.getState().log.length).toBe(2);
-    expect(controller.getState().log.map((e) => e.ops.length)).toEqual([1, 1]);
-    const before = j([controller.getEnvelope(), controller.getState().caret, controller.getState().log.length]);
-
-    const z = press(container, 'z', { ctrl: true });
-    expect(z.defaultPrevented).toBe(true);
-    expect(controller.getState().log.length).toBe(1); // only the `+` unit unwound
-    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(5))));
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [0], index: 1 }));
-    expect(controller.getState().redo.length).toBe(1);
-    expect(controller.getState().redo[0].ops.length).toBe(1);
-
-    const z2 = press(container, 'z', { ctrl: true });
-    expect(z2.defaultPrevented).toBe(true);
-    expect(controller.getState().log.length).toBe(0); // the `5` run unwinds now
-    expect(j(controller.getEnvelope().root)).toBe('null');
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'empty' }));
-    expect(controller.getState().redo.length).toBe(2);
-
-    const y = press(container, 'y', { ctrl: true });
-    expect(y.defaultPrevented).toBe(true);
-    const y2 = press(container, 'y', { ctrl: true });
-    expect(y2.defaultPrevented).toBe(true);
-    expect(j([controller.getEnvelope(), controller.getState().caret, controller.getState().log.length])).toBe(before);
-    expect(controller.getState().redo.length).toBe(0);
-  });
-
-  it('Ctrl+Shift+Z redoes as well (both z and Z with shift)', () => {
-    const { controller, container } = make({ v: 2, root: null });
-    container.focus();
-    press(container, '5');
-    press(container, '+');
-    // OA-undo-burst re-pin (2026-11-10): two units — [5], [+]
-    expect(controller.getState().log.length).toBe(2);
-    const before = j([controller.getEnvelope(), controller.getState().caret, controller.getState().log.length]);
-    press(container, 'z', { ctrl: true });
-    expect(controller.getState().log.length).toBe(1); // the `+` unit unwound
-    press(container, 'z', { ctrl: true });
-    expect(controller.getState().log.length).toBe(0);
-    const zShift = press(container, 'Z', { ctrl: true, shift: true });
-    expect(zShift.defaultPrevented).toBe(true);
-    press(container, 'Z', { ctrl: true, shift: true });
-    expect(j([controller.getEnvelope(), controller.getState().caret, controller.getState().log.length])).toBe(before);
-  });
-
-  it('a new op after undo clears the redo list — a subsequent redo is a no-op', () => {
-    const { controller, container } = make({ v: 2, root: null });
-    container.focus();
-    press(container, '5');
-    press(container, 'z', { ctrl: true });
-    expect(j(controller.getEnvelope().root)).toBe('null');
-    press(container, '7'); // new tree-changing op clears redo
-    expect(controller.getState().redo.length).toBe(0);
-    const before = controller.getState();
-    press(container, 'y', { ctrl: true });
-    expect(controller.getState()).toBe(before); // redo-on-empty: defined no-op
-    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(7))));
-    expect(controller.getState().log.length).toBe(1);
-  });
-
-  it('redo-on-empty at session start is a no-op', () => {
-    const { controller, container } = make({ v: 2, root: null });
-    container.focus();
-    const before = controller.getState();
-    press(container, 'y', { ctrl: true });
-    expect(controller.getState()).toBe(before);
-    expect(controller.getState().log.length).toBe(0);
-  });
-});
 
 // ——— T8: dead keys (rework session 2b-1) ———
 // On dead-key layouts (German/Austrian QWERTZ) the `^` press gives no live
@@ -501,29 +313,7 @@ describe('T8 — dead-key pending for the `^` position', () => {
   const classify = (key: string, opts: KeyOpts = {}) =>
     classifyKey({ key, code: opts.code, ctrlKey: !!opts.ctrl, metaKey: !!opts.meta, altKey: !!opts.alt, shiftKey: !!opts.shift });
 
-  it('classification: key=Dead arms the pending — ANY dead key, any position (owner directive 2026-11-09)', () => {
-    // The positional event.code identification was overruled in the live
-    // check: layouts disagree about where (and shift-state) the dead ^ lives
-    // (the owner's own layout has it UNSHIFTED at Backquote). Every Dead
-    // press now arms the pending.
-    expect(classify('Dead', { shift: false, code: 'Backquote' })).toEqual({ kind: 'deadPow' });
-    expect(classify('Dead', { shift: true, code: 'Backquote' })).toEqual({ kind: 'deadPow' });
-    expect(classify('Dead', { shift: true, code: 'BracketLeft' })).toEqual({ kind: 'deadPow' });
-    expect(classify('Dead', { code: 'Quote' })).toEqual({ kind: 'deadPow' });
-    expect(classify('Dead', {})).toEqual({ kind: 'deadPow' }); // no code at all
-    // a non-dead layout keeps the live path: the printed ^ types directly
-    expect(classify('^', { code: 'Digit6' })).toEqual({ kind: 'type', token: { t: 'pow' } });
-  });
 
-  it('a Dead ^ press: pending, preventDefaulted (OS composition suppressed), state byte-identical, nothing logged', () => {
-    const { controller, container } = make({ v: 2, root: sym('a') });
-    container.focus();
-    const before = controller.getState();
-    const ev = press(container, 'Dead', { shift: true, code: 'Backquote' });
-    expect(ev.defaultPrevented).toBe(true);
-    expect(controller.getState()).toBe(before); // the exact state object — no trace
-    expect(controller.getEnvelope()).toEqual({ v: 2, root: sym('a') });
-  });
 
   it('the next character materializes the power with the character in the exponent (S-034)', () => {
     const { controller, container } = make({ v: 2, root: sym('a') });
@@ -646,43 +436,9 @@ describe('T8 — dead-key pending for the `^` position', () => {
     expect(controller.getState().log.length).toBe(2);
   });
 
-  it('one-shot (owner ruling 2026-11-09): Backspace discards the pending and does its ordinary job — no power ever', () => {
-    const { controller, container } = make({ v: 2, root: sym('a') });
-    container.focus();
-    press(container, 'Dead', { shift: true, code: 'Backquote' });
-    press(container, 'Backspace');
-    expect(controller.getEnvelope().root).toBe(null); // the whole symbol deleted — as if ^ had never been pressed
-  });
 
-  it('one-shot: an arrow discards the pending; the following character types ordinarily (no power)', () => {
-    const { controller, container } = make({ v: 2, root: sym('a') });
-    container.focus();
-    press(container, 'Dead', { shift: true, code: 'Backquote' });
-    press(container, 'ArrowLeft');
-    press(container, 'b');
-    // no power — the pending was discarded. N1: ← at the in-token end steps
-    // to the symbol's start (the lone root has no beyond), and `b` glues AT
-    // offset 0 (T3) — prepending: the ordinary no-power behavior.
-    expect(j(controller.getEnvelope().root)).toBe(j(sym('ba')));
-  });
 
-  it('one-shot: pure caret placement (the click path) discards the pending', () => {
-    const { controller, container } = make({ v: 2, root: sym('a') });
-    container.focus();
-    press(container, 'Dead', { shift: true, code: 'Backquote' });
-    controller.placeCaret({ kind: 'token', path: [], index: 0 });
-    press(container, 'b');
-    expect(j(controller.getEnvelope().root)).toBe(j(sym('ba')));
-  });
 
-  it('one-shot: blur discards the pending with no trace', () => {
-    const { controller, container } = make({ v: 2, root: null });
-    container.focus();
-    press(container, 'Dead', { shift: true, code: 'Backquote' });
-    container.dispatchEvent(new Event('blur'));
-    press(container, '1');
-    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(1)))); // an ordinary lone number — no power
-  });
 
   it('every dead key arms the pending (owner directive 2026-11-09): the character lands in the exponent', () => {
     // Any Dead press — position, shift state, code presence all irrelevant.

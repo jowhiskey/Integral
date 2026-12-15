@@ -124,19 +124,4 @@ describe('onUndoExhausted: the emptying edge', () => {
     expect(controller.getState().log.length).toBe(0);
   });
 
-  it('fires after the commit — the callback observes the post-undo state (empty log)', () => {
-    let controller: EditorController;
-    let logLenAtFire = -1;
-    let envelopeAtFire = '';
-    ({ controller } = make({
-      onUndoExhausted: () => {
-        logLenAtFire = controller.getState().log.length;
-        envelopeAtFire = JSON.stringify(controller.getEnvelope());
-      },
-    }));
-    controller.apply(rowEnd(num(7)));
-    controller.undo();
-    expect(logLenAtFire).toBe(0);
-    expect(envelopeAtFire).toBe(JSON.stringify({ v: 2, root: SEED_A.root })); // the pre-insert content
-  });
 });

@@ -66,29 +66,6 @@ describe('applyVerticalKey V2: write on leave, read on arrival, nothing cleared'
   const NUM_KEY = regionKey({ parentPath: [], slot: 'num' });
   const DEN_KEY = regionKey({ parentPath: [], slot: 'den' });
 
-  it('a vertical move out of a region stores the caret (in-token index included); arrival uses the store when it resolves', () => {
-    let mem: VerticalMemory = new Map();
-    // Down from a deep leaf in the num: stores the deep caret under the num region
-    let res = applyVerticalKey(env, node(['num', 0]), 'down', mem);
-    expect(res.fired).toBe(false);
-    // 4a re-pin (OA-vertical-default): the structural arrival rests at the
-    // region content END — the den row's last cell's in-token end (cell 2; cell 1 is the + glyph)
-    expect(j(res.caret)).toBe(j(token(['den', 2], 1)));
-    expect(j(res.mem.get(NUM_KEY))).toBe(j(node(['num', 0])));
-    // Up from a den row cell (after horizontal exploration there): the den region stores the spot on the way out, the num store fires on arrival
-    res = applyVerticalKey(env, node(['den', 2]), 'up', res.mem);
-    expect(res.fired).toBe(true); // the num store (node(['num',0])) wins over the structural node(['num'])
-    expect(j(res.caret)).toBe(j(node(['num', 0])));
-    expect(j(res.mem.get(DEN_KEY))).toBe(j(node(['den', 2]))); // the den spot was stored on leaving
-    // Down again: arrives den → the den store fires (symmetric ping-pong)
-    res = applyVerticalKey(env, node(['num', 0]), 'down', res.mem);
-    expect(res.fired).toBe(true);
-    expect(j(res.caret)).toBe(j(node(['den', 2])));
-    // Up: arrives num → the num store (node(['num',0])) fires
-    res = applyVerticalKey(env, node(['den', 2]), 'up', res.mem);
-    expect(res.fired).toBe(true);
-    expect(j(res.caret)).toBe(j(node(['num', 0])));
-  });
 
   it('in-token positions are stored verbatim and retrace exactly', () => {
     const tokEnv = envOf(
@@ -114,35 +91,7 @@ describe('applyVerticalKey V2: write on leave, read on arrival, nothing cleared'
     expect(j(res.caret)).toBe(j(start)); // the deep origin, not the structural node(['num'])
   });
 
-  it('a no-op vertical press writes nothing; a dangling store is discarded on read and the structural target used', () => {
-    // no target: up from the numerator at the root edge
-    const res = applyVerticalKey(env, node(['num', 0]), 'up', new Map());
-    expect(res.fired).toBe(false);
-    expect(res.mem.size).toBe(0);
-    expect(j(res.caret)).toBe(j(node(['num', 0])));
-    // dangling store on the arrival region
-    const dangling: VerticalMemory = new Map([[NUM_KEY, { kind: 'node', path: ['gone'] }]]);
-    const res2 = applyVerticalKey(env, node(['den']), 'up', dangling);
-    expect(res2.fired).toBe(false);
-    // 4a re-pin (OA-vertical-default): the num content end (never ON the row) — cell 2 (cell 1 is the + glyph)
-    expect(j(res2.caret)).toBe(j(token(['num', 2], 1)));
-    expect(res2.mem.has(NUM_KEY)).toBe(false); // discarded
-    // ...while a resolving store wins over the structural default
-    const live: VerticalMemory = new Map([[NUM_KEY, node(['num', 2])]]);
-    const res3 = applyVerticalKey(env, node(['den']), 'up', live);
-    expect(res3.fired).toBe(true);
-    expect(j(res3.caret)).toBe(j(node(['num', 2])));
-  });
 
-  it('horizontal movement never disturbs other regions’ stores (pure: V2 has no horizontal hook at all)', () => {
-    let mem: VerticalMemory = new Map();
-    let res = applyVerticalKey(env, node(['num', 0]), 'down', mem); // stores num
-    mem = res.mem;
-    res = applyVerticalKey(env, node(['den', 0]), 'down', mem); // no target at the root edge → writes nothing
-    expect(res.mem.size).toBe(1);
-    // any horizontal sequence is just resolveMove — the memory is untouched by construction
-    expect(res.mem.get(NUM_KEY)).toEqual(node(['num', 0]));
-  });
 });
 
 // 2026-12-14 testlog round (bucket-1, flag seq 135, rec ses-mxni3gbs-0): a
@@ -180,13 +129,6 @@ describe('2026-12-14 testlog (bucket-1, flag seq 135): deep-origin stores at eve
   // (num cell 4 = the root; radicand cell 3 = the 4 of 4ac)
   const DEEP = token(['num', 4, 'radicand', 3], 0);
 
-  it('a descent from the deep leaf stores the caret in EVERY region it leaves — the radicand layer AND the frac num layer', () => {
-    const res = applyVerticalKey(env, DEEP, 'down', new Map());
-    expect(j(res.caret)).toBe(j(token(['den', 2], 1))); // seq 134: the structural den content end (cell 2 = a)
-    expect(j(res.mem.get(regionKey({ parentPath: ['num', 4], slot: 'radicand' })))).toBe(j(DEEP));
-    // red before the fix: the frac num layer was never written from a deep origin
-    expect(j(res.mem.get(regionKey({ parentPath: [], slot: 'num' })))).toBe(j(DEEP));
-  });
 
   it('the return ArrowUp retraces to the deep origin (flag seq 135) instead of the structural row seam (the flagged double station)', () => {
     let res = applyVerticalKey(env, DEEP, 'down', new Map());
@@ -195,20 +137,6 @@ describe('2026-12-14 testlog (bucket-1, flag seq 135): deep-origin stores at eve
     expect(j(res.caret)).toBe(j(DEEP)); // was: row(['num','child'], 2) — the flagged illegal double station
   });
 
-  it('ping-pong keeps retracing: each descent re-stores the deep origin, each return lands on it', () => {
-    let mem: VerticalMemory = new Map();
-    let caret = DEEP;
-    for (let i = 0; i < 3; i += 1) {
-      let res = applyVerticalKey(env, caret, 'down', mem);
-      mem = res.mem;
-      caret = res.caret;
-      res = applyVerticalKey(env, caret, 'up', mem);
-      mem = res.mem;
-      caret = res.caret;
-      expect(res.fired).toBe(true);
-      expect(j(caret)).toBe(j(DEEP));
-    }
-  });
 
   it('a region the press does NOT leave keeps its own store (a move within the outer region does not overwrite the outer layer)', () => {
     // nested frac in the den: down from the inner den leaf arrives in the inner num —

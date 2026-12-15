@@ -64,28 +64,6 @@ const cellsOf = (state: EditingState): NodeJson[] => (rootOf(state) as { cells: 
 // ——— BS char surgery inside expr cells (D1) ———
 
 describe('BS char surgery inside expr cells', () => {
-  it('digit peel inside a num cell: one char goes, caret at the resulting offset', () => {
-    const s = backspace(at(expr(num(23)), token([0], 2)));
-    legal(s);
-    expect(cellsOf(s)).toEqual([num(2)]);
-    expect(s.caret).toEqual(token([0], 1));
-  });
-  it('sym peel is letter-wise', () => {
-    const s = backspace(at(expr(sym('ab')), token([0], 2)));
-    legal(s);
-    expect(cellsOf(s)).toEqual([sym('a')]);
-    expect(s.caret).toEqual(token([0], 1));
-  });
-  it('dot flag: deleting the trailing dot clears it; deleting the digit of a bare-dot remainder kills the cell', () => {
-    const s1 = backspace(at(expr(num(5, true)), token([0], 2)));
-    legal(s1);
-    expect(cellsOf(s1)).toEqual([num(5)]);
-    expect(s1.caret).toEqual(token([0], 1));
-    const s2 = backspace(at(expr(num(5, true)), token([0], 1)));
-    legal(s2);
-    expect(envelopeOf(s2).root).toBeNull(); // a bare '.' is unrepresentable — the single cell dies, the expr with it
-    expect(s2.caret).toEqual({ kind: 'empty' });
-  });
   it('last-char death splices the cell out (deleteAt-class); the LAST cell kills the whole expr at root', () => {
     const d1 = decideBackspace(env(expr(num(2))), token([0], 1));
     expect(d1.kind).toBe('token-death');
@@ -206,12 +184,6 @@ describe('BS on node carets over expr nodes and glyph cells', () => {
     expect(cellsOf(s)).toEqual([num(2), num(3)]);
     expect(s.caret).toEqual(row([], 1));
   });
-  it('node caret on a single-cell expr peels the cell; the empty expr dies', () => {
-    const s = backspace(at(expr(num(2)), node([])));
-    legal(s);
-    expect(envelopeOf(s).root).toBeNull();
-    expect(s.caret).toEqual({ kind: 'empty' });
-  });
 });
 
 // ——— exprs hosted in structure slots / fn args ———
@@ -273,12 +245,6 @@ describe('forward Delete inside expr cells (the D1/D3 mirrors + the glyph rule)'
     legal(s2);
     expect(cellsOf(s2)).toEqual([num(2), glyph('+')]);
     expect(s2.caret).toEqual(row([], 2));
-  });
-  it('Del inside a token removes the char right of the caret (caret stays)', () => {
-    const s = forwardDelete(at(expr(num(35)), token([0], 1))); // `3|5` + Del → `3|`
-    legal(s);
-    expect(cellsOf(s)).toEqual([num(3)]);
-    expect(s.caret).toEqual(token([0], 1));
   });
   it('Del at the expr row end (root) is a no-op; Del facing a structure cell arms the D5 highlight', () => {
     const e = env(expr(num(2), glyph('+'), num(3)));

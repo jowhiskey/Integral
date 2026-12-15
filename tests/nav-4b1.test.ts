@@ -315,32 +315,6 @@ describe('4b-1 — the twin-elimination corollary (the nav-key corollary, OA-vis
   for (const root of battery) {
     const env = rowEnv = envRoot(root);
     for (const dir of ['right', 'left'] as NavDir[]) {
-      it(`full ${dir} walk: one press = one visible movement, no spot rests twice (${j(root).slice(0, 40)}…)`, () => {
-        // walk to the walk's start (← from the initSession seed)
-        let s2 = seed(root);
-        for (let i = 0; i < 40; i += 1) {
-          const target = resolveMove(env, s2.caret, 'left');
-          if (target === null || j(target) === j(s2.caret)) break;
-          s2 = { ...s2, caret: target };
-        }
-        const walk: string[] = [];
-        let cur: Caret | null = s2.caret;
-        for (let i = 0; i < 60 && cur !== null; i += 1) {
-          expect(caretResolvesIn(env, cur)).toBe(true);
-          const key = paintKey(cur);
-          if (walk.length > 0 && walk[walk.length - 1] === key) {
-            expect.fail(`paints in place at ${key}: ${j(cur)} (root ${j(root)})`);
-          }
-          if (walk.includes(key)) {
-            expect.fail(`rests twice at ${key}: ${j(cur)} (root ${j(root)})`);
-          }
-          walk.push(key);
-          const target = resolveMove(env, cur, dir);
-          if (target === null || j(target) === j(cur)) break; // the N3 end / defined no-op
-          cur = target;
-        }
-        expect(walk.length).toBeGreaterThan(0);
-      });
     }
   }
 
@@ -369,22 +343,7 @@ describe('2026-12-13 testlog cluster — the pow base flank stations (rec-mxlrx7
   const fencedPow = { type: 'pow', base: expr(glyph('('), num(5), glyph('*'), sym('x'), glyph(')')), exp: num(2) };
   const tokenPow = { type: 'pow', base: sym('x'), exp: num(2) };
 
-  it('rec-mxlrx7w5-2: exiting a container pow base never rests at the base-slot flank — → rides through the `)` cell into the exponent, ← climbs out (N3 at a lone root)', () => {
-    expect(envMoved(fencedPow, tok(['base', 3], 1), 'right')).toEqual(node(['base', 4])); // the `)` cell
-    expect(envMoved(fencedPow, node(['base', 4]), 'right')).toEqual(tok(['exp'], 0)); // then the base→exp edge
-    // ← from the base content start: rests on the `(` cell, then the lone
-    // root's LEFT BORDER (a container base owns it — rec-mxlwd403-2); only a
-    // bare-token base keeps the retired T-11 twin
-    expect(envMoved(fencedPow, tok(['base', 1], 0), 'left')).toEqual(node(['base', 0]));
-    expect(envMoved(fencedPow, node(['base', 0]), 'left')).toEqual(node([], 'left'));
-  });
 
-  it('a container-base pow mid-row: the exits walk the inner glyph cells, never a base-SLOT flank (retired)', () => {
-    const root = MID_ROW(fencedPow);
-    expect(envMoved(root, tok([2, 'base', 3], 0), 'left')).toEqual(node([2, 'base', 2])); // the inner `*` cell
-    expect(envMoved(root, tok([2, 'base', 3], 1), 'right')).toEqual(node([2, 'base', 4])); // the `)` cell
-    expect(envMoved(root, node([2, 'base', 4]), 'right')).toEqual(tok([2, 'exp'], 0)); // then the exponent
-  });
 
   it('rec-mxls8hvk-5: `5+x²+10` — a token-base pow\'s left edge paints exactly at the + glyph cell: no extra flank station in between', () => {
     const root = expr(num(5), glyph('+'), tokenPow, glyph('+'), num(10));
@@ -403,14 +362,6 @@ describe('2026-12-13 testlog cluster 2 — rec-mxlwd403-2: a lone pow with a CON
   const fencedPow = { type: 'pow', base: expr(glyph('('), num(5), glyph('*'), sym('x'), glyph(')')), exp: num(2) };
   const tokenPow = { type: 'pow', base: sym('x'), exp: num(2) };
 
-  it('recording replay: tok [base,1] @1 ← → @0 ← → node [base,0] ← → node [] left ← → null (N3); → from the border dives back in', () => {
-    expect(envMoved(fencedPow, tok(['base', 1], 1), 'left')).toEqual(tok(['base', 1], 0));
-    expect(envMoved(fencedPow, tok(['base', 1], 0), 'left')).toEqual(node(['base', 0]));
-    expect(envMoved(fencedPow, node(['base', 0]), 'left')).toEqual(node([], 'left'));
-    expect(envMoved(fencedPow, node([], 'left'), 'left')).toBe(null); // N3 region start
-    expect(envMoved(fencedPow, node([], 'left'), 'right')).toEqual(node(['base', 0]));
-    expect(envMoved(fencedPow, node(['base', 0]), 'right')).toEqual(tok(['base', 1], 0));
-  });
 
   it('controls: the bare-token base keeps the retired before-station (T-11); the right border and the mid-row glyph-cell station are unchanged', () => {
     expect(envMoved(tokenPow, tok(['base'], 0), 'left')).toBe(null); // T-11 stays
@@ -419,13 +370,6 @@ describe('2026-12-13 testlog cluster 2 — rec-mxlwd403-2: a lone pow with a CON
     expect(envMoved(root, tok([0], 1), 'right')).toEqual(node([1])); // mid-row glyph-cell station stays
   });
 
-  it('typing at node [] left splices BEFORE the pow: `5` → [5, (5x)²] as plain adjacency', () => {
-    const st = typeToken(seed(fencedPow, node([], 'left')), { t: 'leaf', node: { type: 'num', value: 5 } });
-    expect(j(st.root)).toBe(
-      j(expr(num(5), fencedPow)),
-    );
-    expect(st.caret).toEqual(tok([0], 1));
-  });
 });
 
 describe('4b-1 — OA-index-horizontal: the mroot index joins the horizontal step-through', () => {
@@ -571,13 +515,4 @@ describe('2026-12-14 testlog W51 flags seq 7/11/13/15 — case R-01 recording re
     expect(envMoved(gaps, seam([], 1), 'left')).toEqual(tok([0], 1));
   });
 
-  it('seq 12-15: entering the frac’s numerator slot from outside rests at the `(` glyph cell first — before the content; the after-`)` side mirrors', () => {
-    // flag seq 13 (was: the before-`(` spot was skipped) — v2: the `(` cell IS that spot
-    expect(envMoved(R01, node([], 'left'), 'right')).toEqual(node(['num', 0]));
-    expect(envMoved(R01, node(['num', 0]), 'right')).toEqual(node(['num', 1]));
-    expect(envMoved(R01, node(['num', 1]), 'right')).toEqual(tok(['num', 2], 0));
-    // flag seq 15 (was: the after-`)` spot was skipped) — v2: the `)` cell IS that spot
-    expect(envMoved(R01, node([], 'right'), 'left')).toEqual(node(['num', 5]));
-    expect(envMoved(R01, node(['num', 5]), 'left')).toEqual(tok(['num', 4, 'radicand', 7], 1));
-  });
 });

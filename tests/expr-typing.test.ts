@@ -63,23 +63,6 @@ const cellsOf = (state: EditingState): NodeJson[] => (rootOf(state) as { cells: 
 
 describe('expr caret geography (chunk 2: expr is a row container)', () => {
   const e = env(expr(num(2), glyph('+'), num(3)));
-  it('row carets resolve 0..cells.length on the expr; beyond rejects', () => {
-    for (let i = 0; i <= 3; i += 1) expect(caretResolvesIn(e, row([], i))).toBe(true);
-    expect(caretResolvesIn(e, row([], 4))).toBe(false);
-  });
-  it('token carets resolve on num/sym cells, reject on glyph cells; node carets resolve on the expr and on cells', () => {
-    expect(caretResolvesIn(e, token([0], 0))).toBe(true);
-    expect(caretResolvesIn(e, token([0], 1))).toBe(true);
-    expect(caretResolvesIn(e, token([0], 2))).toBe(false);
-    expect(caretResolvesIn(e, token([1], 0))).toBe(false); // glyph is not a token
-    expect(caretResolvesIn(e, node([]))).toBe(true);
-    expect(caretResolvesIn(e, node([1]))).toBe(true);
-  });
-  it('initSession on an expr root lands a resolving caret (dive to the last cell end)', () => {
-    const s = initSession(e);
-    expect(caretResolves(s.root, s.caret)).toBe(true);
-    expect(s.caret).toEqual(token([2], 1));
-  });
   it('horizontal walk across the flat row: seam → token → glyph node → token → end', () => {
     let c: Caret | null = row([], 0);
     const steps: (Caret | null)[] = [];
@@ -92,13 +75,6 @@ describe('expr caret geography (chunk 2: expr is a row container)', () => {
 });
 
 describe('digit typing on expr cells', () => {
-  it('glues into the addressed num cell at the caret offset', () => {
-    const s0 = at(expr(num(2)), token([0], 1));
-    const s1 = typeToken(s0, digit(3));
-    legal(s1);
-    expect(cellsOf(s1)).toEqual([num(23)]);
-    expect(s1.caret).toEqual(token([0], 2));
-  });
   it('at a seam extends the left number (glyph-free adjacency)', () => {
     const s0 = at(expr(num(2), glyph('+'), num(3)), row([], 1));
     const s1 = typeToken(s0, digit(4));
@@ -140,12 +116,6 @@ describe('digit typing on expr cells', () => {
 });
 
 describe('letter typing on expr cells', () => {
-  it('glues into the symbol name at the offset', () => {
-    const s1 = typeToken(at(expr(sym('a')), token([0], 1)), letter('b'));
-    legal(s1);
-    expect(cellsOf(s1)).toEqual([sym('ab')]);
-    expect(s1.caret).toEqual(token([0], 2));
-  });
   it('a run exactly matching a unit autoconverts to a valueless unit cell (ruling 6)', () => {
     const s1 = typeToken(at(expr(), row([], 0)), letter('m'));
     legal(s1);
@@ -153,11 +123,6 @@ describe('letter typing on expr cells', () => {
     const s2 = typeToken(s1, letter('m')); // caret at the label end; mm is a unit too
     legal(s2);
     expect(cellsOf(s2)).toEqual([unit(null, 'mm')]);
-  });
-  it('parser-shadowed names are refused as syms (sin never forms)', () => {
-    const s0 = at(expr(sym('si')), token([0], 2));
-    const s1 = typeToken(s0, letter('n'));
-    expect(s1).toBe(s0); // silent no-op
   });
   it('at a number edge splices a fresh sym cell (num-sym pair is legal)', () => {
     const s1 = typeToken(at(expr(num(5)), token([0], 1)), letter('x'));

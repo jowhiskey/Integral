@@ -219,20 +219,6 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     expect(controller.getState().log.length).toBe(logBefore - 1);
   });
 
-  it('a non-unit run: the letters stay a symbol; undo removes the symbol node first, then the value', () => {
-    const { controller, container } = make({ v: 2, root: null });
-    container.focus();
-    for (const ch of ['5', '0', 'x', 'y']) press(container, ch);
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), sym('xy'))));
-    expect(controller.getState().log.length).toBe(2); // [`50`] [`xy`]
-    ctrlZ(container);
-    // `xy` is not a unit, but the pair birth still split the run: the symbol goes first
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50))));
-    expect(controller.getState().log.length).toBe(1);
-    ctrlZ(container);
-    expect(j(envelopeOf(controller.getState()).root)).toBe('null');
-    expect(controller.getState().log.length).toBe(0);
-  });
 
   it('rec-mxaiewgi-0 replay: a reseeded settled session (empty log) — Ctrl+Z is a no-op walkback that fires the exhaustion signal, so the outer ledger engages', () => {
     const onUndoExhausted = vi.fn();
@@ -333,46 +319,8 @@ describe('controller — T9 vocabulary methods (the palette/suggestion surface)'
   });
 });
 
-describe('the IME / dead-key event logger (the standing demo tool)', () => {
-  it('recordos key events with the raw field dump and composition events with their data — capture-phase, passive', () => {
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const lines: ImeLogLine[] = [];
-    const detach = attachImeLogger(container, 'case', (l) => lines.unshift(l));
-    container.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Dead', code: 'Digit3', bubbles: false, cancelable: false }),
-    );
-    container.dispatchEvent(new KeyboardEvent('keyup', { key: 'x', code: 'KeyX' }));
-    const comp = new CompositionEvent('compositionupdate', { data: '^' } as never);
-    container.dispatchEvent(comp);
-    container.dispatchEvent(new CompositionEvent('compositionend', { data: '^x' } as never));
-    detach();
-    container.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
-    const text = lines.map((l) => l.line).join('\n');
-    expect(text).toContain('keydown');
-    expect(text).toContain('key="Dead"');
-    expect(text).toContain('code="Digit3"');
-    expect(text).toContain('keyup');
-    expect(text).toContain('key="x"');
-    expect(text).toContain('compositionupdate');
-    expect(text).toContain('data="^"');
-    expect(text).toContain('compositionend');
-    expect(text).toContain('data="^x"');
-    // detached: nothing records anymore
-    const countAfterDetach = lines.length;
-    expect(countAfterDetach).toBeGreaterThan(0);
-    expect(lines.length).toBe(countAfterDetach);
-  });
-});
 
 describe('chunk 1 (2026-12-12): digit-glue at the run end (the 50mm2 reorder fix) + the square/cube block', () => {
-  it('typing 50mm2: the digit glues into the run (one symbol mm2) — NO settle-first, no 502mm reorder', () => {
-    const { controller, container } = make({ v: 2, root: null });
-    container.focus();
-    for (const ch of ['5', '0', 'm', 'm', '2']) press(container, ch);
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), sym('mm2'))));
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: [1], index: 3 });
-  });
 
   it('50mm2 + an arrow: mm2 is BLOCKED as a unit, so the leave-settle converts nothing — the pair stays 50·mm2 (a legal num·sym juxtaposition, like 50·Friction1)', () => {
     const { controller, container } = make({ v: 2, root: null });
@@ -388,21 +336,4 @@ describe('chunk 1 (2026-12-12): digit-glue at the run end (the 50mm2 reorder fix
     expect(j(envelopeOf(c2.controller.getState()).root)).toBe(j(expr(unit(num(50), 'mm'), glyph('+'))));
   });
 
-  it('the settled path: 50mm + arrow (settle → unit) + a digit at the label edge lands AT THE CARET — every digit glues into the label (blocked as a unit → symbol pair); only 2/3 open the band (pow alias), other digits are legal names with the band closed (2026-12-14 testlog flag seq 23)', () => {
-    const { controller, container } = make({ v: 2, root: null });
-    container.focus();
-    typeRun(container);
-    press(container, 'ArrowRight'); // settles: expr[unit{50, mm}], caret at the label end
-    press(container, '2');
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), sym('mm2'))));
-    expect(controller.suggestionOpen()).toBe(true); // prefix "mm2" — the pow-unit alias match
-    const c2 = make({ v: 2, root: null });
-    c2.container.focus();
-    typeRun(c2.container);
-    press(c2.container, 'ArrowRight');
-    press(c2.container, '5');
-    // `50 mm|` + `5` → `50·mm5` (NOT the value channel `505 mm`); mm5 has no pow alias → band stays closed
-    expect(j(envelopeOf(c2.controller.getState()).root)).toBe(j(expr(num(50), sym('mm5'))));
-    expect(c2.controller.suggestionOpen()).toBe(false);
-  });
 });

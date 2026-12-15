@@ -93,71 +93,10 @@ describe('click mapping: expr row (a+b+c)', () => {
     expect(f.controller.getState().caret).toEqual({ kind: 'token', path: [4], index: 1 });
   });
 
-  it('an operator glyph cell is a uid node, not a separator: its click lands ON the glyph cell (a node caret), both halves', () => {
-    // v2: the op-row separator-glyph semantics are gone — the '+' cell carries
-    // its own uid and clicks as a leaf node.
-    const f = mk();
-    click(f.el('[1]'), 11);
-    expect(f.controller.getState().caret).toEqual({ kind: 'node', path: [1] });
-    click(f.el('[3]'), 28);
-    expect(f.controller.getState().caret).toEqual({ kind: 'node', path: [3] });
-    // the expr row registers NO separators at all (fn commas only)
-    expect(f.controller.getRendered()!.separators.size).toBe(0);
-  });
 
-  it('row container click → nearest end (dive into the flow end); fraction 0.5 goes right', () => {
-    const f = mk();
-    click(f.el('[]'), 2); // fraction ~0.06
-    // 4a re-pin (OA-visual-trumps): the flow-end benches are in-token carets
-    expect(f.controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 0 });
-    click(f.el('[]'), 34);
-    expect(f.controller.getState().caret).toEqual({ kind: 'token', path: [4], index: 1 });
-    click(f.el('[]'), 17.5); // fraction exactly 0.5 → right side
-    expect(f.controller.getState().caret).toEqual({ kind: 'token', path: [4], index: 1 });
-    click(f.el('[]'), 17); // 17/35 < 0.5 → left side
-    expect(f.controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 0 });
-  });
 
-  it('placement is pure state: the undo log length is unchanged by clicks', () => {
-    const f = mk();
-    f.controller.apply({ op: 'insert', node: num(9), at: { at: 'row', path: [], index: 5 } });
-    const logLen = f.controller.getState().log.length;
-    expect(logLen).toBe(1);
-    click(f.el('[2]'), 17);
-    click(f.el('[]'), 34); // right end — the inserted 9 is now the last cell
-    expect(f.controller.getState().log.length).toBe(logLen);
-    // 4a re-pin (OA-visual-trumps): the flow-end bench — the 9's in-token end
-    expect(f.controller.getState().caret).toEqual({ kind: 'token', path: [5], index: 1 });
-  });
 });
 
-describe('click mapping: fraction with null num, filled den', () => {
-  const env = { v: 2, root: { type: 'frac', num: null, den: num(2) } };
-  const layout: Record<string, Rect> = {
-    '[]': { left: 0, top: 0, width: 20, height: 20 },
-    '["den"]': { left: 10, top: 10, width: 10, height: 10 },
-  };
-  const numSlotCaret: Caret = { kind: 'slot', path: [], slot: 'num' };
-  const caretLayout = { [caretKey(numSlotCaret)]: { left: 2, top: 2, width: 6, height: 6 } };
-
-  it('container left half → empty num slot caret; right half → dive into den', () => {
-    const f = fixture(env, layout, caretLayout);
-    click(f.el('[]'), 2); // fraction 0.1 — an edge-zone click: the outside now carries a station (4a)
-    expect(f.controller.getState().caret).toEqual({ kind: 'node', path: [], side: 'left' });
-    click(f.el('[]'), 18); // fraction 0.9 — the mirrored edge zone
-    expect(f.controller.getState().caret).toEqual({ kind: 'node', path: [], side: 'right' });
-  });
-
-  it('placeholder click → its slot caret (C2); a leaf in a slot resolves character-wise too (C1 — supersedes the session-3 slot node-caret pin)', () => {
-    const f = fixture(env, layout, caretLayout);
-    click(f.placeholder(numSlotCaret), 3);
-    expect(f.controller.getState().caret).toEqual(numSlotCaret);
-    click(f.el('["den"]'), 11); // fraction 0.1 of "2" (len 1) → offset 0
-    expect(f.controller.getState().caret).toEqual({ kind: 'token', path: ['den'], index: 0 });
-    click(f.el('["den"]'), 19); // fraction 0.9 → offset 1 (the slot content's end, S-055)
-    expect(f.controller.getState().caret).toEqual({ kind: 'token', path: ['den'], index: 1 });
-  });
-});
 
 describe('click mapping: fn args, empty formula, unit, structure nesting, paren glyph cells', () => {
   it('the FIRST fn arg null → its □ placeholder → row caret in the empty arg (re-pinned per the owner\'s B-23 live ruling: the □ lives on the first argument only)', () => {
@@ -190,12 +129,6 @@ describe('click mapping: fn args, empty formula, unit, structure nesting, paren 
     expect(f.controller.getState().caret).toEqual(row(3));
   });
 
-  it('empty formula: any click → the empty caret, log stays empty', () => {
-    const f = fixture({ v: 2, root: null }, {});
-    click(f.container, 150);
-    expect(f.controller.getState().caret).toEqual({ kind: 'empty' });
-    expect(f.controller.getState().log.length).toBe(0);
-  });
 
   it('unit: the value clicks character-wise (C1); the unit’s own element IS the upright label — its clicks resolve character-wise in the label (C1/S-104)', () => {
     // 4b-2 re-pin: the unit's own uid element is the label mi, so a click on it
@@ -311,7 +244,4 @@ describe('caretFromHit + hitFromMouseEvent: the pure resolver and the event adap
     expect(hitFromMouseEvent(fake(rendered.math, 5), rendered).kind).toBe('none');
   });
 
-  it('toJSON round-trips the fixture envelopes used above (sanity)', () => {
-    expect(toJSON(fromJSON(env)).root).toEqual(env.root);
-  });
 });

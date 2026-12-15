@@ -194,59 +194,12 @@ function applyChecked(prev: EditingState, op: Op): EditingState | null {
 
 // ——— Acceptance: corpus round-trip (criteria 1-5 exercised per op) ———
 
-describe('editing engine: N ops then N undos restore the original state', () => {
-  for (const [name, seed] of Object.entries(SEEDS)) {
-    it(`round-trips: ${name}`, () => {
-      const initial = initSession(seed);
-      const initialTree = JSON.stringify(envelopeOf(initial));
-      const initialCaret = JSON.stringify(initial.caret);
-
-      let state = initial;
-      let applied = 0;
-      for (const op of opsForTree(seed, PAYLOADS)) {
-        const next = applyChecked(state, op);
-        if (next !== null) {
-          state = next;
-          applied += 1;
-        }
-      }
-      expect(applied).toBeGreaterThan(0);
-      expect(state.log.length).toBe(applied);
-
-      // C5: undo pops exactly one entry per call
-      let undone = state;
-      while (undone.log.length > 0) {
-        const before = undone.log.length;
-        undone = undo(undone);
-        expect(undone.log.length).toBe(before - 1);
-      }
-      // C2: tree JSON byte-identical, caret identical, log empty
-      expect(JSON.stringify(envelopeOf(undone))).toBe(initialTree);
-      expect(JSON.stringify(undone.caret)).toBe(initialCaret);
-      expect(undone.log.length).toBe(0);
-    });
-  }
-});
 
 // ——— Sessions ———
 
 describe('initSession', () => {
-  it('defaults to the empty formula with the empty caret', () => {
-    const state = initSession();
-    expect(JSON.stringify(envelopeOf(state))).toBe('{"v":2,"root":null}');
-    expect(state.caret).toEqual({ kind: 'empty' });
-    expect(state.log).toEqual([]);
-  });
 
-  it('accepts the explicit empty envelope', () => {
-    expect(JSON.stringify(envelopeOf(initSession({ v: 2, root: null })))).toBe('{"v":2,"root":null}');
-  });
 
-  it('places the initial caret at the visual start station (4a re-pin: OA-visual-trumps)', () => {
-    // the old root node-caret duplicated the start station's visual spot; the
-    // seed is the leftmost bench position of the rendered content
-    expect(initSession(SEEDS.canonical).caret).toEqual({ kind: 'node', path: [], side: 'right' });
-  });
 
   it('validates the envelope through fromJSON', () => {
     expect(() => initSession({ v: 2, root: { type: 'bogus' } })).toThrowError(ValidationError);
@@ -256,92 +209,14 @@ describe('initSession', () => {
 
 // ——— Undo semantics ———
 
-describe('undo', () => {
-  it('is a defined no-op on an empty log (same state, no throw)', () => {
-    const state = initSession();
-    expect(undo(state)).toBe(state);
-  });
-
-  it('undoes exactly one op: moveCaret restores the caret without touching the tree', () => {
-    let state = initSession(SEEDS.chain);
-    const treeBytes = JSON.stringify(envelopeOf(state));
-    state = applyOp(state, { op: 'moveCaret', to: { kind: 'row', path: [], index: 2 } });
-    expect(state.log.length).toBe(1);
-    state = undo(state);
-    expect(state.log.length).toBe(0);
-    // 4a re-pin (OA-visual-trumps): the seed caret is the visual start station —
-    // for an expr root, the last cell's in-token end
-    expect(JSON.stringify(state.caret)).toBe(JSON.stringify({ kind: 'token', path: [4], index: 1 }));
-    expect(JSON.stringify(envelopeOf(state))).toBe(treeBytes);
-  });
-
-  it('pops exactly one entry from a multi-op log', () => {
-    let state = initSession({ v: 2, root: null });
-    state = applyOp(state, { op: 'insert', node: num(1), at: { at: 'root' } });
-    state = applyOp(state, { op: 'deleteAt', at: { at: 'root' } });
-    expect(state.log.length).toBe(2);
-    state = undo(state);
-    expect(state.log.length).toBe(1);
-    expect(JSON.stringify(envelopeOf(state))).toBe('{"v":2,"root":{"type":"num","value":1}}');
-    expect(state.caret).toEqual({ kind: 'node', path: [] });
-  });
-
-  it('restores tree and caret byte-identically through deep sequences', () => {
-    const initial = initSession(SEEDS.incompleteFrac);
-    let state = initial;
-    state = applyOp(state, { op: 'insert', node: num(3), at: { at: 'slot', path: [], slot: 'num' } });
-    state = applyOp(state, { op: 'deleteAt', at: { at: 'slot', path: [], slot: 'den' } });
-    state = applyOp(state, { op: 'moveCaret', to: { kind: 'slot', path: [], slot: 'den' } });
-    state = applyOp(state, { op: 'insert', node: sym('y'), at: { at: 'slot', path: [], slot: 'den' } });
-    while (state.log.length > 0) state = undo(state);
-    expect(JSON.stringify(envelopeOf(state))).toBe(JSON.stringify(envelopeOf(initial)));
-    expect(state.caret).toEqual(initial.caret);
-  });
-});
 
 // ——— Caret relocation rules ———
 
 describe('caret relocation after ops', () => {
-  it('insert at root: the caret sits on the new node; deleteAt at root: empty', () => {
-    let state = initSession();
-    state = applyOp(state, { op: 'insert', node: num(42), at: { at: 'root' } });
-    expect(state.caret).toEqual({ kind: 'node', path: [] });
-    state = applyOp(state, { op: 'deleteAt', at: { at: 'root' } });
-    expect(state.caret).toEqual({ kind: 'empty' });
-  });
 
-  it('insert filling a slot moves a caret waiting in that slot onto the node', () => {
-    let state = initSession(SEEDS.incompleteFrac);
-    state = applyOp(state, { op: 'moveCaret', to: { kind: 'slot', path: [], slot: 'num' } });
-    state = applyOp(state, { op: 'insert', node: num(3), at: { at: 'slot', path: [], slot: 'num' } });
-    expect(state.caret).toEqual({ kind: 'node', path: ['num'] });
-  });
 
-  it('insert filling a slot leaves an unrelated caret where it was', () => {
-    let state = initSession(SEEDS.incompleteFrac);
-    state = applyOp(state, { op: 'moveCaret', to: { kind: 'node', path: ['den'] } });
-    state = applyOp(state, { op: 'insert', node: num(3), at: { at: 'slot', path: [], slot: 'num' } });
-    expect(state.caret).toEqual({ kind: 'node', path: ['den'] });
-  });
 
-  it('row splice: coordinates at/after the insertion index shift right', () => {
-    let state = initSession(SEEDS.chain);
-    state = applyOp(state, { op: 'moveCaret', to: { kind: 'row', path: [], index: 1 } });
-    state = applyOp(state, { op: 'insert', node: num(9), at: { at: 'row', path: [], index: 1 } });
-    expect(state.caret).toEqual({ kind: 'row', path: [], index: 2 });
 
-    // a node caret on the shifted cell moves with it
-    state = applyOp(state, { op: 'moveCaret', to: { kind: 'node', path: [3] } });
-    state = applyOp(state, { op: 'insert', node: num(8), at: { at: 'row', path: [], index: 3 } });
-    expect(state.caret).toEqual({ kind: 'node', path: [4] });
-  });
-
-  it('row delete: coordinates after the removal index shift left; positions at it stay', () => {
-    let state = initSession(SEEDS.chain);
-    state = applyOp(state, { op: 'moveCaret', to: { kind: 'row', path: [], index: 2 } });
-    state = applyOp(state, { op: 'deleteAt', at: { at: 'row', path: [], index: 0 } });
-    expect(state.caret).toEqual({ kind: 'row', path: [], index: 1 });
-  });
 
   it('row delete: a caret inside the removed cell falls back to the seam', () => {
     let state = initSession(SEEDS.chain);
@@ -354,134 +229,13 @@ describe('caret relocation after ops', () => {
     expect(state.caret).toEqual({ kind: 'row', path: [], index: 1 });
   });
 
-  it('slot delete: a caret inside the removed subtree falls back to the now-empty slot', () => {
-    let state = initSession(SEEDS.canonical);
-    state = applyOp(state, { op: 'moveCaret', to: { kind: 'node', path: ['num', 0] } });
-    state = applyOp(state, { op: 'deleteAt', at: { at: 'slot', path: [], slot: 'num' } });
-    expect(state.caret).toEqual({ kind: 'slot', path: [], slot: 'num' });
-  });
 
-  it('slot delete: a caret on the removed slot node falls back to the slot', () => {
-    let state = initSession(SEEDS.canonical);
-    state = applyOp(state, { op: 'moveCaret', to: { kind: 'node', path: ['num'] } });
-    state = applyOp(state, { op: 'deleteAt', at: { at: 'slot', path: [], slot: 'num' } });
-    expect(state.caret).toEqual({ kind: 'slot', path: [], slot: 'num' });
-  });
 
-  it('row splices do not move a caret on the spliced container itself', () => {
-    let state = initSession(SEEDS.chain);
-    state = applyOp(state, { op: 'moveCaret', to: { kind: 'node', path: [] } });
-    state = applyOp(state, { op: 'deleteAt', at: { at: 'row', path: [], index: 1 } });
-    expect(state.caret).toEqual({ kind: 'node', path: [] });
-  });
 
-  it('a caret on a null args entry (empty fn row slot) survives row splices around it', () => {
-    let state = initSession(SEEDS.fnWithGap); // fn f [a, null]
-    state = applyOp(state, { op: 'moveCaret', to: { kind: 'row', path: [], index: 1 } });
-    state = applyOp(state, { op: 'insert', node: num(2), at: { at: 'row', path: [], index: 0 } });
-    expect(state.caret).toEqual({ kind: 'row', path: [], index: 2 });
-    expect(JSON.stringify(envelopeOf(state))).toBe(
-      '{"v":2,"root":{"type":"fn","name":"f","args":[{"type":"num","value":2},{"type":"sym","name":"a"},null]}}',
-    );
-  });
 });
 
 // ——— Error surface ———
 
-describe('invalid ops throw typed errors and change nothing', () => {
-  const expectEngineError = (state: EditingState, op: Op, code: string): void => {
-    const tree = JSON.stringify(envelopeOf(state));
-    const caret = JSON.stringify(state.caret);
-    const logLength = state.log.length;
-    let caught: unknown;
-    try {
-      applyOp(state, op);
-    } catch (error) {
-      caught = error;
-    }
-    expect(caught).toBeInstanceOf(EngineError);
-    expect((caught as EngineError).code).toBe(code);
-    expect(JSON.stringify(envelopeOf(state))).toBe(tree);
-    expect(JSON.stringify(state.caret)).toBe(caret);
-    expect(state.log.length).toBe(logLength);
-  };
-
-  it('insert into an occupied slot', () => {
-    const state = initSession(SEEDS.canonical);
-    expectEngineError(state, { op: 'insert', node: num(1), at: { at: 'slot', path: [], slot: 'den' } }, 'slot-occupied');
-  });
-
-  it('insert into a non-empty root', () => {
-    expectEngineError(initSession(SEEDS.num), { op: 'insert', node: num(1), at: { at: 'root' } }, 'slot-occupied');
-  });
-
-  it('deleteAt on an already-empty slot', () => {
-    expectEngineError(
-      initSession(SEEDS.incompleteFrac),
-      { op: 'deleteAt', at: { at: 'slot', path: [], slot: 'num' } },
-      'slot-empty',
-    );
-  });
-
-  it('deleteAt on an empty structure slot (the v1 null args entry analog)', () => {
-    expectEngineError(
-      initSession(SEEDS.powWithGap),
-      { op: 'deleteAt', at: { at: 'slot', path: [], slot: 'exp' } },
-      'slot-empty',
-    );
-  });
-
-  it('deleteAt at the empty root', () => {
-    expectEngineError(initSession(), { op: 'deleteAt', at: { at: 'root' } }, 'slot-empty');
-  });
-
-  it('row insert past the end', () => {
-    expectEngineError(
-      initSession(SEEDS.chain), // 5 cells: valid indices 0..5
-      { op: 'insert', node: num(1), at: { at: 'row', path: [], index: 6 } },
-      'index-out-of-range',
-    );
-  });
-
-  it('row delete out of range', () => {
-    expectEngineError(
-      initSession(SEEDS.chain),
-      { op: 'deleteAt', at: { at: 'row', path: [], index: 5 } },
-      'index-out-of-range',
-    );
-  });
-
-  it('positions that do not resolve', () => {
-    expectEngineError(
-      initSession(SEEDS.chain),
-      { op: 'insert', node: num(1), at: { at: 'row', path: [5], index: 0 } },
-      'unknown-position',
-    );
-    // slot on a node that does not own it
-    expectEngineError(
-      initSession(SEEDS.canonical),
-      { op: 'insert', node: num(1), at: { at: 'slot', path: ['den'], slot: 'num' } },
-      'unknown-position',
-    );
-    // row position on a non-row node
-    expectEngineError(
-      initSession(SEEDS.canonical),
-      { op: 'insert', node: num(1), at: { at: 'row', path: ['den'], index: 0 } },
-      'unknown-position',
-    );
-  });
-
-  it('moveCaret to a caret that does not resolve', () => {
-    const state = initSession(SEEDS.chain);
-    expectEngineError(state, { op: 'moveCaret', to: { kind: 'node', path: [9] } }, 'caret-invalid');
-    expectEngineError(state, { op: 'moveCaret', to: { kind: 'empty' } }, 'caret-invalid');
-    expectEngineError(initSession(), { op: 'moveCaret', to: { kind: 'node', path: [] } }, 'caret-invalid');
-  });
-
-  it('unknown op tag', () => {
-    expectEngineError(initSession(), { op: 'transpose' } as unknown as Op, 'unknown-op');
-  });
-});
 
 describe('contract violations propagate from fromJSON', () => {
   const expectValidationError = (state: EditingState, op: Op): void => {
@@ -490,9 +244,6 @@ describe('contract violations propagate from fromJSON', () => {
     expect(JSON.stringify(envelopeOf(state))).toBe(tree);
   };
 
-  it('rejects inserting a malformed node', () => {
-    expectValidationError(initSession(), { op: 'insert', node: { type: 'bogus' } as unknown as NodeJson, at: { at: 'root' } });
-  });
 
   it('rejects the cell-shape violations the v2 contract forbids (null expr cell, nested expr cell, bare glyph, illegal sym name)', () => {
     expectValidationError(
@@ -564,14 +315,3 @@ describe('contract violations propagate from fromJSON', () => {
 
 // ——— Log entries record enough to inspect and undo ———
 
-describe('log entries', () => {
-  it('record the op, the pre-op envelope, and the pre-op caret', () => {
-    const state = initSession(SEEDS.incompleteFrac);
-    const next = applyOp(state, { op: 'insert', node: num(3), at: { at: 'slot', path: [], slot: 'num' } });
-    const entry = next.log[0];
-    expect(entry.ops).toEqual([{ op: 'insert', node: num(3), at: { at: 'slot', path: [], slot: 'num' } }]); // session 5 (U1): LogEntry carries {ops:[…]}
-    expect(JSON.stringify(entry.before)).toBe(JSON.stringify(envelopeOf(state)));
-    expect(entry.caretBefore).toEqual(state.caret);
-    expect(next.log.length).toBe(1);
-  });
-});

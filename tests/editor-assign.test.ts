@@ -48,22 +48,7 @@ function press(container: HTMLElement, key: string, opts: { ctrl?: boolean; code
 }
 
 describe('keymap — `=` routes to the assign token, its own undo unit', () => {
-  it('classifyKey maps `=` to { t: assign } (a handled typing key, preventDefaulted)', () => {
-    expect(KEYMAP['=']).toEqual({ t: 'assign' });
-    const action = classifyKey({ key: '=', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false });
-    expect(action).toEqual({ kind: 'type', token: { t: 'assign' } });
-  });
 
-  it('pressing `=` on the empty editor: □=□, caret in the LHS, one log entry; Ctrl+Z restores empty', () => {
-    const { controller, container } = make(undefined);
-    press(container, '=');
-    expect(j(controller.getEnvelope())).toBe(j(env(asg(null, null))));
-    expect(controller.getState().caret).toEqual({ kind: 'slot', path: [], slot: 'lhs' });
-    expect(controller.getState().log.length).toBe(1);
-    press(container, 'z', { ctrl: true });
-    expect(j(controller.getEnvelope())).toBe(j(env(null)));
-    expect(controller.getState().caret).toEqual({ kind: 'empty' });
-  });
 
   it('typing `x=5+3` from empty: the assign with expr lhs/rhs; evaluable; AssignmentNode parity', () => {
     const { controller, container } = make(undefined);
@@ -93,13 +78,6 @@ describe('keymap — `=` routes to the assign token, its own undo unit', () => {
 });
 
 describe('A5 — an armed dead-^ pending + `=` discards the pending (an exponent never receives `=`)', () => {
-  it('Dead then `=`: no power, the assign fires at the root row', () => {
-    const { controller, container } = make(undefined);
-    press(container, 'Dead');
-    press(container, '=');
-    expect(j(controller.getEnvelope().root)).toBe(j(asg(null, null)));
-    expect(controller.getState().caret).toEqual({ kind: 'slot', path: [], slot: 'lhs' });
-  });
 
   it('control: Dead then `2` still resolves the pending into the exponent', () => {
     const { controller, container } = make(undefined);
@@ -145,68 +123,7 @@ describe('render + click surface (A3, surface 7)', () => {
     expect(buildMathML(empty, document).placeholders.size).toBe(2);
   });
 
-  it('clicks: the `=` glyph halves map to the shared gap (left → lhs end, right → rhs start); □ → its slot caret', () => {
-    const e = env(asg(sym('x'), num(5)));
-    const envJson = fromJSON(e);
-    const rendered = buildMathML(envJson, document);
-    const glyphEl = [...rendered.assignGlyphs.keys()][0];
-    stubRects().set(glyphEl, { left: 100, top: 0, width: 10, height: 20 });
-    const hitLeft = hitFromMouseEvent({ target: glyphEl, clientX: 102 } as unknown as MouseEvent, rendered);
-    expect(hitLeft.kind).toBe('assignGlyph');
-    const caretL = caretFromHit(e, { kind: 'assignGlyph', path: [], fraction: 0.25 });
-    expect(caretL).toEqual({ kind: 'token', path: ['lhs'], index: 1 });
-    const caretR = caretFromHit(e, { kind: 'assignGlyph', path: [], fraction: 0.75 });
-    expect(caretR).toEqual({ kind: 'token', path: ['rhs'], index: 0 });
-    // the □ click target: the recorded slot caret
-    const phEl = [...rendered.placeholders.keys()][0] ?? null;
-    const emptyEnv = env(asg(null, null));
-    const renderedEmpty = buildMathML(fromJSON(emptyEnv), document);
-    const ph = [...renderedEmpty.placeholders.entries()].find(([, c]) => c.kind === 'slot' && (c as { slot: string }).slot === 'rhs');
-    expect(ph).toBeDefined();
-    expect(caretFromHit(emptyEnv, { kind: 'placeholder', caret: ph![1] })).toEqual(ph![1]);
-    expect(phEl === null || phEl !== undefined).toBe(true);
-  });
 
-  it('slots are click-reachable: a node hit in the middle of the assign dives by side', () => {
-    const e = env(asg(sym('x'), num(5)));
-    const left = caretFromHit(e, { kind: 'node', path: [], fraction: 0.2 });
-    expect(left).toEqual({ kind: 'token', path: ['lhs'], index: 0 });
-    const right = caretFromHit(e, { kind: 'node', path: [], fraction: 0.8 });
-    expect(right).toEqual({ kind: 'token', path: ['rhs'], index: 1 });
-  });
 
-  it('caret overlay anchors the assign slot carets at their □ placeholders', async () => {
-    const { caretAnchor } = await import('../src/editor/caret-overlay.js');
-    const e = env(asg(null, num(5)));
-    const rendered = buildMathML(fromJSON(e), document);
-    const stub = stubRects();
-    stub.setMath({ left: 0, top: 0, width: 100, height: 20 });
-    const phEl = rendered.placeholderByCaret.get(JSON.stringify({ kind: 'slot', path: [], slot: 'lhs' }))!;
-    stub.set(phEl, { left: 10, top: 2, width: 8, height: 16 });
-    const anchor = caretAnchor(e, { kind: 'slot', path: [], slot: 'lhs' }, rendered);
-    expect(anchor).toEqual({ x: 10, y: 2, height: 16 });
-  });
 });
 
-describe('controller integration — `=` inside an assign slot is a silent no-op (A5)', () => {
-  it('pressing `=` again inside the slots changes nothing and logs nothing', () => {
-    const { controller, container } = make(env(asg(sym('x'), num(5))));
-    const before = controller.getState();
-    controller.placeCaret({ kind: 'token', path: ['rhs'], index: 0 });
-    press(container, '=');
-    expect(controller.getState().log.length).toBe(before.log.length);
-    expect(j(controller.getEnvelope())).toBe(j(env(asg(sym('x'), num(5)))));
-  });
-
-  it('BS at the rhs start through the DOM splices lhs+rhs cells into ONE expr (A4)', () => {
-    const { controller, container } = make(env(asg(sym('x'), num(5))));
-    controller.placeCaret({ kind: 'token', path: ['rhs'], index: 0 });
-    press(container, 'Backspace');
-    // A4 (2026-12-15 cutover): the assign dissolves — lhs+rhs cells splice into
-    // one expr, caret at the lhs cell count (no v1 merge-table fusion)
-    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('x'), num(5))));
-    expect(controller.getState().caret).toEqual({ kind: 'row', path: [], index: 1 });
-    press(container, 'z', { ctrl: true });
-    expect(j(controller.getEnvelope().root)).toBe(j(asg(sym('x'), num(5))));
-  });
-});

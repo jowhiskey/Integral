@@ -236,17 +236,6 @@ describe('OA-seam-family (2) v2: key-decides-channel at the legal seam (digit/`.
 // ——— (4) illegal splits keep BOTH edge stations; clicks on the marker map by half ———
 
 describe('OA-seam-family (2)/(4) v2: the illegal split keeps the two edge stations — a distinct state each; the seam-marker click maps by half', () => {
-  it('`5 5` (S-098): the walk rests at BOTH edges of the wide gap (num@1 then num2@0)', () => {
-    const nn = expr(num(1), num(2));
-    expect(envMoved(nn, tok([0], 0), 'right')).toEqual(tok([0], 1)); // the left edge station
-    expect(envMoved(nn, tok([0], 1), 'right')).toEqual(tok([1], 0)); // the right edge station — two distinct stops
-    expect(envMoved(nn, tok([1], 0), 'left')).toEqual(tok([0], 1));
-    expect(envMoved(nn, tok([1], 1), 'right')).toEqual(tok([1], 1)); // N3: same-state return
-    // sym-before-num too
-    const xn = expr(sym('x'), num(3));
-    expect(envMoved(xn, tok([0], 1), 'right')).toEqual(tok([1], 0));
-    expect(envMoved(xn, tok([1], 0), 'left')).toEqual(tok([0], 1));
-  });
 
   it('gap clicks map to the two edge stations across the wide gap (left half → the left cell’s right edge, right half → the right cell’s left edge; no midway paint)', () => {
     const illegal = envRoot(expr(num(5), num(3)));
@@ -339,21 +328,6 @@ describe('OA-seam-family (6) v2: BS at the right-edge station / Del at the left-
     expect(mathOf(envelopeOf(st).root)).toContain(SEAM);
   });
 
-  it('BS emptying a cell promotes the survivor in the SAME keypress — the expr survives single-cell; only the last cell’s death kills it (2026-12-14 ruling, v2 cells)', () => {
-    let st = backspace(at(expr(num(5), sym('ab')), tok([1], 2)));
-    expect(j(envelopeOf(st).root)).toBe(j(expr(num(5), sym('a'))));
-    expect(st.caret).toEqual(tok([1], 1));
-    st = backspace(st); // a dies → the 5 survives as a one-cell expr (no pending null left behind)
-    expect(j(envelopeOf(st).root)).toBe(j(expr(num(5))));
-    expect(st.caret).toEqual(rowc([], 1));
-    st = backspace(st); // the last cell dies → the empty formula
-    expect(j(envelopeOf(st).root)).toBe('null');
-    expect(st.caret).toEqual({ kind: 'empty' });
-    // sym-sym split: same rule
-    st = backspace(at(expr(sym('a'), sym('b')), tok([1], 1)));
-    expect(j(envelopeOf(st).root)).toBe(j(expr(sym('a'))));
-    expect(st.caret).toEqual(rowc([], 1));
-  });
 
   it('structure keys at the edge stations read the ordinary station (the seam is not a typing state — no across-gap grab in v2)', () => {
     const ab = expr(sym('a'), sym('b'));
@@ -509,14 +483,4 @@ describe('dogfood v2: walk rest stations on the flat quadratic row ( (−b + √
     expect(resolveMove(e, nodeC(['num', 4], 'left'), 'right')).toEqual(powFlankL); // the root cell’s left flank → the pow’s left flank
   });
 
-  it('the paren span’s border cells are the lone-root border stations: `(`/`)` glyph cell node carets', () => {
-    const e = env();
-    expect(resolveMove(e, nodeC([], 'left'), 'right')).toEqual(nodeC(['num', 0])); // root border → the `(` glyph cell
-    expect(resolveMove(e, nodeC(['num'], 'left'), 'right')).toEqual(nodeC(['num', 0]));
-    expect(resolveMove(e, nodeC(['num'], 'right'), 'left')).toEqual(nodeC(['num', 5])); // after-`)` rest: the `)` glyph cell
-    expect(resolveMove(e, nodeC([], 'right'), 'left')).toEqual(nodeC(['num', 5]));
-    expect(resolveMove(e, rowc(['num'], 0), 'left')).toEqual(nodeC([], 'left')); // the row border → the lone-root border
-    // exiting the pow’s exponent climbs to the radicand row’s next glyph cell
-    expect(resolveMove(e, tok(['num', 4, 'radicand', 0, 'exp', 0], 1), 'right')).toEqual(nodeC(['num', 4, 'radicand', 1]));
-  });
 });

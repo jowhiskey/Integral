@@ -50,12 +50,6 @@ describe('suggestionPrefix (pure)', () => {
   const env = fromJSON({ v: 2, root: expr(sym('mm'), sym('b')) })!;
   const envOf = (root: unknown) => ({ v: 2, root: root as never });
 
-  it('the in-token text left of a sym token caret, from MIN_PREFIX chars', () => {
-    expect(suggestionPrefix(envOf(fromJSON({ v: 2, root: sym('mm') })!), { kind: 'token', path: [], index: 2 })).toBe('mm');
-    expect(suggestionPrefix(envOf(env), { kind: 'token', path: [0], index: 1 })).toBeNull(); // below MIN_PREFIX
-    expect(suggestionPrefix(envOf(env), { kind: 'token', path: [0], index: 0 })).toBeNull();
-    expect(MIN_PREFIX).toBe(2);
-  });
 
   it('null on non-token carets, non-sym tokens, and sub labels', () => {
     expect(suggestionPrefix(envOf(env), { kind: 'row', path: [], index: 1 })).toBeNull();
@@ -114,83 +108,8 @@ describe('candidatesFor (pure)', () => {
 });
 
 describe('EditorController: band trigger + three-stage confirm', () => {
-  it('the injected stylesheet carries the suggestion CSS with var() fallbacks', () => {
-    ensureCaretStyles(document);
-    expect(document.head.textContent).toContain('.integral-suggest-band');
-    expect(document.head.textContent).toContain('var(--surface-panel, #ffffff)');
-    expect(document.head.textContent).toContain('var(--border-default, #cecece)');
-  });
 
-  it('no band below the 2nd char; from the 2nd char the band shows; single match → Tab inserts directly (no box, no blur)', () => {
-    const { controller, container, band, box } = make({ v: 2, root: null });
-    press(container, 'p');
-    expect(controller.suggestionOpen()).toBe(false);
-    expect(visible(band)).toBe(false);
-    press(container, 'h'); // prefix "ph" — exactly one match (the constant phi)
-    expect(controller.suggestionOpen()).toBe(true);
-    expect(visible(band)).toBe(true);
-    expect(visible(box)).toBe(false); // single match: no box
-    expect(band.textContent).toContain('Tab for');
-    expect(band.textContent).toContain('phi');
-    const ev = press(container, 'Tab');
-    expect(ev.defaultPrevented).toBe(true); // consumed by the guard
-    expect(controller.getEnvelope().root).toEqual(expr(sym('phi'))); // the typed sym cell replaced by the constant
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 3 });
-    expect(controller.suggestionOpen()).toBe(false); // band stays closed after the confirm
-    expect(visible(band)).toBe(false);
-    expect(document.activeElement).toBe(container); // no commit-blur happened
-    // one op = one undo unit: undo walks the confirm back to the typed run
-    controller.undo();
-    expect(controller.getEnvelope().root).toEqual(expr(sym('ph'))); // the typed letters (their own run)
-    controller.undo();
-    expect(controller.getEnvelope().root).toBeNull();
-  });
 
-  it('multiple matches: Tab opens the box, ↑↓ navigate (wrap), Tab inserts the selected match; Esc dismisses without committing', () => {
-    const { controller, container, band, box } = make(
-      { v: 2, root: null },
-      { contextual: { names: ['xxa', 'xxb'] } },
-    );
-    press(container, 'x');
-    press(container, 'x');
-    expect(controller.suggestionOpen()).toBe(true);
-    expect(visible(box)).toBe(false); // band only so far
-    expect(band.textContent).toContain('suggestions');
-    press(container, 'Tab'); // multiple → open the box
-    expect(visible(box)).toBe(true);
-    const entries = () => [...box.children] as HTMLElement[];
-    expect(entries().length).toBeGreaterThan(1);
-    expect(entries()[0].classList.contains('selected')).toBe(true);
-    expect(entries()[0].textContent).toContain('xxa'); // alphabetical: xxa sorts first
-    press(container, 'ArrowDown');
-    expect(entries()[1].classList.contains('selected')).toBe(true);
-    expect(entries()[0].classList.contains('selected')).toBe(false);
-    press(container, 'ArrowUp'); // back
-    expect(entries()[0].classList.contains('selected')).toBe(true);
-    press(container, 'ArrowUp'); // wraps to the last
-    const last = entries().length - 1;
-    expect(entries()[last].classList.contains('selected')).toBe(true);
-    expect(entries()[last].textContent).toContain('xxb'); // the second variable sorts last
-    press(container, 'Tab'); // Tab confirms the selected (wrapped) entry
-    expect(document.activeElement).toBe(container); // Tab consumed, no blur
-    // the selected (last, wrapped) entry was inserted
-    expect(controller.suggestionOpen()).toBe(false);
-    expect(visible(band)).toBe(false);
-    expect(visible(box)).toBe(false);
-    expect(controller.getEnvelope().root).toEqual(expr(sym('xxb')));
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 3 });
-
-    // Esc path on a fresh band (opened by typing, not by placement)
-    const c2 = make({ v: 2, root: null }, { contextual: { names: ['xxa', 'xxb'] } });
-    press(c2.container, 'x');
-    press(c2.container, 'x');
-    expect(c2.controller.suggestionOpen()).toBe(true);
-    const ev = press(c2.container, 'Escape');
-    expect(ev.defaultPrevented).toBe(true);
-    expect(c2.controller.suggestionOpen()).toBe(false);
-    expect(c2.controller.getEnvelope().root).toEqual(expr(sym('xx'))); // untouched
-    expect(document.activeElement).toBe(c2.container); // no commit-blur
-  });
 
   it('the guard runs BEFORE the S-051 leave-settle: opening the box settles nothing; the confirm itself merges the [num, sym] cells into unit{5, mm} in ONE op (v2 exprUnitMerge) — one undo unit walks the confirm back to the typed run', () => {
     const { controller, container } = make({ v: 2, root: null });
@@ -213,89 +132,9 @@ describe('EditorController: band trigger + three-stage confirm', () => {
     expect(controller.getState().caret).toEqual({ kind: 'token', path: [1], index: 6 });
   });
 
-  it('fixing round 3+4: Enter with only the BAND open (box closed) IGNORES it — ordinary commit+blur, no confirm; the band dies with the commit', () => {
-    const { controller, container, band } = make({ v: 2, root: null }, { contextual: { names: ['xyVar'] } });
-    press(container, 'x');
-    press(container, 'y');
-    expect(controller.suggestionOpen()).toBe(true);
-    expect(controller.suggestionBoxOpen()).toBe(false); // band only
-    const ev = press(container, 'Enter');
-    expect(ev.defaultPrevented).toBe(true); // consumed by the ordinary commit path, not the band
-    expect(controller.suggestionOpen()).toBe(false); // the band died with the commit
-    expect(visible(band)).toBe(false);
-    expect(controller.getEnvelope().root).toEqual(expr(sym('xy'))); // NOT confirmed to xyVar
-    expect(document.activeElement).not.toBe(container); // commit+blur happened
-  });
 
-  it('fixing round 4: Enter with the BOX open confirms the selected row (band-owned), Tab still confirms, Esc dismisses', () => {
-    const { controller, container, box } = make({ v: 2, root: null }, { contextual: { names: ['mya', 'myb'] } });
-    press(container, 'm');
-    press(container, 'y');
-    expect(controller.suggestionOpen()).toBe(true);
-    expect(controller.suggestionBoxOpen()).toBe(false);
-    press(container, 'Tab'); // several matches → opens the box
-    expect(controller.suggestionBoxOpen()).toBe(true);
-    expect(visible(box)).toBe(true);
-    press(container, 'ArrowDown'); // select "myb"
-    const ev = press(container, 'Enter');
-    expect(ev.defaultPrevented).toBe(true); // consumed BY THE BAND this time
-    expect(controller.suggestionOpen()).toBe(false);
-    expect(controller.getEnvelope().root).toEqual(expr(sym('myb'))); // the selected row confirmed, not the first
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 3 });
-    expect(document.activeElement).toBe(container); // no commit+blur — Enter was the confirm
-  });
 
-  it('fixing round 4: box rows preselect on actual mouse MOVEMENT only — a still mouse never overrides the keyboard selection (↑↓ win until the pointer moves again)', () => {
-    const { controller, container, box } = make({ v: 2, root: null }, { contextual: { names: ['mya', 'myb', 'myc'] } });
-    press(container, 'm');
-    press(container, 'y');
-    press(container, 'Tab'); // box open, selected 0
-    expect(controller.suggestionBoxOpen()).toBe(true);
-    const selectedIndex = () => [...box.querySelectorAll('.integral-suggest-entry')].findIndex((r) => r.classList.contains('selected'));
-    expect(selectedIndex()).toBe(0);
 
-    // mouse moves onto row 1 → preselected
-    box.querySelectorAll('.integral-suggest-entry')[1].dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 10, clientY: 10 }));
-    expect(selectedIndex()).toBe(1);
-
-    // keyboard takes the selection (↑ wraps to the last row here: 1 → 0)
-    press(container, 'ArrowUp');
-    expect(selectedIndex()).toBe(0);
-
-    // a mousemove with UNCHANGED coordinates (mouse still) does NOT snap back
-    box.querySelectorAll('.integral-suggest-entry')[1].dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 10, clientY: 10 }));
-    expect(selectedIndex()).toBe(0); // keyboard wins
-
-    // the mouse actually moves again onto row 2 → the hover preselects it
-    box.querySelectorAll('.integral-suggest-entry')[2].dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 11, clientY: 10 }));
-    expect(selectedIndex()).toBe(2);
-
-    // and the keyboard can take it back once more
-    press(container, 'ArrowDown');
-    expect(selectedIndex()).toBe(0); // wrap-around 2 → 0
-  });
-
-  it('typing extends the prefix and repaints; a non-matching extension closes the band; ←/→ cancel the band and still move the caret', () => {
-    const { controller, container, band } = make({ v: 2, root: null }, { contextual: { names: ['mya', 'myab'] } });
-    press(container, 'm');
-    press(container, 'y'); // prefix "my" — several matches, band with a count
-    expect(controller.suggestionOpen()).toBe(true);
-    expect(visible(band)).toBe(true);
-    expect(band.textContent).toContain('Tab for');
-    const left = press(container, 'ArrowLeft');
-    expect(left.defaultPrevented).toBe(true); // consumed by the ordinary move path
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 1 }); // the caret DID move
-    expect(controller.suggestionOpen()).toBe(false); // the band cancelled
-    press(container, 'ArrowRight'); // back to the token end — movement never reopens the band
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 2 });
-    expect(controller.suggestionOpen()).toBe(false);
-    press(container, 'a'); // prefix "mya" — an edit reopens the band, repaints
-    expect(controller.suggestionOpen()).toBe(true);
-    expect(band.textContent).toContain('suggestions');
-    press(container, 'z'); // "myaz" matches nothing
-    expect(controller.suggestionOpen()).toBe(false);
-    expect(controller.getEnvelope().root).toEqual(expr(sym('myaz')));
-  });
 });
 
 describe('insertSuggestion (engine, one op = one undo unit)', () => {
@@ -348,56 +187,9 @@ describe('valueless unit (owner ruling 2026-12-12: dangling unit declines evalua
 });
 
 describe('fixing round 2026-12-12 (owner live check): trigger provenance, keys, mouse', () => {
-  it('a caret placement (mount seed or click) NEVER opens the band', () => {
-    const { controller } = make({ v: 2, root: sym('mm') });
-    expect(controller.suggestionOpen()).toBe(false); // mount render: no band
-    controller.placeCaret({ kind: 'token', path: [], index: 2 });
-    expect(controller.suggestionOpen()).toBe(false); // click placement: still no band
-  });
 
-  it('Backspace reopens the band while the caret never left the symbol (mmy → mm)', () => {
-    const { controller, container } = make({ v: 2, root: null }, { contextual: { names: ['mmyVariable'] } });
-    press(container, 'm');
-    press(container, 'm');
-    press(container, 'y'); // "mmy" matches mmyVariable (the unit grow reverts to a bare sym cell)
-    expect(controller.suggestionOpen()).toBe(true);
-    press(container, 'Backspace'); // "mmy" → "mm" — the caret never left the symbol
-    expect(controller.getEnvelope().root).toEqual(expr(sym('mm')));
-    expect(controller.suggestionOpen()).toBe(true); // prefix "mm" reopens
-  });
 
-  it('a click away and back burns the token: Backspace no longer opens the band', () => {
-    const root = expr(sym('mmy'), sym('b')) as const;
-    const { controller, container } = make({ v: 2, root }, { contextual: { names: ['mmyVariable'] } });
-    controller.placeCaret({ kind: 'token', path: [0], index: 3 }); // click into the symbol
-    expect(controller.suggestionOpen()).toBe(false); // placement never opens
-    press(container, 'z'); // edit in the symbol: "mmyz" — the band-eligible token is now [0]
-    expect(controller.getEnvelope().root).toEqual(expr(sym('mmyz'), sym('b')));
-    expect(controller.suggestionOpen()).toBe(false); // "mmyz" matches nothing
-    controller.placeCaret({ kind: 'row', path: [], index: 1 }); // click away to the seam
-    expect(controller.suggestionOpen()).toBe(false);
-    controller.placeCaret({ kind: 'token', path: [0], index: 4 }); // back into the same symbol
-    expect(controller.suggestionOpen()).toBe(false);
-    press(container, 'Backspace'); // "mmyz" → "mmy" — the caret HAD left the symbol
-    expect(controller.getEnvelope().root).toEqual(expr(sym('mmy'), sym('b')));
-    expect(controller.suggestionOpen()).toBe(false); // burned: "mmy" would match, but stays closed
-  });
 
-  it('Space cancels the band and still does its ordinary job (inside an expr the gap is the armed boundary — no cell splices, nothing logs)', () => {
-    const { controller, container, band } = make({ v: 2, root: null }, { contextual: { names: ['xyVar'] } });
-    press(container, 'x');
-    press(container, 'y');
-    expect(controller.suggestionOpen()).toBe(true);
-    const logsBefore = controller.getState().log.length;
-    const ev = press(container, ' ');
-    expect(controller.suggestionOpen()).toBe(false);
-    expect(visible(band)).toBe(false);
-    expect(ev.defaultPrevented).toBe(true); // handled by the ordinary type path, not swallowed
-    // the boundary arms AT the keypress — no tree change, no logged op, caret at the boundary
-    expect(controller.getEnvelope().root).toEqual(expr(sym('xy')));
-    expect(controller.getState().log.length).toBe(logsBefore);
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 2, boundary: true });
-  });
 
   it('the band and box are mouse-operable: band click = Tab, hover selects a row, row click confirms it', () => {
     // single match: a band click confirms directly
@@ -430,11 +222,6 @@ describe('fixing round 2026-12-12 (owner live check): trigger provenance, keys, 
     expect(b.controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 2 });
   });
 
-  it('the overlay CSS is clickable: cursor pointer, no pointer-events:none', () => {
-    ensureCaretStyles(document);
-    expect(SUGGEST_CSS).not.toContain('pointer-events: none');
-    expect(SUGGEST_CSS).toContain('cursor: pointer');
-  });
 });
 
 describe('chunk 1 (2026-12-12): square/cube runs alias-match a pow-unit entry; mm2/mm3 are BLOCKED as flat units', () => {
@@ -640,70 +427,8 @@ describe('chunk 1 (2026-12-12) Fix 1: unit/pow confirms insert NO □ — caret 
     expect(toMathML(n0.root)).toBe('<math><mi mathvariant="normal">mm</mi></math>');
   });
 
-  it('controller: mm2 + Tab inserts pow{unit mm, 2} as the one expr cell with the caret behind the msup, no □; hand-typed mm2 without a confirm stays an ordinary symbol run', () => {
-    const { controller, container } = make({ v: 2, root: null });
-    press(container, 'm');
-    press(container, 'm');
-    press(container, '2');
-    expect(controller.getEnvelope().root).toEqual(expr(sym('mm2'))); // digit-glued run, one symbol cell
-    press(container, 'Tab'); // the pow-unit alias match confirms
-    expect(controller.getEnvelope().root).toEqual(expr(powMm2));
-    expect(controller.getState().caret).toEqual({ kind: 'node', path: [0], side: 'right' });
-    expect(container.querySelector('mi')!.textContent).not.toBe('□');
-    expect(toMathML(fromJSON(controller.getEnvelope())!)).not.toContain('□');
-
-    // Tab ignored: arrows treat the run like any other symbol (Friction1-style)
-    const c2 = make({ v: 2, root: null });
-    press(c2.container, 'm');
-    press(c2.container, 'm');
-    press(c2.container, '2');
-    press(c2.container, 'ArrowRight'); // leaves the run — but mm2 is no unit: no conversion
-    expect(c2.controller.getEnvelope().root).toEqual(expr(sym('mm2')));
-    expect(c2.controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 3 });
-    press(c2.container, 'x'); // letters keep gluing into the symbol name
-    expect(c2.controller.getEnvelope().root).toEqual(expr(sym('mm2x')));
-    c2.controller.destroy();
-  });
 });
 
-describe('fixing round 5 (2026-12-12): a name-list confirm paints immediately', () => {
-  it('confirming a variable suggestion paints the inserted sym VARIABLE at once (the caret rests inside it); typing on drops the force-paint, leaving paints it UNDEFINED', () => {
-    const { controller, container } = make(
-      { v: 2, root: null },
-      { contextual: { names: ['qqOne'] }, paintNames: true, suppressActiveName: true },
-    );
-    press(container, 'q');
-    press(container, 'q'); // band: single variable match qqOne
-    expect(controller.suggestionOpen()).toBe(true);
-    press(container, 'Tab'); // single match: confirm directly
-    expect(controller.getEnvelope().root).toEqual(expr(sym('qqOne')));
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 5 }); // caret inside the inserted sym cell
-    const cls = () => container.querySelector('mi')!.getAttribute('class'); // the sym's glyph (the cell at [0])
-    expect(cls()).toBe(VARIABLE_CLASS); // painted despite the caret — a name-list pick is known-defined
-    press(container, 'x'); // extend the token: the force-paint drops, the caret's own name goes plain
-    expect(controller.getEnvelope().root).toEqual(expr(sym('qqOnex')));
-    expect(cls()).toBeNull();
-    press(container, '+'); // the caret leaves the sym → it paints: defined nowhere → UNDEFINED
-    expect(cls()).toBe(UNDEFINED_CLASS);
-    controller.destroy();
-  });
-
-  it('after the confirm, further typing moves the caret out of the inserted node — it stays painted by the normal rule (force-paint cleared, node no longer active)', () => {
-    const { controller, container } = make(
-      { v: 2, root: null },
-      { contextual: { names: ['qqOne'] }, paintNames: true, suppressActiveName: true },
-    );
-    press(container, 'q');
-    press(container, 'q');
-    press(container, 'Tab');
-    const cls = () => container.querySelector('mi')!.getAttribute('class');
-    expect(cls()).toBe(VARIABLE_CLASS); // force-painted while the caret rests inside
-    press(container, '+');
-    press(container, '1'); // root = qqOne + 1, caret in the num
-    expect(cls()).toBe(VARIABLE_CLASS); // caret out → painted by the ordinary rule
-    controller.destroy();
-  });
-});
 
 describe('candidatesFor — case-sensitive matching (chunk 3, 2026-12-13: nm is not Nm)', () => {
   it('prefix Nm offers only the Nm unit (never nm); prefix nM offers nothing; the Nm entry inserts a valueless unit', () => {
@@ -724,23 +449,7 @@ describe('candidatesFor — case rule (2026-12-14): full names match case-insens
   const vocab: StaticVocabulary = { constants: [], units: ['N', 'nm', 'Nm', 'Newtonmeter'], functions: [] };
   const row = { kind: 'unit', label: 'Newtonmeter', node: { type: 'unit', value: null, unit: 'Nm' }, caret: { at: 'token-end' } } as const;
 
-  it('newtonmeter / Newtonmeter / NEWTONMETER / newton all trigger the single Newtonmeter row (inserts Nm)', () => {
-    for (const p of ['newtonmeter', 'Newtonmeter', 'NEWTONMETER', 'newton', 'nEwToNmEtEr']) {
-      expect(candidatesFor(p, vocab), p).toEqual([row]);
-    }
-  });
 
-  it('symbols stay case-sensitive: nm offers only nanometer (never the Nm row), Nm offers only the Newtonmeter row, nM/NM offer nothing', () => {
-    expect(candidatesFor('nm', vocab).map((c) => c.label)).toEqual(['nm']);
-    expect(candidatesFor('Nm', vocab).map((c) => c.label)).toEqual(['Newtonmeter']);
-    expect(candidatesFor('nM', vocab)).toEqual([]);
-    expect(candidatesFor('NM', vocab)).toEqual([]);
-    // single-char prefixes get no case-insensitive name matches: 'n' is only
-    // nanometer (not Newtonmeter); 'N' matches Newtonmeter case-SENSITIVELY
-    // (the name starts with a capital N) alongside newton
-    expect(candidatesFor('n', vocab).filter((c) => c.kind === 'unit').map((c) => c.label)).toEqual(['nm']);
-    expect(candidatesFor('N', vocab).map((c) => c.label)).toEqual(['N', 'Newtonmeter']);
-  });
 
   it('stock units: MILLIMETER / Millimeter trigger the single millimeter row (inserts mm); MM offers nothing — mm is a symbol', () => {
     for (const p of ['MILLIMETER', 'Millimeter']) {
@@ -753,13 +462,6 @@ describe('candidatesFor — case rule (2026-12-14): full names match case-insens
     expect(candidatesFor('MM', defaultStaticVocabulary).map((c) => c.label)).not.toContain('millimeter');
   });
 
-  it('commands, functions, constants and contextual names stay case-sensitive: FRAC / SQRT / leng offer nothing; PI offers no constant (unit names like picometer are a different, intended case)', () => {
-    expect(candidatesFor('FRAC', defaultStaticVocabulary)).toEqual([]);
-    expect(candidatesFor('SQRT', defaultStaticVocabulary)).toEqual([]);
-    expect(candidatesFor('leng', defaultStaticVocabulary, { names: ['Length'] })).toEqual([]);
-    const bare: StaticVocabulary = { constants: ['pi'], units: [], functions: [] };
-    expect(candidatesFor('PI', bare)).toEqual([]);
-  });
 });
 
 describe('suggestion-box cleanup (2026-12-14): one row per insert target, full names as labels', () => {

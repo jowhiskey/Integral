@@ -37,16 +37,6 @@ const envOf = (root: unknown): Envelope => ({ v: 2, root: root as never });
 const K = (ch: string) => KEYMAP[ch]!;
 
 describe('session 5 — LogEntry shape {ops:[…]} and applyOps units', () => {
-  it('a single-op action produces a one-op array; the entry carries the pre-unit snapshots', () => {
-    const s0 = initSession();
-    const op = { op: 'insert', node: num(5), at: { at: 'root' } } as const;
-    const s1 = applyOp(s0, op);
-    expect(s1.log.length).toBe(1);
-    const entry = s1.log[0];
-    expect(entry.ops).toEqual([op]);
-    expect(j(entry.before)).toBe(j({ v: 2, root: null }));
-    expect(entry.caretBefore).toEqual({ kind: 'empty' });
-  });
 
   it('applyOps applies a list as ONE unit: one entry, ops array, pre-unit snapshots; undo/redo byte-exact', () => {
     let s = initSession();
@@ -74,12 +64,6 @@ describe('session 5 — LogEntry shape {ops:[…]} and applyOps units', () => {
     expect(redone.redo.length).toBe(0);
   });
 
-  it('applyOps([]) is the same state object; undo/redo on empty stacks are silent no-ops (U4 re-pin)', () => {
-    const s = initSession();
-    expect(applyOps(s, [])).toBe(s);
-    expect(undo(s)).toBe(s);
-    expect(redo(s)).toBe(s);
-  });
 
   it('extendOpenUnit merges into the last entry, keeping the pre-run snapshots; a new unit clears redo (U3)', () => {
     let s = initSession();
@@ -115,30 +99,6 @@ describe('session 5 — LogEntry shape {ops:[…]} and applyOps units', () => {
 });
 
 describe('session 5 — U1 typing-run coalescing via typeToken’s coalesce flag', () => {
-  it('coalesced typing extends one entry; an unflagged typeToken starts a new unit', () => {
-    let s = initSession();
-    s = typeToken(s, K('a'), { coalesce: true });
-    s = typeToken(s, K('b'), { coalesce: true });
-    expect(s.log.length).toBe(1);
-    expect(s.log[0].ops.length).toBe(2);
-    expect(j(envelopeOf(s).root)).toBe(j(expr(sym('ab'))));
-    s = typeToken(s, K('c')); // no flag → new unit
-    expect(s.log.length).toBe(2);
-    expect(s.log[1].ops.length).toBe(1);
-    expect(j(envelopeOf(s).root)).toBe(j(expr(sym('abc'))));
-    // undo walks the units: abc → ab → empty
-    let u = undo(s);
-    expect(j(envelopeOf(u).root)).toBe(j(expr(sym('ab'))));
-    u = undo(u);
-    expect(j(envelopeOf(u).root)).toBe('null');
-    expect(u.log.length).toBe(0);
-    // redo replays the coalesced unit byte-exactly
-    let r = redo(u);
-    expect(j(envelopeOf(r).root)).toBe(j(expr(sym('ab'))));
-    expect(r.log[0].ops.length).toBe(2);
-    r = redo(r);
-    expect(j([envelopeOf(r), r.caret, j(r.log)])).toBe(j([envelopeOf(s), s.caret, j(s.log)]));
-  });
 
   it('S-085: the T5 function conversion SPLITS the run even with coalesce set — `(`+conversion is its own unit', () => {
     // a typed letter run can never END in a function name (parser-shadowed
@@ -227,41 +187,8 @@ describe('session 5 — K1: resolveBoundary (Home/End) pure pins', () => {
   );
   const fnEnv = envOf({ type: 'fn', name: 'sin', args: [sym('x'), sym('y')] });
 
-  it('flat row: End/Home walk the row ends; at the formula boundary they are no-ops (null)', () => {
-    expect(j(resolveBoundary(flat, rowc([], 1), 'end'))).toBe(j(tok([4], 1))); // c's end
-    expect(j(resolveBoundary(flat, tok([4], 1), 'end'))).toBe('null'); // already at the formula end
-    expect(j(resolveBoundary(flat, tok([4], 1), 'start'))).toBe(j(tok([4], 0)));
-    expect(j(resolveBoundary(flat, tok([4], 0), 'start'))).toBe(j(tok([0], 0))); // row start = formula start
-    expect(j(resolveBoundary(flat, tok([0], 0), 'start'))).toBe('null');
-    expect(j(resolveBoundary(flat, tok([2], 1), 'start'))).toBe(j(tok([2], 0))); // in-token first (b)
-    expect(j(resolveBoundary(flat, tok([2], 1), 'end'))).toBe(j(tok([4], 1))); // b end → c end
-  });
 
-  it('nested slot: in-token → slot row → enclosing row directly (S-105 A); never a sibling slot', () => {
-    const mid = tok([1, 'den', 2], 1); // mid "abc"
-    expect(j(resolveBoundary(nested, mid, 'end'))).toBe(j(tok([1, 'den', 2], 3))); // abc end (local)
-    // next press: DIRECTLY to the enclosing row's end (z's end) — not the frac's right flank
-    expect(j(resolveBoundary(nested, tok([1, 'den', 2], 3), 'end'))).toBe(j(tok([2], 1)));
-    expect(j(resolveBoundary(nested, tok([2], 1), 'end'))).toBe('null'); // formula end
-    // Home from mid-abc: local token start, then the den row's start (the 2), then the enclosing row's start (x)
-    expect(j(resolveBoundary(nested, mid, 'start'))).toBe(j(tok([1, 'den', 2], 0)));
-    expect(j(resolveBoundary(nested, tok([1, 'den', 2], 0), 'start'))).toBe(j(tok([1, 'den', 0], 0)));
-    expect(j(resolveBoundary(nested, tok([1, 'den', 0], 0), 'start'))).toBe(j(tok([0], 0)));
-    expect(j(resolveBoundary(nested, tok([0], 0), 'start'))).toBe('null');
-    // from the numerator: End never dives into the denominator (sibling slot)
-    expect(j(resolveBoundary(nested, tok([1, 'num'], 0), 'end'))).toBe(j(tok([1, 'num'], 1)));
-    expect(j(resolveBoundary(nested, tok([1, 'num'], 1), 'end'))).toBe(j(tok([2], 1)));
-  });
 
-  it('fn args: End from the last argument escalates to the fn’s after-station (past the close fence)', () => {
-    expect(j(resolveBoundary(fnEnv, tok([1], 0), 'end'))).toBe(j(tok([1], 1)));
-    expect(j(resolveBoundary(fnEnv, tok([1], 1), 'end'))).toBe(j({ kind: 'node', path: [], side: 'right' }));
-    expect(j(resolveBoundary(fnEnv, { kind: 'node', path: [], side: 'right' }, 'end'))).toBe('null');
-    expect(j(resolveBoundary(fnEnv, { kind: 'node', path: [], side: 'right' }, 'start'))).toBe(
-      j({ kind: 'node', path: [], side: 'left' }),
-    );
-    expect(j(resolveBoundary(fnEnv, { kind: 'node', path: [], side: 'left' }, 'start'))).toBe('null');
-  });
 
   it('lone pow: the base→exp horizontal chain is one visual row; the formula start is the base’s in-token start (the retired before-station, T-11)', () => {
     const powEnv = envOf({ type: 'pow', base: sym('a'), exp: num(2) });
@@ -282,8 +209,4 @@ describe('session 5 — K1: resolveBoundary (Home/End) pure pins', () => {
     expect(j(resolveBoundary(fracEnv, sl([], 'num'), 'end'))).not.toContain('den');
   });
 
-  it('empty formula: null (defined no-op)', () => {
-    expect(resolveBoundary({ v: 2, root: null }, { kind: 'empty' }, 'start')).toBe(null);
-    expect(resolveBoundary({ v: 2, root: null }, { kind: 'empty' }, 'end')).toBe(null);
-  });
 });

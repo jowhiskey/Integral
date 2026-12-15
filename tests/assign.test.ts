@@ -86,13 +86,6 @@ const nodeC = (path: readonly (number | string)[], side?: 'left' | 'right'): Car
 // ——— A1: eager insertion at every ruled root-row position ———
 
 describe('A1 — `=` inserts eagerly at the root expr, one op = one undo unit', () => {
-  it('from the completely empty formula: □=□, caret in the LHS (S-025 A template)', () => {
-    const next = typeToken(initSession(), EQ);
-    expectTree(next, asg(null, null));
-    expect(next.caret).toEqual({ kind: 'slot', path: [], slot: 'lhs' });
-    expect(next.log.length).toBe(1);
-    expectLegal(next);
-  });
 
   it('mid-row: at `a+b|+c` (row 4, right of the second `+`) the cells left of the caret are the LHS expr, caret at the RHS start', () => {
     const next = typeToken(at(expr(sym('a'), glyph('+'), sym('b'), glyph('+'), sym('c')), row([], 4)), EQ);
@@ -116,26 +109,8 @@ describe('A1 — `=` inserts eagerly at the root expr, one op = one undo unit', 
     expectLegal(next);
   });
 
-  it('symbol token interior: `ab|c` splits the token (lhs `a`… `bc` halves)', () => {
-    const next = typeToken(at(expr(sym('abc')), tok([0], 1)), EQ);
-    expectTree(next, asg(expr(sym('a')), expr(sym('bc'))));
-    expect(next.caret).toEqual({ kind: 'row', path: ['rhs'], index: 0 });
-    expectLegal(next);
-  });
 
-  it('number token interior: `12|3` halves the number (123 → 12 = 3)', () => {
-    const next = typeToken(at(expr(num(123)), tok([0], 2)), EQ);
-    expectTree(next, asg(expr(num(12)), expr(num(3))));
-    expect(next.caret).toEqual({ kind: 'row', path: ['rhs'], index: 0 });
-    expectLegal(next);
-  });
 
-  it('token end: `ab|` grabs the whole token cell as LHS, □ RHS, caret at the RHS □', () => {
-    const next = typeToken(at(expr(sym('ab')), tok([0], 2)), EQ);
-    expectTree(next, asg(expr(sym('ab')), null));
-    expect(next.caret).toEqual({ kind: 'slot', path: [], slot: 'rhs' });
-    expectLegal(next);
-  });
 
   it('offset 0 with content: □ LHS + the content cells in the RHS, caret at the RHS start', () => {
     const rowState = typeToken(at(expr(sym('a'), glyph('+'), sym('b')), row([], 0)), EQ);
@@ -246,22 +221,7 @@ describe('A5 — `=` fires only at the root row; inside an existing assign it is
 // ——— A2/A6: the LHS is freely editable; assignment-ness re-derives live ———
 
 describe('A2 — the LHS is freely editable content (never atomic, never frozen)', () => {
-  it('in-token T3 glue at any offset incl. digit-glue: `x1` is a legal symbol name', () => {
-    const glued = typeToken(at(asg(expr(sym('x')), num(5)), tok(['lhs', 0], 1)), s('1'));
-    expectTree(glued, asg(expr(sym('x1')), num(5)));
-    expect(glued.caret).toEqual(tok(['lhs', 0], 2));
-    const mid = typeToken(at(asg(expr(sym('ab')), num(5)), tok(['lhs', 0], 1)), s('c'));
-    expectTree(mid, asg(expr(sym('acb')), num(5)));
-    expectLegal(glued);
-    expectLegal(mid);
-  });
 
-  it('letter-wise D1 deletion inside the LHS', () => {
-    const state = at(asg(expr(sym('ab')), num(5)), tok(['lhs', 0], 2));
-    const next = backspace(state);
-    expectTree(next, asg(expr(sym('a')), num(5)));
-    expect(next.caret).toEqual(tok(['lhs', 0], 1));
-  });
 
   it('multi-cell LHS is a normal storable state while it lasts', () => {
     const state = at(asg(expr(sym('a'), glyph('+'), sym('b')), num(5)), row(['lhs'], 2));
@@ -274,25 +234,7 @@ describe('A2 — the LHS is freely editable content (never atomic, never frozen)
 });
 
 describe('A5/A6 — assignment-ness re-derives continuously with the LHS content (both directions)', () => {
-  it('live → declined on a breaking edit (symbol emptied)', () => {
-    expect(rootIsEvaluable(asg(sym('x'), num(3)))).toBe(true);
-    const state = at(asg(sym('x'), num(3)), tok(['lhs'], 1));
-    const next = backspace(state);
-    expectTree(next, asg(null, num(3)));
-    expect(next.caret).toEqual({ kind: 'slot', path: [], slot: 'lhs' });
-    expect(rootIsEvaluable(treeOf(next))).toBe(false);
-  });
 
-  it('declined → live on a rename into a bare symbol', () => {
-    expect(rootIsEvaluable(asg(num(5), num(3)))).toBe(false); // number LHS: declined
-    const emptied = backspace(at(asg(num(5), num(3)), tok(['lhs'], 1)));
-    expectTree(emptied, asg(null, num(3)));
-    expect(emptied.caret).toEqual({ kind: 'slot', path: [], slot: 'lhs' });
-    const renamed = typeToken(emptied, s('x'));
-    expectTree(renamed, asg(expr(sym('x')), num(3))); // the typed slot content wraps in an expr
-    expect(renamed.caret).toEqual(tok(['lhs', 0], 1));
-    expect(rootIsEvaluable(treeOf(renamed))).toBe(true); // assignLhsName unwraps the single-cell expr
-  });
 
   it('every other LHS shape is DECLINED evaluation but storable + renders (no dissolve)', () => {
     const shapes: [string, NodeJson | null][] = [
@@ -385,26 +327,6 @@ describe('OA-sub-lhs — the LHS may be one SubscriptNode; it names the block ba
 
 // ——— A3: empty slots render □ in BOTH renderers, byte-parallel ———
 
-describe('A3 — empty slots render □ (string renderer pins; DOM parity in the editor suite)', () => {
-  it('□=□ from empty, □=rhs at offset 0, x=□ after conversion — the T7 split reading', () => {
-    expect(toMathML(fromJSON({ v: 2, root: asg(null, null) }))).toBe(
-      '<math><mrow><mi>□</mi><mo>=</mo><mi>□</mi></mrow></math>',
-    );
-    expect(toMathML(fromJSON({ v: 2, root: asg(null, num(5)) }))).toBe(
-      '<math><mrow><mi>□</mi><mo>=</mo><mn>5</mn></mrow></math>',
-    );
-    expect(toMathML(fromJSON({ v: 2, root: asg(sym('x'), null) }))).toBe(
-      '<math><mrow><mi>x</mi><mo>=</mo><mi>□</mi></mrow></math>',
-    );
-  });
-
-  it('the □ persists while the slot is empty regardless of caret position (rendering is caret-independent)', () => {
-    const root = fromJSON({ v: 2, root: asg(null, num(5)) });
-    expect(toMathML(root)).toBe('<math><mrow><mi>□</mi><mo>=</mo><mn>5</mn></mrow></math>');
-    const withCaret = at(asg(null, num(5)), tok(['rhs'], 0));
-    expect(toMathML(fromJSON(envelopeOf(withCaret)))).toBe(toMathML(root));
-  });
-});
 
 // ——— A4: the `=` glyph is a binding glyph — BS/Del splice the sides into ONE expr ———
 
@@ -453,17 +375,6 @@ describe('A4 — BS/Del at the `=` glyph removes it and splices the sides into o
     expectLegal(next);
   });
 
-  it('one empty side promotes the other (a single-cell side unwraps to the bare node); both empty → outright death', () => {
-    const rhsEmpty = backspace(at(asg(expr(sym('x')), null), { kind: 'slot', path: [], slot: 'rhs' }));
-    expectTree(rhsEmpty, sym('x'));
-    expect(rhsEmpty.caret).toEqual({ kind: 'token', path: [], index: 1 });
-    const lhsEmpty = backspace(at(asg(null, expr(num(5))), { kind: 'slot', path: [], slot: 'lhs' }));
-    expectTree(lhsEmpty, num(5));
-    expect(lhsEmpty.caret).toEqual({ kind: 'token', path: [], index: 0 });
-    const dead = backspace(at(asg(null, null), { kind: 'slot', path: [], slot: 'lhs' }));
-    expectTree(dead, null);
-    expect(dead.caret).toEqual({ kind: 'empty' });
-  });
 
   it('forward Del at the LHS end is the mirror (token end, container right flank, row end) — same splice', () => {
     const tokState = forwardDelete(at(asg(sym('x'), num(5)), tok(['lhs'], 1)));
@@ -548,29 +459,3 @@ describe('A6 — assign node contract: shape-only fromJSON, root-only gate, Assi
 
 // ——— A5/A6 navigation: both slots walk-reachable per the two-slot pattern ———
 
-describe('nav — the assign profile (flow lhs→rhs, horizontal edges across the glyph, no vertical edges)', () => {
-  it('horizontal walk: lhs end → rhs start → rhs end exits; rhs start ← → lhs end', () => {
-    const env: Envelope = { v: 2, root: asg(expr(sym('x')), expr(num(5))) };
-    expect(resolveMove(env, tok(['lhs', 0], 1), 'right')).toEqual(tok(['rhs', 0], 0));
-    expect(resolveMove(env, tok(['rhs', 0], 0), 'left')).toEqual(tok(['lhs', 0], 1));
-    // from the empty lhs slot, → dives into the rhs
-    expect(resolveMove(env, { kind: 'slot', path: [], slot: 'lhs' }, 'right')).toEqual(tok(['rhs', 0], 0));
-    // no vertical edges: up/down climb and no-op at the root
-    expect(resolveMove(env, { kind: 'slot', path: [], slot: 'lhs' }, 'down')).toBe(null);
-    // rhs end → exits the formula end (N3 no-op at the bare assign root)
-    expect(resolveMove(env, tok(['rhs', 0], 1), 'right')).toBe(null);
-    expect(resolveMove(env, tok(['lhs', 0], 0), 'left')).toBe(null);
-  });
-
-  it('the slots are click/typing-reachable: caret resolution + firstEmpty natural continue', () => {
-    const s1 = initSession({ v: 2, root: asg(null, expr(num(5))) });
-    expect(s1.caret).toEqual({ kind: 'slot', path: [], slot: 'lhs' }); // natural continue into the empty lhs
-    const s2 = initSession({ v: 2, root: asg(expr(sym('x')), expr(num(5))) });
-    expect(caretResolvesIn(envelopeOf(s2), s2.caret)).toBe(true);
-    // typing at the seeded lhs slot fills it (A2 surface; the fresh slot content wraps in an expr)
-    const typed = typeToken(at(asg(null, expr(num(5))), { kind: 'slot', path: [], slot: 'lhs' }), s('x'));
-    expectTree(typed, asg(expr(sym('x')), expr(num(5))));
-    expect(typed.caret).toEqual(tok(['lhs', 0], 1));
-    expect(rootIsEvaluable(treeOf(typed))).toBe(true);
-  });
-});

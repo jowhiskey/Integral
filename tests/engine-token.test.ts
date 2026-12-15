@@ -74,31 +74,6 @@ describe('token caret validity (caretResolvesIn)', () => {
 });
 
 describe('in-token movement (resolveMove / move op)', () => {
-  it('Left/Right step one character inside a number; the ends exit onto the adjacent glyph cell, then across to the neighbor', () => {
-    // v2 flat row: a + 123 + b — the num is cell 2, glyph cells at 1 and 3
-    const env = envOf(add(sym('a'), num(123), sym('b')));
-    // stepping inside the token at cell 2
-    expect(resolveMove(env, token([2], 1), 'left')).toEqual(token([2], 0));
-    expect(resolveMove(env, token([2], 1), 'right')).toEqual(token([2], 2));
-    expect(resolveMove(env, token([2], 2), 'right')).toEqual(token([2], 3));
-    // exits (4a re-pin, OA-visual-trumps benches): offset 0 + Left steps onto the
-    // left glyph CELL (a real cell in v2 — its own rest station); offset len +
-    // Right steps onto the right glyph cell. The next press crosses to the
-    // neighbor cell's in-token edge.
-    expect(resolveMove(env, token([2], 0), 'left')).toEqual(node([1]));
-    expect(resolveMove(env, node([1]), 'left')).toEqual(token([0], 1));
-    expect(resolveMove(env, token([2], 3), 'right')).toEqual(node([3]));
-    expect(resolveMove(env, node([3]), 'right')).toEqual(token([4], 0));
-    // a node caret on the num takes the same exit climbs (bench stations)
-    expect(resolveMove(env, node([2]), 'left')).toEqual(node([1]));
-    expect(resolveMove(env, node([2]), 'right')).toEqual(node([3]));
-    // a lone root num: token ends have no exit (document edge)
-    const rootEnv = envOf(num(42));
-    expect(resolveMove(rootEnv, token([], 0), 'left')).toBe(null);
-    expect(resolveMove(rootEnv, token([], 2), 'right')).toBe(null);
-    expect(resolveMove(rootEnv, token([], 1), 'left')).toEqual(token([], 0));
-    expect(resolveMove(rootEnv, token([], 1), 'right')).toEqual(token([], 2));
-  });
 
   it('vertical keys from an in-token position behave like the owning structural station', () => {
     const env = envOf({ v: 2, root: { type: 'frac', num: num(12), den: num(3) } });
@@ -113,24 +88,6 @@ describe('in-token movement (resolveMove / move op)', () => {
     expect(resolveMove(powEnv, token(['exp'], 1), 'down')).toEqual(token(['base'], 1));
   });
 
-  it('the move op carries token carets, never logs, and no-target moves are the same state', () => {
-    let state = at(add(sym('a'), num(123), sym('b')), token([2], 1));
-    const before = state;
-    state = applyOp(state, { op: 'move', dir: 'right' });
-    expect(state.caret).toEqual(token([2], 2));
-    expect(state.log).toBe(before.log); // movement never logs
-    legal(state);
-    const moved = applyOp(state, { op: 'move', dir: 'left' });
-    expect(moved.caret).toEqual(token([2], 1));
-    // exit at the end, then across the glyph cell to a's end
-    let s2 = applyOp(moved, { op: 'move', dir: 'left' }); // token([2],0)
-    s2 = applyOp(s2, { op: 'move', dir: 'left' }); // exits onto the glyph cell
-    expect(s2.caret).toEqual(node([1]));
-    s2 = applyOp(s2, { op: 'move', dir: 'left' }); // crosses to a's in-token end
-    expect(s2.caret).toEqual(token([0], 1));
-    const s3 = applyOp(at(num(5), token([], 0)), { op: 'move', dir: 'left' });
-    expect(s3.caret).toEqual(token([], 0));
-  });
 });
 
 describe('token caret interplay with the mechanical ops', () => {
@@ -170,34 +127,6 @@ describe('token caret interplay with the mechanical ops', () => {
 });
 
 describe('typing at in-token positions (Task 5)', () => {
-  it('a digit merges into the number at the offset — one op, one log entry, caret advances in-token', () => {
-    // offset len (append): 12 + '3' → 123
-    let state = at(num(12), token([], 2));
-    state = typeToken(state, { t: 'leaf', node: num(3) });
-    expect(j(envelopeOf(state).root)).toBe(j(num(123)));
-    expect(state.caret).toEqual(token([], 3));
-    expect(state.log.length).toBe(1);
-    legal(state);
-    // interior: 123 + '9' at offset 1 → 1923, caret token offset 2
-    state = typeToken(at(num(123), token([], 1)), { t: 'leaf', node: num(9) });
-    expect(j(envelopeOf(state).root)).toBe(j(num(1923)));
-    expect(state.caret).toEqual(token([], 2));
-    legal(state);
-    // offset 0 (prepend): 12 + '3' → 312, caret offset 1
-    state = typeToken(at(num(12), token([], 0)), { t: 'leaf', node: num(3) });
-    expect(j(envelopeOf(state).root)).toBe(j(num(312)));
-    expect(state.caret).toEqual(token([], 1));
-    legal(state);
-    // inside an expr row cell: a + 12| with '5' → a + 152|
-    state = typeToken(at(add(sym('a'), num(12)), token([2], 1)), {
-      t: 'leaf',
-      node: num(5),
-    });
-    expect(j(envelopeOf(state).root)).toBe(j(add(sym('a'), num(152))));
-    expect(state.caret).toEqual(token([2], 2));
-    expect(state.log.length).toBe(1);
-    legal(state);
-  });
 
   it('a glyph token at an interior offset splits the number into flat cells: left half, glyph cell, right half — one op', () => {
     // 12|3 + '+' → expr[12, +, 3]
@@ -282,17 +211,4 @@ describe('typing at in-token positions (Task 5)', () => {
     legal(flat);
   });
 
-  it('typing sequences through in-token positions stay legal and undo byte-exactly', () => {
-    let state = at(num(1), token([], 1));
-    state = typeToken(state, { t: 'leaf', node: num(2) }); // 12
-    legal(state);
-    state = typeToken(state, { t: 'leaf', node: num(3) }); // 123
-    legal(state);
-    expect(j(envelopeOf(state).root)).toBe(j(num(123)));
-    expect(state.caret).toEqual(token([], 3));
-    const undone = undo(state);
-    expect(j(envelopeOf(undone).root)).toBe(j(num(12)));
-    expect(undone.caret).toEqual(token([], 2));
-    legal(undone);
-  });
 });

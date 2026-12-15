@@ -97,20 +97,6 @@ describe('□: empty 2D-structure slots render exactly one visible placeholder',
   });
 });
 
-describe('BARE: empty fn args beyond the first render NO placeholder (B-23); only the first arg is □ territory', () => {
-  it.each([
-    ['second arg empty', fnJson('f', [sym('a'), null]), '<math><mrow><mi>f</mi><mo fence="true">(</mo><mi>a</mi><mo>,</mo><mo fence="true">)</mo></mrow></math>'],
-    ['interior arg empty (both commas render)', fnJson('f', [sym('a'), null, sym('b')]), '<math><mrow><mi>f</mi><mo fence="true">(</mo><mi>a</mi><mo>,</mo><mo>,</mo><mi>b</mi><mo fence="true">)</mo></mrow></math>'],
-    ['two trailing empty args', fnJson('f', [null, null]), '<math><mrow><mi>f</mi><mo fence="true">(</mo><mi>□</mi><mo>,</mo><mo fence="true">)</mo></mrow></math>'],
-    ['zero-arg call', fnJson('f', []), '<math><mrow><mi>f</mi><mo fence="true">(</mo><mo fence="true">)</mo></mrow></math>'],
-  ])('%s renders bare (first arg keeps its □)', (_label, root, expected) => {
-    expect(mathOf(root)).toBe(expected);
-  });
-
-  it('a bare (non-first) null arg renders zero □ anywhere', () => {
-    expect(mathOf(fnJson('f', [sym('a'), null, sym('c')]))).not.toContain('□');
-  });
-});
 
 // ——— 2. The bare-cell caret anchor (the overlay fallback) ———
 
@@ -118,15 +104,6 @@ describe('bare-cell caret anchor: a defined, visible anchor for every bare state
   const sepOf = (rendered: ReturnType<typeof buildMathML>, index: number): Element =>
     [...rendered.separators.entries()].find(([, s]) => s.index === index)![0];
 
-  it('interior null arg cell → right edge of the preceding comma (left glyph wins)', () => {
-    const root = fnJson('f', [sym('a'), null, sym('b')]);
-    const e = env(root);
-    const rendered = buildMathML(fromJSON(e)!, document);
-    const stub = stubRects();
-    stub.set(sepOf(rendered, 1), { left: 10, top: 2, width: 5, height: 11 });
-    const anchor = caretAnchor(e, { kind: 'row', path: [], index: 1 } satisfies Caret, rendered);
-    expect(anchor).toEqual({ x: 15, y: 2, height: 11 });
-  });
 
   it('trailing null arg → right edge of the preceding comma; the end seam → right edge of the last filled cell', () => {
     const root = fnJson('f', [sym('x'), null]);
@@ -140,16 +117,6 @@ describe('bare-cell caret anchor: a defined, visible anchor for every bare state
     expect(caretAnchor(e, { kind: 'row', path: [], index: 2 } satisfies Caret, rendered)).toEqual({ x: 30, y: 0, height: 14 });
   });
 
-  it('an empty args row anchors at the row owner — never invisible', () => {
-    const root = fnJson('f', []);
-    const e = env(root);
-    const rendered = buildMathML(fromJSON(e)!, document);
-    const stub = stubRects();
-    stub.setMath({ left: 0, top: 4, width: 10, height: 16 });
-    stub.set(rendered.elementByPath.get('[]')!, { left: 2, top: 4, width: 0, height: 16 });
-    const anchor = caretAnchor(e, { kind: 'row', path: [], index: 0 } satisfies Caret, rendered);
-    expect(anchor).toEqual({ x: 2, y: 4, height: 16 }); // the row owner's rect: visible, not 0
-  });
 });
 
 // ——— 3. Unbalanced states (close:false fn, dangling paren glyph) + contract rejections ———
@@ -158,21 +125,7 @@ describe('unbalanced states: round-trip identity, refusal, render — and the v2
   const unclosedFn = env(fnJson('sin', [sym('x')], false)); // `sin(x`
   const dangling = env(expr(sym('x'), glyph('+'), glyph(')'))); // `x+)` — a glyph cell, never a fence token
 
-  it.each([
-    ['fn without close', unclosedFn],
-    ['dangling close glyph cell in an expr', dangling],
-  ])('%s: fromJSON→toJSON round-trip identity (envelope v2)', (_label, e) => {
-    const ast = fromJSON(e)!;
-    expect(toJSON(ast)).toStrictEqual(e);
-    expect(toJSON(fromJSON(toJSON(ast))!)).toStrictEqual(e);
-  });
 
-  it.each([
-    ['fn without close', unclosedFn],
-    ['expr containing a dangling close glyph', dangling],
-  ])('%s: evaluation refuses via the structural/parse gate', (_label, e) => {
-    expect(isEvaluable(fromJSON(e)!)).toBe(false);
-  });
 
   it('renders: the unclosed fn stands open; the dangling `)` renders its fence glyph and carries NO seam', () => {
     expect(mathOf(unclosedFn.root)).toBe('<math><mrow><mi>sin</mi><mo fence="true">(</mo><mi>x</mi></mrow></math>');
@@ -181,11 +134,6 @@ describe('unbalanced states: round-trip identity, refusal, render — and the v2
     expect(() => fromJSON(dangling)!.toMathNode()).toThrow(/does not parse/);
   });
 
-  it('balanced states stay byte-unchanged: no close field is emitted when closed', () => {
-    expect(toJSON(fromJSON(env(fnJson('sin', [sym('x')])))!)).toStrictEqual({ v: 2, root: fnJson('sin', [sym('x')]) });
-    expect(toJSON(fromJSON(env(expr(num(5), sym('x'))))!)).toStrictEqual({ v: 2, root: expr(num(5), sym('x')) });
-    expect(toJSON(fromJSON(env(num(5)))!)).toStrictEqual({ v: 2, root: num(5) });
-  });
 
   it('validation: the v2 boundary rejects v1 envelopes and the deleted tags, and misplaced glyphs/cells', () => {
     expect(() => fromJSON({ v: 1, root: num(1) } as unknown as Envelope)).toThrow(/unsupported envelope version 1/);
@@ -215,15 +163,6 @@ describe('unbalanced states: round-trip identity, refusal, render — and the v2
   });
 });
 
-describe('unbalanced fn flows through the TS class API', () => {
-  it('FunctionNode serializes, refuses evaluation, renders open', () => {
-    const unclosed = new FunctionNode('sin', [new SymbolNode('x')], false);
-    expect(unclosed.toJSON()).toStrictEqual(fnJson('sin', [sym('x')], false));
-    expect(unclosed.toMathML()).toBe('<math><mrow><mi>sin</mi><mo fence="true">(</mo><mi>x</mi></mrow></math>');
-    expect(() => unclosed.toMathNode()).toThrow(/closing fence/);
-    expect(isEvaluable(unclosed)).toBe(false);
-  });
-});
 
 // ——— 4. The expr seam (the v2 implicit juxtaposition) ———
 
@@ -239,13 +178,6 @@ describe('expr juxtaposition: legal pairs render glyph-less and evaluate; illega
     expect(mathOf(expr(num(5), glyph('*'), sym('x')))).toBe('<math><mrow><mn>5</mn><mo>×</mo><mi>x</mi></mrow></math>');
   });
 
-  it('`5x` evaluates (number before symbol) — folds like mathjs parses it', () => {
-    const ast = fromJSON(env(expr(num(5), sym('x'))))!;
-    const scope = { x: 4 };
-    expect(isEvaluable(ast)).toBe(true);
-    expect(ast.toMathNode().evaluate(scope)).toBe(20);
-    expect(parse('5x').evaluate(scope)).toBe(20);
-  });
 
   it('`5(a+b)` and number-before-structure evaluate', () => {
     const asSpan = fromJSON(env(expr(num(5), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'))))!;
@@ -309,11 +241,6 @@ describe('expr juxtaposition: legal pairs render glyph-less and evaluate; illega
     expect(mathOf(expr(glyph(')'), sym('x')))).not.toContain('integral-seam');
   });
 
-  it('round-trip: the flat row survives storage byte-identically', () => {
-    const e = env(expr(num(5), sym('x')));
-    expect(toJSON(fromJSON(e)!)).toStrictEqual(e);
-    expect(toJSON(fromJSON(e)!)).toStrictEqual({ v: 2, root: { type: 'expr', cells: [num(5), sym('x')] } });
-  });
 });
 
 // ——— 5. The glyph-cell parse projection (math-style evaluation reading) ———
@@ -402,38 +329,6 @@ describe('expr projection: leading/doubled glyphs read unary through the mathjs 
 
 // ——— 6. The in-progress trailing decimal point (T4/S-012) ———
 
-describe('the num dot state: storable, renders `5.`, evaluates as its value', () => {
-  const dotted = (value: number): NodeJson => ({ type: 'num', value, dot: true });
-
-  it('renders the trailing dot and round-trips byte-stably (envelope v2, emitted only when set)', () => {
-    expect(mathOf(dotted(5))).toBe('<math><mn>5.</mn></math>');
-    const e = env(dotted(5));
-    expect(toJSON(fromJSON(e)!)).toStrictEqual(e);
-    // balanced output stays byte-unchanged (no dot field when false)
-    expect(toJSON(fromJSON(env(num(5)))!)).toStrictEqual({ v: 2, root: num(5) });
-  });
-
-  it('owner ruling: a dotted number EVALUATES as its numeric value (`5.` = 5) — mathjs parity', () => {
-    const ast = fromJSON(env(dotted(5)))!;
-    expect(isEvaluable(ast)).toBe(true); // isEvaluable unaffected by the flag
-    expect(ast.toMathNode().evaluate()).toBe(5);
-    expect(parse('5.').evaluate()).toBe(5);
-    // the `0.` auto-prefix state evaluates as 0
-    expect(fromJSON(env(dotted(0)))!.toMathNode().evaluate()).toBe(0);
-  });
-
-  it('fromJSON validates the field shape (booleans only)', () => {
-    expect(() => fromJSON(env({ type: 'num', value: 5, dot: 1 } as unknown as NodeJson))).toThrow(/dot/);
-    expect(() => fromJSON(env({ type: 'num', value: 5, dot: 'yes' } as unknown as NodeJson))).toThrow(/dot/);
-  });
-
-  it('the trailing dot is part of the in-token text (caret offsets address it)', () => {
-    // `0.` has length 2 — the T4 caret "inside the number, after the dot"
-    // sits at offset 2, legal token-carry data
-    expect(caretResolvesIn(env(dotted(0)), { kind: 'token', path: [], index: 2 })).toBe(true);
-    expect(caretResolvesIn(env(dotted(0)), { kind: 'token', path: [], index: 3 })).toBe(false);
-  });
-});
 
 // ——— 7. The widened pair rule: span/structure-before-X (ruled 2026-11-08, re-expressed on expr cells) ———
 

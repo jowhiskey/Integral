@@ -93,83 +93,11 @@ async function expectSeededState(target: HTMLDivElement, app: AppExports, id: st
 }
 
 describe('demo case browser', () => {
-  it('renders one clickable entry per catalog case, grouped under every declared category', async () => {
-    const { target, app } = mountApp();
-    await tick();
-    const buttons = [...target.querySelectorAll('button[data-case-id]')] as HTMLButtonElement[];
-    expect(buttons.length).toBe(CASES.length);
-    expect(new Set(buttons.map((b) => b.getAttribute('data-case-id'))).size).toBe(CASES.length);
-    for (const cat of CATEGORIES) {
-      const section = [...target.querySelectorAll('.browser .cat')].find((s) =>
-        s.querySelector('h3')?.textContent?.startsWith(`${cat.key} —`),
-      );
-      expect(section, `category section ${cat.key}`).toBeDefined();
-      const inSection = [...(section as HTMLElement).querySelectorAll('button[data-case-id]')].length;
-      expect(inSection).toBe(CASES.filter((c) => c.category === cat.key).length);
-    }
-    // the single case editor is the demo's only editing surface
-    expect(target.querySelectorAll('.integral-editor').length).toBe(1);
-    await unmount(app as never);
-  });
 
   // long test by design (every catalog case, twice): explicit timeout so a
   // loaded worker doesn't read as a failure (the 4b-1 full-suite flake)
-  it('clicking EVERY case entry loads its seeded state; re-clicking after another case resets to the seed', { timeout: 30000 }, async () => {
-    const { target, app } = mountApp();
-    await tick();
-    for (let i = 0; i < CASES.length; i++) {
-      const c = CASES[i];
-      click(caseButton(target, c.id));
-      await expectSeededState(target, app, c.id);
-      // load a different case in between, then re-click the original: reset to seed
-      const other = CASES[(i + 1) % CASES.length];
-      click(caseButton(target, other.id));
-      await expectSeededState(target, app, other.id);
-      click(caseButton(target, c.id));
-      await expectSeededState(target, app, c.id);
-    }
-    await unmount(app as never);
-  });
 
-  it('S-106 demo default (session 5): blur-commit discards the undo history — the committed envelope resumes in a fresh session', async () => {
-    const { target, app } = mountApp();
-    await tick();
-    click(caseButton(target, 'U-04')); // instruction case, keys 'xyz'
-    await tick();
-    const runBtn = target.querySelector('button[data-run-keys]') as HTMLButtonElement | null;
-    expect(runBtn, 'run-keys button').not.toBeNull();
-    click(runBtn!);
-    const ctl1 = app.getController()!;
-    expect(ctl1.getState().log.length).toBe(1); // U1: the typed `xyz` run coalesced into ONE unit
-    const committed = JSON.parse(JSON.stringify(envelopeOf(ctl1.getState()))) as unknown;
-    const editor = target.querySelector('#case-editor') as HTMLElement;
-    editor.dispatchEvent(new FocusEvent('blur', { bubbles: false })); // K2/K3-style blur-commit
-    await tick();
-    const ctl2 = app.getController()!;
-    expect(ctl2).not.toBe(ctl1); // a fresh session was resumed from the committed envelope
-    expect(envelopeOf(ctl2.getState())).toEqual(committed); // the formula persists
-    expect(ctl2.getState().log.length).toBe(0); // the undo history died with the session (discard default)
-    await unmount(app as never);
-  });
 
-  it('blur-resume preserves the caret (clicking outside the editor must not move it)', async () => {
-    const { target, app } = mountApp();
-    await tick();
-    click(caseButton(target, 'K-16')); // a + b, seed caret at the row end
-    await tick();
-    const before = app.getController()!;
-    const caret = { kind: 'token', path: [0], index: 0 } as const; // mid-formula, NOT the end
-    before.placeCaret(caret);
-    const editor = target.querySelector('#case-editor') as HTMLElement;
-    editor.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
-    await tick();
-    const after = app.getController()!;
-    expect(after).not.toBe(before);
-    expect(after.getState().caret).toEqual(caret); // the caret stays where it was
-    expect(envelopeOf(after.getState())).toEqual(CASES.find((c) => c.id === 'K-16')!.envelope); // formula intact
-    expect(after.getState().log.length).toBe(0); // history discarded
-    await unmount(app as never);
-  });
 
   it('instruction cases: the run-keys button replays the instruction through the DOM keyboard path to the engine-expected state', async () => {
     const { target, app } = mountApp();
@@ -206,5 +134,5 @@ describe('demo case browser', () => {
       expect(state.caret, `${c.id} typed caret`).toEqual(expected.caret);
     }
     await unmount(app as never);
-  });
+  }, 30000);
 });

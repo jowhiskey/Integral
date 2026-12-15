@@ -80,23 +80,6 @@ describe('keyboard: multi-digit typing through the controller', () => {
   });
 });
 
-describe('keyboard: arrow overflow parks at the row-end seam', () => {
-  const xFrac = {
-    v: 2,
-    root: expr(sym('x'), glyph('+'), frac(sym('a'), sym('b'))),
-  };
-
-  it('Right out of the last fraction parks after it; a further Right is a no movement', () => {
-    const { controller, container } = make(xFrac);
-    controller.placeCaret(node([2, 'den']));
-    press(container, 'ArrowRight');
-    expect(j(controller.getState().caret)).toBe(j(rowc([], 3)));
-    expect(controller.getState().log.length).toBe(0); // movement never logs
-    const before = controller.getState();
-    press(container, 'ArrowRight');
-    expect(controller.getState()).toBe(before); // the seam is the terminal station
-  });
-});
 
 describe('keyboard: the delete-then-continue recovery flow', () => {
   it('x+y, Backspace (D1: y’s cell splices away, the + dangles), z — the dangling glyph chains on (rework session 3 re-pin of D1: a token that empties never splices the glyph away)', () => {

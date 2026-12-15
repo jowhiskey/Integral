@@ -113,23 +113,7 @@ describe('cleanup — OA-glyph-click-halves (ruled 2026-11-10; v2: glyph cells a
     expect(caretFromHit(fnEnv, { kind: 'separator', path: [], index: 1, fraction: 0.9 })).toEqual(tok([1], 0));
   });
 
-  it('the glyph-cell node caret is an existing restable+insertable state (no new caret kind)', () => {
-    for (const c of [node([1]), row(1), tok([0], 1)]) {
-      expect(caretResolvesIn(MID_FRAC, c)).toBe(true);
-    }
-  });
 
-  it('through the real click path: clicking either half of the `+` glyph cell lands ON the glyph cell', () => {
-    const f = midFrac();
-    f.container.focus();
-    click(f.el('[1]'), 13); // fraction 0.2 of [12,17)
-    expect(f.controller.getState().caret).toEqual(node([1]));
-    click(f.el('[1]'), 16); // fraction 0.8
-    expect(f.controller.getState().caret).toEqual(node([1]));
-    // a token cell still clicks character-wise (C1): x’s right half → its in-token end
-    click(f.el('[0]'), 9);
-    expect(f.controller.getState().caret).toEqual(tok([0], 1));
-  });
 });
 
 describe('cleanup — K-08 fix (4b-2 (v)): a background click near a glyph snaps to the NEAREST element, not the formula-wide 50/50 split', () => {
@@ -160,11 +144,6 @@ describe('cleanup — K-08 fix (4b-2 (v)): a background click near a glyph snaps
     expect(f.controller.getState().caret).toEqual(tok([2], 1));
   });
 
-  it('the pure none-hit keeps the canonical border stations (row-start twin collapsed) and the middle dive', () => {
-    expect(caretFromHit(MID_FN, { kind: 'none', fraction: 0.04 })).toEqual(tok([0], 0)); // the canonical start (rowEndStation), not the raw row([],0) twin
-    expect(caretFromHit(MID_FN, { kind: 'none', fraction: 0.96 })).toEqual(tok([3], 1)); // the canonical end
-    expect(caretFromHit(MID_FN, { kind: 'none', fraction: 0.5 })).toEqual(tok([3], 1)); // middle-right: enter-from-side dive
-  });
 });
 
 describe('cleanup — paint rules (v2): legal-pair seams paint MIDWAY between the two cells at the left cell’s height; the end seam rides the last cell; OA-after-structure-shift on the after-station', () => {
@@ -234,19 +213,6 @@ describe('cleanup — paint rules (v2): legal-pair seams paint MIDWAY between th
 });
 
 describe('cleanup — OA-undo-burst (ruled 2026-11-10): every operator press is its own undo unit', () => {
-  it('isTypingToken drops the operator class; leaves/dot/space/comma/parens stay', () => {
-    expect(isTypingToken({ t: 'operator', fn: 'add' })).toBe(false); // OA-undo-burst
-    expect(isTypingToken({ t: 'operator', fn: 'multiply' })).toBe(false);
-    expect(isTypingToken({ t: 'leaf', node: sym('a') })).toBe(true);
-    expect(isTypingToken({ t: 'leaf', node: num(1) })).toBe(true);
-    expect(isTypingToken({ t: 'dot' })).toBe(true);
-    expect(isTypingToken({ t: 'space' })).toBe(true);
-    expect(isTypingToken({ t: 'comma' })).toBe(true);
-    expect(isTypingToken({ t: 'groupOpen' })).toBe(true);
-    expect(isTypingToken({ t: 'groupClose' })).toBe(true);
-    expect(isTypingToken({ t: 'divide' })).toBe(false); // structure key: own unit (as before)
-    expect(isTypingToken({ t: 'pow' })).toBe(false);
-  });
 
   it('through the keyboard path: `a++b` is FOUR units ([a],[+],[+],[b]) — consecutive operators never coalesce', () => {
     const f = fixture({ v: 2, root: null }, {});

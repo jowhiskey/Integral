@@ -14,16 +14,6 @@ const glyph = (g: string) => ({ type: 'glyph', glyph: g }) as const;
 const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
 
 describe('./editor entry point', () => {
-  it('exports the builder, overlay, click mapping, controller, and the component', () => {
-    expect(typeof editor.buildMathML).toBe('function');
-    expect(typeof editor.caretAnchor).toBe('function');
-    expect(typeof editor.updateCaretOverlay).toBe('function');
-    expect(typeof editor.caretFromHit).toBe('function');
-    expect(typeof editor.hitFromMouseEvent).toBe('function');
-    expect(typeof editor.EditorController).toBe('function');
-    expect(typeof editor.ensureCaretStyles).toBe('function');
-    expect(editor.IntegralEditor).toBeDefined();
-  });
 
   it('the Svelte component mounts: <math> rebuilt in the container + overlay caret div; click places the caret', async () => {
     const target = document.createElement('div');

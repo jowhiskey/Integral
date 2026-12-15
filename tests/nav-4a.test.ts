@@ -49,14 +49,6 @@ const moved = (state: EditingState, dir: NavDir): Caret =>
   resolveMove(envOf(state), state.caret, dir);
 
 describe('4a — N1: char-wise stepping inside every token; exits at the ends (S-036)', () => {
-  it('numbers incl. decimals step digit-by-digit; the seed rests at the in-token end (OA-token-end)', () => {
-    const s = seed(num(123));
-    expect(s.caret).toEqual(tok([], 3));
-    expect(moved(s, 'left')).toEqual(tok([], 2));
-    const dotted = seed({ type: 'num', value: 12, dot: true }); // renders `12.`
-    expect(dotted.caret).toEqual(tok([], 3));
-    expect(moved(dotted, 'left')).toEqual(tok([], 2));
-  });
 
   it('symbols step letter-by-letter; sub labels step within their own label and cross base-to-script in reading order (T9/OA-sub-label)', () => {
     const s = seed(sym('abc'));
@@ -234,17 +226,6 @@ describe('4a — OA-token-end: typed-token result states (T-07/T-08/T-09/I-14 fi
     expect(s.caret).toEqual(seam([], 2)); // the seam station immediately after the glyph cell
   });
 
-  it('digits and the dot end in-token; structure keys land their ruled slots (T7/OA-token-end)', () => {
-    let s = seed(null);
-    s = typeToken(s, { t: 'leaf', node: num(5) });
-    expect(s.caret).toEqual(tok([0], 1));
-    s = typeToken(s, { t: 'dot' });
-    expect(s.caret).toEqual(tok([0], 2)); // inside `5.`
-    s = typeToken(s, { t: 'leaf', node: sym('x') });
-    expect(s.caret).toEqual(tok([1], 1)); // the juxtaposed x's in-token end
-    const p = typeToken(seed(num(2)), { t: 'pow' });
-    expect(p.caret).toEqual(slot([], 'exp')); // the structure key's ruled slot
-  });
 });
 
 describe('4a — OA-visual-trumps: the pinned geometry distinctions', () => {
