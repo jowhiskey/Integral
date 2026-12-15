@@ -21,7 +21,7 @@ src/editor/     # DOM layer: MathML rendering, caret overlay, click placement, k
 4. **No plain-text input/REPL features here** — text parsing belongs to host applications; Integral is the live WYSIWYG editor only.
 5. **No consuming-project references** in code, docs, commit messages, or rationale. Negative references count as references.
 6. **Isomorphic**: no DOM APIs in `src/ast` — it must run in Node and the browser. DOM/MathML lives in the editor layer.
-7. **Direct AST→mathjs fold** (`toMathNode()`), never strings — no `AST → string → math.parse` anywhere.
+7. **Direct AST→mathjs fold** (`toMathNode()`), never through strings for structure nodes — no structure `AST → string → math.parse` anywhere. **Amended 2026-12-15 (owner ruling, expr-node rework arc):** the flat glyph cells of an `expr` node MAY be stringified and run through `math.parse` inside `expr.toMathNode()`; structure cells are spliced in as placeholder symbols via `Node.transform`, so structure nodes themselves never pass through a string.
 8. **Minimal code, maximal reuse.** Every added line of code is a potential future bug — before writing a new function/method, look for an existing pattern to reuse or extend; prefer simplifying and recycling over near-duplicates; delete code your change makes redundant.
 
 ## Working environment
