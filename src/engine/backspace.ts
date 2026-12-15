@@ -313,6 +313,38 @@ const unitRetype = (
     ? { node: unitOf(value, run), reverted: false }
     : { node: implicitPair(value, symOf(run)), reverted: true };
 
+/** The whole-cell death of an expr row cell (2026-12-15 rework, chunk 3): a
+ *  plain deleteAt splice at the cell's row position — the reducer's
+ *  adjustRowCaret lands every caret that lived in the cell on the freed seam,
+ *  so `freedSpot` is the exact result caret. When the dying cell is the
+ *  expr's LAST one the EXPR node dies instead (an empty expr renders
+ *  nothing — the OA-invisible-death analog), recursing through the expr's own
+ *  ref (root → empty formula, slot → □, parent-row cell → the v1 pending
+ *  null; a direct expr cell can never be the parent — the boundary rejects
+ *  it). No pending nulls, no implicit pairs: the backspace manufacturing
+ *  machinery (glyphBond / gapMerge / headDelete's pair+fence fabrication)
+ *  never runs on expr rows. */
+function exprCellDeath(env: Envelope, ref: Extract<Ref, { at: 'cell' }>, kind: BackspaceKind): BackspaceDecision {
+  const row = nodeAt(env, ref.path);
+  if (row === null || row.type !== 'expr') {
+    return { kind, ops: [{ op: 'deleteAt', at: posOfRef(ref) }], caret: freedSpot(ref) };
+  }
+  const cells = rowArgs(row);
+  if (cells.length === 1) {
+    const death = tokenDeath(env, ref.path);
+    return { kind, ops: death.ops, caret: death.caret };
+  }
+  // The cell splices out of the rebuilt expr in ONE place op with an explicit
+  // result caret (the freed seam) — deleteAt's adjustRowCaret would leave a
+  // node caret ON the expr row itself unchanged instead of landing on it.
+  const node = {
+    type: 'expr',
+    cells: [...cells.slice(0, ref.index), ...cells.slice(ref.index + 1)],
+  } as NodeJson;
+  const to: Caret = freedSpot(ref);
+  return { kind, ops: [{ op: 'place', node, at: replacePosOfRef(refOfPath(ref.path)), to }], caret: to };
+}
+
 /** D1: a deletion that empties a token removes the NODE — at an args cell the
  *  cell becomes the PENDING NULL (the glyph survives as dangling; the D2 rule
  *  deletes it next), at a fixed slot the □, at the root the empty formula. */
@@ -338,6 +370,11 @@ function tokenDeath(env: Envelope, path: Path, station?: Caret): BackspaceDecisi
     return { kind: 'token-death', ops: [{ op: 'deleteAt', at: posOfRef(ref) }], caret: freedSpot(ref) };
   }
   const row = nodeAt(env, ref.path) as NodeJson;
+  if (row.type === 'expr') {
+    // Expr cells are never empty slots (the fromJSON boundary rejects null
+    // cells), so the death splices the whole cell out — never a null-fill.
+    return exprCellDeath(env, ref, 'token-death');
+  }
   const cells = rowArgs(row).map((c, i) => (i === ref.index ? null : c));
   // OA-invisible-death: nulling the last visible cell of an implicit row kills
   // the whole invisible row chain in the SAME keypress (nothing visible →
@@ -1081,6 +1118,22 @@ function tail(env: Envelope, path: Path, station: Caret, ctx: BsCtx): BackspaceD
       const ref = refOfPath(path);
       return { kind: 'token-death', ops: [{ op: 'deleteAt', at: posOfRef(ref) }], caret: freedSpot(ref) };
     }
+    case 'glyph': {
+      // A flat glyph cell (an expr row cell) dies whole — the expr analog of
+      // the fence-token death: one deleteAt splice, never a char peel, never
+      // a manufacturing splice (2026-12-15 rework, chunk 3).
+      const ref = refOfPath(path);
+      if (ref.at !== 'cell') return noopDecision(station); // unreachable: glyphs live only as expr cells
+      return exprCellDeath(env, ref, 'glyph');
+    }
+    case 'expr': {
+      // The expr as the left-adjacent element of a parent row seam, or a node
+      // caret on the expr itself: transparent at its right edge — descend to
+      // the last cell; an empty expr (renders nothing) dies whole.
+      const args = rowArgs(node);
+      if (args.length === 0) return tokenDeath(env, path, station);
+      return tail(env, [...path, args.length - 1], station, ctx);
+    }
     default:
       return noopDecision(station);
   }
@@ -1098,6 +1151,19 @@ function rowSeam(env: Envelope, rowPath: Path, index: number, station: Caret, ct
   if (row.type === 'op' && rowIsImplicit(row) && args.length > 0 && args.every((c) => c === null)) {
     const death = invisibleRowDeath(env, rowPath, null);
     if (death !== null) return death;
+  }
+  // An expr's flat row (2026-12-15 rework, chunk 3): the seam's
+  // left-adjacent CELL is the deletable object — char-wise inside text
+  // cells, whole-cell for glyphs, the structure rules (D5/D6/D7) for
+  // structure cells. No gap objects, no glyph bonds, no pending nulls: the
+  // v1 manufacturing rules below never fire on expr rows. At the row start
+  // a cell-hosted expr defers to the parent row's seam at its cell (the
+  // stationLeftOf twin station); a root/slot expr falls through to the
+  // shared region-start rules.
+  if (row.type === 'expr') {
+    if (index > 0) return tail(env, [...rowPath, index - 1], station, ctx);
+    const ref = refOfPath(rowPath);
+    if (ref.at === 'cell') return rowSeam(env, ref.path, ref.index, station, ctx);
   }
   const fn = row.type === 'fn';
   const atEnd = index >= args.length;
@@ -1346,6 +1412,8 @@ function nodeStation(env: Envelope, caret: Extract<Caret, { kind: 'node' }>, ctx
     case 'pow':
     case 'root':
     case 'assign':
+    case 'expr': // a node caret on the expr reads as its end seam — tail descends to the last cell
+    case 'glyph': // a node caret on a glyph cell deletes the cell whole
       return tail(env, caret.path, caret, ctx);
     default:
       return noopDecision(caret);
@@ -1503,6 +1571,19 @@ function d5GateFwd(env: Envelope, target: Path, station: Caret, ctx: { readonly 
 function delTokenDeath(env: Envelope, path: Path, caret: Caret): DeleteDecision {
   const decision = tokenDeath(env, path, caret);
   return { kind: 'token-death', ops: decision.ops, caret: decision.caret };
+}
+
+/** Forward mirror of exprCellDeath (2026-12-15 rework, chunk 3): Del at an
+ *  expr seam splices the facing glyph cell out with one deleteAt (the seam
+ *  caret stays put — adjustRowCaret keeps the index); the expr's last cell
+ *  kills the expr node itself. Never a manufacturing splice. */
+function delExprCell(env: Envelope, ref: Extract<Ref, { at: 'cell' }>, caret: Caret): DeleteDecision {
+  const row = nodeAt(env, ref.path);
+  if (row !== null && row.type === 'expr' && rowArgs(row).length === 1) {
+    const death = tokenDeath(env, ref.path);
+    return { kind: 'glyph', ops: death.ops, caret: death.caret };
+  }
+  return { kind: 'glyph', ops: [{ op: 'deleteAt', at: posOfRef(ref) }], caret };
 }
 
 /** The D1/D3 forward surgery on a num/sym/unit token: `keep` is the surviving
@@ -1663,6 +1744,11 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
         return delNoop(caret);
       }
       const target = args[caret.index] as NodeJson;
+      // A flat glyph cell right-adjacent to the seam dies whole (the expr
+      // row's forward glyph rule — chunk 3): one deleteAt splice.
+      if (target.type === 'glyph') {
+        return delExprCell(env, { at: 'cell', path: caret.path, index: caret.index }, caret);
+      }
       // OA-del-highlight (rec-mwe0xrj1-0): Del at the seam facing a fenceless
       // 2D structure arms the D5 highlight (was the named no-op); rows and
       // fenced containers right-adjacent stay named no-ops.
@@ -1771,6 +1857,11 @@ function forwardGap(env: Envelope, caret: Caret, ctx: { ctrl: boolean; units: Re
     return delNoop(caret); // a pending cell / row end — the forward glyph mirror is unruled (named)
   }
   const target = args[next] as NodeJson;
+  if (target.type === 'glyph') {
+    // A glyph cell right-adjacent to the gap dies whole (the expr row's
+    // forward glyph rule — chunk 3); the caret stays at its own token's end.
+    return delExprCell(env, { at: 'cell', path: ref.path, index: next }, caret);
+  }
   if (isD5Structure(target) || isRowNode(target) || target.type === 'group' || target.type === 'fn') {
     return delNoop(caret); // structures/nested rows/containers: unruled mirrors
   }

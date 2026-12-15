@@ -751,12 +751,20 @@ export class EditorController {
   }
 
   /** Run an engine call, swallowing typed EngineError rejections (defined
-   *  no-ops at the DOM boundary); anything else propagates. Null = rejected. */
+   *  no-ops at the DOM boundary); anything else propagates. Null = rejected.
+   *  2026-12-15 rework (chunk 3): a ValidationError from the reducer's
+   *  fromJSON contract gate is likewise a classified defined no-op (the same
+   *  session-5 rider the typing path carries) — e.g. a v1 deletion rule that
+   *  could still misfire on an expr-hosted structure; nothing reaches the DOM. */
   private tryEngine<T>(fn: () => T): T | null {
     try {
       return fn();
     } catch (e) {
       if (e instanceof EngineError) return null;
+      if (e instanceof ValidationError) {
+        reportNoop('rule', 'validation');
+        return null;
+      }
       throw e;
     }
   }
