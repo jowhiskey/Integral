@@ -81,7 +81,7 @@
 
       /* ——— case browser: compact header row + internally scrolling grid ——— */
       .browser {
-        flex: 0 1 auto;
+        flex: 0 1 auto; /* sized by the (static) catalog; the grid scrolls past the cap */
         min-height: 8em;
         max-height: 50vh;
         display: flex;
@@ -188,9 +188,8 @@
 
       /* ——— testing area: editor column + test-logger panel ——— */
       .stage {
-        flex: 1 1 auto;
+        flex: 1 1 0; /* zero basis: the panel claims the leftover height and holds it — the step list scrolls, never the panel grows */
         min-height: 0;
-        max-height: 72vh;
         display: flex;
         gap: 0.9em;
         border: 1px solid var(--line);
@@ -506,9 +505,9 @@
         list-style: none;
         margin: 0;
         padding: 0;
-        flex: 1 1 auto; /* grows with the entries up to the available height… */
+        flex: 1 1 auto; /* fills the panel's fixed height… */
         min-height: 4em;
-        overflow-y: auto; /* …and scrolls */
+        overflow-y: auto; /* …and scrolls past it */
         border: 1px solid var(--line-soft);
         border-radius: 6px;
         background: var(--surface);
