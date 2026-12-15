@@ -41,7 +41,7 @@
   import { toMathML, type Envelope } from '../src/ast/index.js';
   import { EditorController } from '../src/editor/index.js';
   import { caretResolvesIn, envelopeOf, setNoopClassifier, type Caret, type EditingState, type NoopEvent } from '../src/engine/index.js';
-  import { CATEGORIES, CASES, type CatalogCase } from './cases.js';
+  import { CATEGORIES, CASES, demoVocabulary, type CatalogCase } from './cases.js';
   import { Recorder } from './recorder.js';
   import {
     deriveMechanicalNoop,
@@ -57,8 +57,13 @@
   let recorder: Recorder | null = null;
   let activeId: string | null = $state(null);
   /** Demo contextual vocabulary (defined names) — drives the variable pills
-   *  in the suggestion band/box and the green glyph classification. */
-  const DEMO_CONTEXTUAL = { names: ['Length', 'mmyVariable', 'x_max'] };
+   *  in the suggestion band/box and the green glyph classification. The names
+   *  are the ones the catalog's engineering formulas use. */
+  const DEMO_CONTEXTUAL = { names: ['U2', 'uC', 'tau', 'sigma', 'XL', 'XC'] };
+  /** Static vocabulary: stock units + the host compound units the engineering
+   *  cases use. The unit gate reads the vocabulary it is handed, so the host
+   *  names must be listed here. */
+  const DEMO_VOCAB = demoVocabulary();
   /** Compact live line (kept from the old readouts, now inside the logger header). */
   let caretText = $state('—');
   let rejectionText = $state('—');
@@ -187,6 +192,7 @@
     caseContainer.replaceChildren();
     controller = new EditorController(caseContainer, {
       envelope,
+      vocabulary: DEMO_VOCAB,
       contextual: DEMO_CONTEXTUAL,
       onStateChange: refresh,
       staticCaret, // view-only state: static red caret even while the editor is unfocused
@@ -335,6 +341,7 @@
     if (!caseContainer) return;
     controller = new EditorController(caseContainer, {
       envelope: { v: 2, root: null },
+      vocabulary: DEMO_VOCAB,
       contextual: DEMO_CONTEXTUAL,
       onStateChange: refresh,
     });
@@ -363,7 +370,7 @@
         const caret = ctl.getState().caret; // blur must not move the caret
         ctl.destroy();
         container.replaceChildren();
-        controller = new EditorController(container, { envelope: committed, contextual: DEMO_CONTEXTUAL, onStateChange: refresh });
+        controller = new EditorController(container, { envelope: committed, vocabulary: DEMO_VOCAB, contextual: DEMO_CONTEXTUAL, onStateChange: refresh });
         if (caretResolvesIn(committed, caret)) controller.placeCaret(caret); // resume where the caret was
         refresh(controller.getState());
       }, 0);
@@ -505,8 +512,8 @@
     {/if}
     {#if activeCase}
       <div class="note">
-        <strong>{activeCase.id}</strong> — {activeCase.stress}
-        <span class="rules">rules: {activeCase.rules.join(', ')}</span>
+        <strong>{activeCase.id}</strong> — {activeCase.label}
+        <span class="rules">{activeCase.stress}</span>
       </div>
     {/if}
     <div class="readouts">
