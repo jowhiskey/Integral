@@ -153,6 +153,11 @@ const CARET_CSS = `
 .integral-fence-paint {
   color: #2d6247;
 }
+.integral-fence-hover {
+  color: #2d6247;
+  background-color: #b9f1df;
+  border-radius: 2px;
+}
 `;
 
 const styledDocs = new WeakSet<Document>();
@@ -207,6 +212,12 @@ export class EditorController {
    *  the exact element that was stamped, even across surgical re-stamps).
    *  Transient UI state, never logged, never serialized. */
   private fencePainted: ReadonlyMap<string, Element> = new Map();
+  /** Paren redesign chunk 3 (2026-12-14): the fence glyph under the pointer
+   *  (null = none), plus the currently washed hover pair — keyed by fence ref
+   *  key, valued by the stamped element, mirroring fencePainted. Transient
+   *  UI state, never logged, never serialized. */
+  private hoveredFence: FenceRef | null = null;
+  private fenceHovered: ReadonlyMap<string, Element> = new Map();
   /** U1 run-closing (rework session 5): the last action kind. A consecutive
    *  typing run coalesces into ONE log entry; any non-typing action (structure
    *  key, Backspace, arrow, Home/End, click, undo/redo, blur-commit) closes
@@ -376,10 +387,12 @@ export class EditorController {
 
   private readonly handleMouseOver = (event: MouseEvent): void => {
     this.setHovered(this.variableNameAt(event));
+    this.setFenceHovered(this.fenceAtPointer(event)); // paren redesign chunk 3: the fence hover wash
   };
 
   private readonly handleMouseLeave = (): void => {
     this.setHovered(null);
+    this.setFenceHovered(null);
   };
 
   // ——— Suggestion band + box (T9 keyboard path, ruled 2026-12-12) ———
@@ -731,6 +744,7 @@ export class EditorController {
     this.updateCaret();
     this.repaintNamesAround(prev); // fixing round 4: name paint follows the caret surgically
     this.refreshFencePaint(); // paren redesign chunk 2: fence paint follows the caret surgically too
+    this.refreshFenceHover(); // chunk 3: the hover wash heals the same surgical wipe
     this.refreshSuggestions();
     this.onCaretChange?.(caret);
     this.onStateChange?.(this.state);
@@ -973,6 +987,60 @@ export class EditorController {
     this.fencePainted = want;
   }
 
+  /** Paren redesign chunk 3 (2026-12-14): the fence glyph under the pointer
+   *  (null = none) — the event target resolved through fenceGlyphs, the same
+   *  map the click path hit-tests with. */
+  private fenceAtPointer(event: MouseEvent): FenceRef | null {
+    if (this.rendered === null) return null;
+    const target = event.target;
+    if (!(target instanceof Element)) return null;
+    const info = this.rendered.fenceGlyphs.get(target);
+    return info === undefined ? null : { path: info.path, side: info.side };
+  }
+
+  /** Set the hovered fence (change-only, compared by ref key) and re-stamp. */
+  private setFenceHovered(ref: FenceRef | null): void {
+    const key = ref === null ? null : fenceRefKey(ref);
+    const prev = this.hoveredFence === null ? null : fenceRefKey(this.hoveredFence);
+    if (key === prev) return;
+    this.hoveredFence = ref;
+    this.refreshFenceHover();
+  }
+
+  /** The hover pair: the hovered glyph plus its partner per fencePartnerOf;
+   *  null when nothing is hovered or the hover is DANGLING (no paint/wash). */
+  private hoverFencePair(): readonly [FenceRef, FenceRef] | null {
+    if (this.hoveredFence === null) return null;
+    const env = toJSON(this.state.root);
+    const partner = fencePartnerOf(env, this.hoveredFence.path, this.hoveredFence.side);
+    if (partner === null) return null;
+    return [this.hoveredFence, partner];
+  }
+
+  /** Re-stamp the fence hover: the hovered pair gets `.integral-fence-hover`
+   *  (#2d6247 paint + #b9f1df wash), everything previously washed but no
+   *  longer wanted loses it. Unlike the caret paint this is NOT focus-gated
+   *  — the pointer drives it, like the variable hover/wash — and there is no
+   *  right-of-caret ambiguity: the hovered glyph is the definite target.
+   *  Called on hover change, after every full rebuild (fresh elements), and
+   *  after every surgical caret move (heals a same-key wipe by
+   *  repaintNamesAround). Coexists with the caret paint: a different class,
+   *  both may be present on one glyph. */
+  private refreshFenceHover(): void {
+    const want = new Map<string, Element>();
+    if (this.rendered !== null) {
+      for (const ref of this.hoverFencePair() ?? []) {
+        const el = this.rendered.fenceByRef.get(fenceRefKey(ref));
+        if (el !== undefined) want.set(fenceRefKey(ref), el);
+      }
+    }
+    for (const [key, el] of this.fenceHovered) {
+      if (!want.has(key)) el.classList.remove('integral-fence-hover');
+    }
+    for (const [key, el] of want) el.classList.add('integral-fence-hover');
+    this.fenceHovered = want;
+  }
+
   /** One Backspace key (D1–D9; Ctrl = the D3 variants): at most one engine
    *  decision = at most one op = one log entry; the first-press D5 highlight
    *  arms the transient UI state (nothing applied, nothing logged — U2) and
@@ -1105,6 +1173,7 @@ export class EditorController {
     this.mathEl = rendered.math;
     this.rendered = rendered;
     this.refreshFencePaint(); // fresh elements: re-stamp the caret's fence pair
+    this.refreshFenceHover(); // ...and the hovered fence pair
     this.updateCaret();
     this.refreshSuggestions();
   }
@@ -1175,6 +1244,7 @@ export class EditorController {
     this.pendingDeadPow = false;
     this.takeHighlight(); // blur is not the confirming BS (D5)
     this.setHovered(null); // fixing round 4: the hover dies with the session — a commit while the pointer still rests on the glyph must not leave a stuck wash at rest
+    this.setFenceHovered(null); // chunk 3: the fence hover wash dies with the session too
     this.closeSuggest(); // the band dies with the session
     if (this.state.log.length > 0) this.settle(); // S-051: blur leaves a TYPED run — the conversion lands first
     this.lastAction = 'other'; // blur closes the run (U1)
@@ -1394,6 +1464,7 @@ export class EditorController {
       this.updateCaret();
       this.repaintNamesAround(caret); // fixing round 4: name paint follows the caret surgically
       this.refreshFencePaint(); // paren redesign chunk 2: fence paint follows the caret surgically too
+      this.refreshFenceHover(); // chunk 3: the hover wash heals the same surgical wipe
       this.onCaretChange?.(next.caret);
       this.onStateChange?.(this.state);
     } else {
@@ -1468,6 +1539,7 @@ export class EditorController {
   /** Detach the listeners (the rendered DOM stays as-is). */
   destroy(): void {
     this.setHovered(null); // fixing round 4: teardown never leaves a stuck hover/wash behind
+    this.setFenceHovered(null); // chunk 3: ...and no stuck fence wash either
     this.container.removeEventListener('click', this.handleClick);
     this.container.removeEventListener('keydown', this.handleKeydown);
     this.container.removeEventListener('keyup', this.handleKeyup);
