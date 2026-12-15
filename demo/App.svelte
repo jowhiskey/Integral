@@ -337,6 +337,16 @@
     return e === undefined ? '?' : inputSummary(e.input);
   };
 
+  /** Leaving the logger chrome releases a held caret — unless focus stays
+   *  inside the panel or returns to the editor, whose own focus handler
+   *  supersedes the hold. */
+  function onLoggerFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget;
+    if (next instanceof Node && loggerCol != null && loggerCol.contains(next)) return;
+    if (next === caseContainer) return;
+    controller?.holdCaret(false);
+  }
+
   onMount(() => {
     if (!caseContainer) return;
     controller = new EditorController(caseContainer, {
@@ -361,10 +371,16 @@
       // View-only clicks must not append steps to the session.
       setTimeout(() => {
         if (inspectingNow) return;
-        const active = container.ownerDocument.activeElement;
-        if (active instanceof Node && loggerCol != null && loggerCol.contains(active)) return;
         const ctl = controller;
         if (!ctl) return;
+        const active = container.ownerDocument.activeElement;
+        if (active instanceof Node && loggerCol != null && loggerCol.contains(active)) {
+          // Focus moved into the logger chrome: still no commit — and the caret
+          // keeps painting (ordinary blink) so the formula stays locatable while
+          // a flag comment is typed.
+          ctl.holdCaret(true);
+          return;
+        }
         const committed = ctl.commit();
         recorder?.recordCommit(); // replay anchor: full snapshot after every commit
         const caret = ctl.getState().caret; // blur must not move the caret
@@ -527,7 +543,7 @@
       </div>
     </div>
   </div>
-  <div class="logger-col" bind:this={loggerCol}>
+  <div class="logger-col" bind:this={loggerCol} onfocusout={onLoggerFocusOut}>
     <div class="live-line">
       <span class="caret-readout" data-caret>caret {caretText}</span>
       <span class="rejection-readout" class:ok={rejectionText === '—'} data-rejection>rejection {rejectionText}</span>

@@ -184,6 +184,25 @@ describe('chunk 2 (v2) — caret-touch fence paint (#2d6247 on glyph + match)', 
     expect(paintedRefs(controller)).toHaveLength(2);
   });
 
+  it('a host-held caret keeps painting (blinking, not static) while the container is unfocused', () => {
+    const { container, controller } = mk(expr(glyph('('), sym('a'), glyph(')')));
+    const caret = container.querySelector('.integral-caret') as HTMLElement;
+    container.focus();
+    controller.placeCaret(tokc([1], 1)); // (a|)
+    container.blur();
+    expect(caret.style.display).toBe('none');
+    controller.holdCaret(true); // focus parked in the host's own chrome
+    expect(caret.style.display).not.toBe('none');
+    expect(caret.classList.contains('integral-caret-static')).toBe(false);
+    expect(paintedRefs(controller)).toHaveLength(2); // the fence pair paints with it
+    controller.holdCaret(false);
+    expect(caret.style.display).toBe('none');
+    controller.holdCaret(true);
+    container.focus(); // real focus supersedes the hold…
+    container.blur();
+    expect(caret.style.display).toBe('none'); // …so the hold does not survive it
+  });
+
   it('a tree change re-stamps the paint on the FRESH elements (full rebuild)', () => {
     const { container, controller } = mk(expr(glyph('('), sym('a'), glyph(')')));
     container.focus();

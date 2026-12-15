@@ -228,6 +228,11 @@ export class EditorController {
    *  keydown handler already acts only while focused; the caret div hides on
    *  blur too). */
   private focused = false;
+  /** Host-held visibility: a host that parks DOM focus in its own adjacent
+   *  chrome (a comment box, a toolbar) without leaving the editing surface
+   *  keeps the ordinary blinking caret painting while the container is
+   *  unfocused. Cleared on focus, where the focus flag takes over. */
+  private caretHeld = false;
   /** Static view-only caret: when true the overlay paints regardless of
    *  focus, styled `.integral-caret-static` (red, no blink). */
   private readonly staticCaret: boolean;
@@ -1015,11 +1020,12 @@ export class EditorController {
     this.fencePainted = this.restampFence(pair, this.fencePainted, 'integral-fence-paint');
   }
 
-  /** The caret overlay shows while the container is focused, or ALWAYS on a
-   *  static view-only state; the fence paint rides the same rule, so blur
-   *  clears both and focus restores both. */
+  /** The caret overlay shows while the container is focused, while the host
+   *  holds it visible (focus parked in adjacent chrome), or ALWAYS on a static
+   *  view-only state; the fence paint rides the same rule, so blur clears both
+   *  and focus restores both. */
   private caretVisible(): boolean {
-    return this.focused || this.staticCaret;
+    return this.focused || this.caretHeld || this.staticCaret;
   }
 
   /** Re-stamp one class across a fence pair: the wanted glyphs gain `cls`,
@@ -1216,11 +1222,21 @@ export class EditorController {
     this.refreshSuggestions();
   }
 
+  /** Hold the caret visible while DOM focus sits OUTSIDE the container — for a
+   *  host whose own chrome (a comment box, a toolbar) takes focus without
+   *  leaving the editing surface. The held caret is the ordinary blinking one,
+   *  not the red static view-only paint. A container focus clears the hold. */
+  holdCaret(visible: boolean): void {
+    this.caretHeld = visible;
+    this.updateCaret();
+    this.refreshFencePaint();
+  }
+
   /** Re-anchor the caret overlay against the current rendered tree (e.g.
    *  after a resize/scroll changed element rects). Does not rebuild the
-   *  MathML. The caret div is visible while the container is focused — or
-   *  ALWAYS on a static view-only state (staticCaret), painted red without
-   *  the blink. */
+   *  MathML. The caret div is visible while the container is focused, while
+   *  the host holds it (holdCaret) — or ALWAYS on a static view-only state
+   *  (staticCaret), painted red without the blink. */
   updateCaret(): void {
     if (this.rendered === null) return;
     if (!this.caretVisible()) {
@@ -1303,6 +1319,7 @@ export class EditorController {
 
   private readonly handleFocus = (): void => {
     this.focused = true; // show the caret while focused
+    this.caretHeld = false; // real focus supersedes a host hold
     this.updateCaret();
     this.refreshFencePaint(); // the fence pair paints with the caret
   };
