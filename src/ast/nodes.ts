@@ -566,6 +566,13 @@ export class SubscriptNode extends MathNode {
  */
 export function assignLhsName(node: MathNode | null): string | null {
   if (node === null) return null;
+  // 2026-12-15 rework (chunk 5): a slot holds an expr — a single-cell expr
+  // unwraps to its cell, so an expr-wrapped LHS keeps the same name channel
+  // (x = … with lhs expr[sym x] evaluates exactly like the bare-symbol lhs).
+  if (node.type === 'expr') {
+    const cells = (node as ExprNode).cells;
+    return cells.length === 1 ? assignLhsName(cells[0]) : null;
+  }
   if (node.type === 'sym') {
     const name = (node as SymbolNode).name;
     return name !== '' ? name : null;

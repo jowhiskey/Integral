@@ -221,11 +221,12 @@ describe('glyph typing: operators, parens, comma (chunk 2)', () => {
     expect(r.type).toBe('op'); // implicit pair [2, fence]
     expect((r as { args: NodeJson[] }).args[1].type).toBe('fence');
   });
-  it('comma splices a glyph cell only when the expr is a direct fn arg', () => {
+  it('comma splits a direct fn arg expr into two expr args (chunk 5); elsewhere a silent no-op', () => {
     const s0 = at(fn('f', expr(num(1))), row([0], 1));
     const s1 = typeToken(s0, { t: 'comma' });
     legal(s1);
-    expect(((rootOf(s1) as { args: NodeJson[] }).args[0] as { cells: NodeJson[] }).cells).toEqual([num(1), glyph(',')]);
+    expect((rootOf(s1) as { args: NodeJson[] }).args).toEqual([expr(num(1)), null]);
+    expect(s1.caret).toEqual(row([], 1));
     // at an expr root (not a fn arg) the comma is a silent no-op
     const s2 = at(expr(num(1)), row([], 1));
     expect(typeToken(s2, { t: 'comma' })).toBe(s2);
@@ -240,11 +241,15 @@ describe('glyph typing: operators, parens, comma (chunk 2)', () => {
     legal(s2);
     expect(cellsOf(s2)).toEqual([num(5), glyph('+'), num(0, true)]); // 0. born at the seam
   });
-  it('structure keys (/ ^ =) are silent no-ops inside an expr (chunk-5 surface)', () => {
+  it('structure keys (/ ^ =) restructure inside an expr (chunk 5 — matrix in expr-interop.test.ts)', () => {
     const s0 = at(expr(num(2), glyph('+'), num(3)), row([], 3));
-    expect(typeToken(s0, { t: 'divide' })).toBe(s0);
-    expect(typeToken(s0, { t: 'pow' })).toBe(s0);
-    expect(typeToken(s0, { t: 'assign' })).toBe(s0);
+    const s1 = typeToken(s0, { t: 'divide' });
+    legal(s1);
+    expect(cellsOf(s1)).toEqual([num(2), glyph('+'), frac(expr(num(3)), null)]);
+    expect(s1.caret).toEqual({ kind: 'slot', path: [2], slot: 'den' });
+    const s2 = typeToken(at(expr(num(2), glyph('+'), num(3)), row([], 2)), { t: 'assign' });
+    legal(s2);
+    expect(rootOf(s2)).toEqual({ type: 'assign', lhs: expr(num(2), glyph('+')), rhs: expr(num(3)) });
   });
 });
 

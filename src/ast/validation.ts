@@ -78,8 +78,16 @@ function isGlyphJson(value: unknown, glyph?: string): boolean {
  *  structure / an atomic paren span) or a non-unit glyph class ('sep' for
  *  + - * mod ,; 'fence' for unmatched fences and every ')'). Mirrors the
  *  nodes.ts gate tokenization — a paren span is atomic via a LOCAL
- *  stack-scan; cross-expr parens never match. */
+ *  stack-scan; cross-expr parens never match. `start`/`end` are the cell
+ *  index range the token covers (end exclusive) — the engine's span-aware
+ *  structure-key grab uses it (2026-12-15 rework, chunk 5). */
 type ExprTokenJson = ExprOperandKind | 'sep' | 'fence';
+
+export interface ExprUnitTokenJson {
+  readonly kind: ExprTokenJson;
+  readonly start: number;
+  readonly end: number;
+}
 
 /** The operand-unit kind of a non-glyph raw cell (mirrors nodes.ts
  *  exprCellUnitKind: num; sym + sub; every other node is a structure cell). */
@@ -91,10 +99,11 @@ function exprCellKindJson(cell: unknown): ExprOperandKind {
 }
 
 /** The operand-unit scan of a raw expr cells array (2026-12-15 rework): each
- *  token carries its kind and the cell index it STARTS at (a span reports
- *  its opening cell). Separator glyphs and fences are not units. */
-function exprUnitTokensJson(cells: readonly unknown[]): { kind: ExprTokenJson; start: number }[] {
-  const tokens: { kind: ExprTokenJson; start: number }[] = [];
+ *  token carries its kind and the cell range it covers (a span reports its
+ *  opening cell through its closing cell, end exclusive). Separator glyphs
+ *  and fences are not units. Exported for the engine's structure-key grab. */
+export function exprUnitTokensJson(cells: readonly unknown[]): ExprUnitTokenJson[] {
+  const tokens: ExprUnitTokenJson[] = [];
   let i = 0;
   while (i < cells.length) {
     const cell = cells[i];
@@ -109,20 +118,20 @@ function exprUnitTokensJson(cells: readonly unknown[]): { kind: ExprTokenJson; s
         }
       }
       if (j < cells.length) {
-        tokens.push({ kind: 'span', start: i });
+        tokens.push({ kind: 'span', start: i, end: j + 1 });
         i = j + 1;
         continue;
       }
-      tokens.push({ kind: 'fence', start: i }); // unmatched open fence
+      tokens.push({ kind: 'fence', start: i, end: i + 1 }); // unmatched open fence
       i += 1;
       continue;
     }
     if (isGlyphJson(cell)) {
-      tokens.push({ kind: (cell as { glyph: string }).glyph === ')' ? 'fence' : 'sep', start: i });
+      tokens.push({ kind: (cell as { glyph: string }).glyph === ')' ? 'fence' : 'sep', start: i, end: i + 1 });
       i += 1;
       continue;
     }
-    tokens.push({ kind: exprCellKindJson(cell), start: i });
+    tokens.push({ kind: exprCellKindJson(cell), start: i, end: i + 1 });
     i += 1;
   }
   return tokens;
