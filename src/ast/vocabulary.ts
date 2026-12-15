@@ -206,16 +206,10 @@ export function defineUnits(definitions: Readonly<Record<string, string>>): stri
  *  (`mm` / `millimeter` / `millimeters`) — they are ONE insert target,
  *  displayed under ONE label, not one row per name. */
 export interface UnitGroup {
-  /** Group identity: the SI conversion factor + dimensions of `1 <name>`,
-   *  flagged host/stock (a host compound like `Nm` SI-equals the stock joule
-   *  but must never merge with it). */
-  readonly key: string;
   /** The inserted unit symbol: the shortest member (codepoint asc on ties). */
   readonly canonical: string;
   /** The display label: the longest non-plural member (codepoint asc on ties). */
   readonly label: string;
-  /** All served names in the group, in vocabulary order. */
-  readonly members: readonly string[];
   /** Full-name members: non-plural and longer than the canonical symbol.
    *  These additionally match a typed prefix CASE-INSENSITIVELY (owner ruling
    *  2026-12-14 — newtonmeter / Newtonmeter / NEWTONMETER all trigger the
@@ -276,13 +270,13 @@ export function unitGroups(units: readonly string[]): ReadonlyMap<string, UnitGr
     else members.push(name);
   }
   const index = new Map<string, UnitGroup>();
-  for (const [key, members] of byKey) {
+  for (const members of byKey.values()) {
     const nonPlural = members.filter((m) => !isPluralOf(m, members));
     const labelPool = nonPlural.length > 0 ? nonPlural : members;
     const label = labelPool.reduce((a, b) => (b.length > a.length || (b.length === a.length && b < a) ? b : a));
     const canonical = members.reduce((a, b) => (b.length < a.length || (b.length === a.length && b < a) ? b : a));
     const names = nonPlural.filter((m) => m.length > canonical.length);
-    const group: UnitGroup = { key, canonical, label, members, names };
+    const group: UnitGroup = { canonical, label, names };
     for (const name of members) index.set(name, group);
   }
   unitGroupCache.set(units, index);

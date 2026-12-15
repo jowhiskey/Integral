@@ -587,9 +587,9 @@ function juxtaposeToken(ctx: Ctx, station: TokenStation, newTok: NodeJson, side:
   const text = stationText(station);
   const base = pathOfRef(ref);
   if (side === 'split' && offset > 0 && offset < text.length) {
-    const left = tokenHalf(node, text.slice(0, offset));
-    const right = tokenHalf(node, text.slice(offset));
-    if (left === null || right === null) return ctx.state;
+    const split = tokenSplitAt(node, text, offset);
+    if (split === null) return ctx.state;
+    const { left, right } = split;
     return place(ctx, { type: 'expr', cells: [left, newTok, right] } as NodeJson, replacePosOfRef(ref), pairCaret(base, 1, newTok));
   }
   const after = side === 'after' || (side === 'split' && offset === text.length);
@@ -602,6 +602,20 @@ function juxtaposeToken(ctx: Ctx, station: TokenStation, newTok: NodeJson, side:
 /** One half of a split num/sym token text; null when unrepresentable. */
 const tokenHalf = (node: NodeJson, s: string): NodeJson | null =>
   node.type === 'sym' ? symFromText(s) : numFromText(s);
+
+/** Split a token's text at `offset` into its two representable halves: both
+ *  must be representable, else null (the caller's defined no-op). `half` is
+ *  tokenHalf for a bare token, exprTokenHalf for an expr cell. */
+function tokenSplitAt(
+  node: NodeJson,
+  text: string,
+  offset: number,
+  half: (n: NodeJson, s: string) => NodeJson | null = tokenHalf,
+): { readonly left: NodeJson; readonly right: NodeJson } | null {
+  const left = half(node, text.slice(0, offset));
+  const right = half(node, text.slice(offset));
+  return left === null || right === null ? null : { left, right };
+}
 
 /** One half of a split EXPR token cell (chunk 6 rewire): a sym half must keep
  *  ruling 6's identifier shape — a digit-leading half (`b2` split at offset 1)
@@ -781,10 +795,9 @@ function nonExprGlyph(ctx: Ctx, station: Station, glyph: ExprGlyph): EditingStat
     const { node, ref, offset } = station;
     const text = stationText(station);
     if (offset > 0 && offset < text.length) {
-      const left = tokenHalf(node, text.slice(0, offset));
-      const right = tokenHalf(node, text.slice(offset));
-      if (left === null || right === null) return ctx.state;
-      return place(ctx, { type: 'expr', cells: [left, cell, right] } as NodeJson, replacePosOfRef(ref), {
+      const split = tokenSplitAt(node, text, offset);
+      if (split === null) return ctx.state;
+      return place(ctx, { type: 'expr', cells: [split.left, cell, split.right] } as NodeJson, replacePosOfRef(ref), {
         kind: 'row', path: pathOfRef(ref), index: 2,
       });
     }
@@ -908,11 +921,8 @@ function placeSplitPow(
 }
 
 function nonExprStructureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow'): EditingState {
-  const mk = (a: NodeJson | null, b: NodeJson | null): NodeJson =>
-    kind === 'divide' ? ({ type: 'frac', num: a, den: b } as NodeJson) : ({ type: 'pow', base: a, exp: b } as NodeJson);
-  const leftSlot: SlotName = kind === 'divide' ? 'num' : 'base';
-  const rightSlot: SlotName = kind === 'divide' ? 'den' : 'exp';
-  const entrySlot: SlotName = kind === 'divide' ? leftSlot : rightSlot;
+  const mk = (a: NodeJson | null, b: NodeJson | null): NodeJson => structJsonOf(kind, a, b);
+  const { left: leftSlot, right: rightSlot, entry: entrySlot } = STRUCT_SLOTS[kind];
   switch (station.kind) {
     case 'void':
       return place(ctx, mk(null, null), posOf(station.ref), {
@@ -1103,10 +1113,9 @@ export function insertRoot(state: EditingState, opts: { readonly mroot?: boolean
         });
       }
       if (offset < text.length) {
-        const left = tokenHalf(node, text.slice(0, offset));
-        const right = tokenHalf(node, text.slice(offset));
-        if (left === null || right === null) return ctx.state;
-        return place(ctx, exprPair(left, rootOf(exprWrap([right]))), replacePosOfRef(ref), {
+        const split = tokenSplitAt(node, text, offset);
+        if (split === null) return ctx.state;
+        return place(ctx, exprPair(split.left, rootOf(exprWrap([split.right]))), replacePosOfRef(ref), {
           kind: 'row', path: [...base, 1, 'radicand'], index: 0,
         });
       }
@@ -1221,11 +1230,8 @@ function exprUnitMerge(ctx: Ctx, station: TokenStation, node: NodeJson): Editing
  *  after → the forward cell or an expr-wrapped juxtaposition.
  */
 export function insertSuggestion(state: EditingState, node: NodeJson, caret: SuggestionCaret): EditingState {
-  const env = envelopeOf(state);
-  if (!caretResolvesIn(env, state.caret)) {
-    throw new EngineError('not-a-typing-point', `caret does not resolve in this envelope (${JSON.stringify(state.caret)})`);
-  }
-  const ctx: Ctx = { env, state, caret: state.caret, flagged: state.caret.boundary === true, coalesce: false };
+  const { ctx, station } = resolvableStationOf(state);
+  const env = ctx.env;
   const caretAt = (base: Path): Caret => {
     switch (caret.at) {
       case 'token-end':
@@ -1242,7 +1248,6 @@ export function insertSuggestion(state: EditingState, node: NodeJson, caret: Sug
         return { kind: 'node', path: base, side: 'right' };
     }
   };
-  const station = stationOf(env, state.caret);
   switch (station.kind) {
     case 'tok': {
       // A valueless-unit confirm right of a num cell inside an expr merges
@@ -1488,10 +1493,9 @@ function exprStructureKey(ctx: Ctx, exprPath: Path, station: Station, kind: 'div
     }
     if (offset < text.length) {
       // Interior: the token splits into the two slots; the structure replaces it.
-      const left = exprTokenHalf(node, text.slice(0, offset));
-      const right = exprTokenHalf(node, text.slice(offset));
-      if (left === null || right === null) return ctx.state;
-      const struct = structJsonOf(kind, exprWrap([left]), exprWrap([right]));
+      const split = tokenSplitAt(node, text, offset, exprTokenHalf);
+      if (split === null) return ctx.state;
+      const struct = structJsonOf(kind, exprWrap([split.left]), exprWrap([split.right]));
       const newCells = [...cells.slice(0, ref.index), struct, ...cells.slice(ref.index + 1)];
       return replaceExprCells(ctx, exprPath, newCells, {
         kind: 'row', path: [...exprPath, ref.index, slots.right], index: 0,
@@ -1650,10 +1654,9 @@ function insertRootInExpr(
         const newCells = [...cells.slice(0, ref.index), rootOf(exprWrap([node])), ...cells.slice(ref.index + 1)];
         return replaceExprCells(ctx, exprPath, newCells, { kind: 'row', path: [...exprPath, ref.index, 'radicand'], index: 0 });
       }
-      const left = exprTokenHalf(node, text.slice(0, offset));
-      const right = exprTokenHalf(node, text.slice(offset));
-      if (left === null || right === null) return ctx.state;
-      const newCells = [...cells.slice(0, ref.index), left, rootOf(exprWrap([right])), ...cells.slice(ref.index + 1)];
+      const split = tokenSplitAt(node, text, offset, exprTokenHalf);
+      if (split === null) return ctx.state;
+      const newCells = [...cells.slice(0, ref.index), split.left, rootOf(exprWrap([split.right])), ...cells.slice(ref.index + 1)];
       return replaceExprCells(ctx, exprPath, newCells, {
         kind: 'row', path: [...exprPath, ref.index + 1, 'radicand'], index: 0,
       });
@@ -1933,10 +1936,9 @@ function exprGlyphKey(ctx: Ctx, exprPath: Path, station: Station, glyph: ExprGly
     // interior token offset: split the token around the glyph cell
     const { node, ref, offset } = station;
     const text = stationText(station);
-    const left = exprTokenHalf(node, text.slice(0, offset));
-    const right = exprTokenHalf(node, text.slice(offset));
-    if (left === null || right === null) return ctx.state;
-    const newCells = [...cells.slice(0, ref.index), left, glyphJson(glyph), right, ...cells.slice(ref.index + 1)];
+    const split = tokenSplitAt(node, text, offset, exprTokenHalf);
+    if (split === null) return ctx.state;
+    const newCells = [...cells.slice(0, ref.index), split.left, glyphJson(glyph), split.right, ...cells.slice(ref.index + 1)];
     return replaceExprCells(ctx, exprPath, newCells, { kind: 'row', path: exprPath, index: ref.index + 2 });
   }
   return ctx.state;
