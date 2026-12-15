@@ -189,6 +189,12 @@ The single source of truth for **editing behavior as implemented** — every inp
 - **Bug-fix chunks add exactly one focused regression test per fixed bug.** No sweeps or property additions on bug fixes; if a fix needs more than one pin, the fix is wrong, not the suite.
 - **Flat non-structure caret pins are not re-added.** After the expr-node cutover, caret mechanics in a flat expr row are generic (cell seams + in-token character offsets); per-station pins there were deleted in chunk 7 and stay deleted. The kept net: the AST/JSON contract suites (serialize / validation / persistence / projection / evaluable / nodes / vocabulary), all structure-node tests (frac / pow / root / sub / fn / unit / assign), the seam-gate / glyph / paren-cell tests (incl. the pow-base contract and the invisible num·num juxtaposition block), the v1-rejection pins, and property sweeps over structures.
 
+## Source-comment policy (2026-12-15, src sweep)
+
+- **Source comments state behaviour, never development provenance.** A comment says what the code under it does and why the design is what it is. Session and chunk numbers, ruling and finding IDs (S-/T-/N-/C-/D-/U-/K-/A-/OA- labels, `rec-…` testlog ids), dates, and phrases like "dogfood cluster" belong to THIS file and to git history, not to `src/`.
+- **The rule text is the record, not the pointer.** Where a comment used to say "S-085: the `(`-press + conversion is one unit", it now states that unit-of-undo claim directly. Behaviour is never dropped in the diet, only its provenance.
+- **Applies to new comments too.** A comment added with a fix describes the behaviour; the ruling it implements lands here in the same commit.
+
 ## Change log
 
 Rulings timeline — one line per ruling day: date, rule IDs touched, one-line summary. The implementation record (files, pins, rec-ids, revert mechanics) lives in git commits, not here.
@@ -197,6 +203,7 @@ Rulings timeline — one line per ruling day: date, rule IDs touched, one-line s
 - **2026-11-13** — OA-del-highlight, OA-sub-right-exit, OA-sub-label-empty, OA-promote-row-end, T9, OA-token-glyph-paint, OA-empty-caret, OA-caret-focus (D5, S-102): forward-Del highlight-then-delete; sub right-exit + empty-label deletion; promoted row lands at its row-end station; `_` is the T9 subscript entry key; in-token / empty-formula / focus caret paint.
 - **2026-11-16** — U5 + session surface: in-place `EditorController.reset(envelope?)`; `onUndoExhausted` undo-exhaustion signal; host-facing op-log v1 (`getOpLog` / `serializeOpLog` / `applyRevOp`).
 - **2026-12-04** — session surface: SELECTION — `SelectionState` is the engine `Caret`; `getSelectionState` / `setSelectionState`; `reset(envelope, selection)`.
+- **2026-12-15** — source-comment policy: comments describe behaviour only; provenance (session/chunk numbers, ruling IDs, dates, testlog ids) lives in this file and in git history. See the Source-comment policy section.
 - **2026-12-05** — OA-undo-units (U1, U5, U6, S-083): undo/redo never settle a unit run; a pair birth splits the typing unit; a settled unit joins its undo unit (unit-ness itself redoable).
 - **2026-12-08** — OA-exit-side-stations, OA-pending-flank-rest, OA-seam-twin-landings (S-006): horizontal row exits rest at distinct exit-side boundary stations; pending-cell flank rest; seam-twin landings.
 - **2026-12-09** — OA-entry-side-stations, OA-root-trailing-gap: entry-side mirror stations in both walk directions; root trailing margin gives the after-root station its own visible space.

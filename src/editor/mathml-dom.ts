@@ -40,25 +40,24 @@ export const EMPTY_SLOT_TEXT = '□';
 /** Thin space between a unit's value and its symbol (~0.167em). */
 const UNIT_SPACE_WIDTH = '0.1667em';
 
-/** OA-root-trailing-gap (owner live request 2026-12-09): a small trailing
- *  margin on the root's own element (msqrt/mroot) so the after-root station
- *  (painted at extent.right + AFTER_STRUCTURE_SHIFT_PX) has its own visible
- *  space instead of overlapping the following glyph (e.g. a group's close
- *  paren) — inside-root vs after-root becomes a horizontal difference, not
- *  just a height one. A MARGIN, not an <mspace> sibling: getBoundingClientRect
- *  excludes margins, so the root's extent — and every caret anchor derived
- *  from it — stays pixel-identical; and the parity pin (tags+text, attributes
- *  ignored) is untouched, so the AST toMathML string contract does not move.
- *  Editor styling only — no engine state change. */
+/** A small trailing margin on the root's own element (msqrt/mroot) so the
+ *  after-root station (painted at extent.right + AFTER_STRUCTURE_SHIFT_PX) has
+ *  its own visible space instead of overlapping the following glyph (e.g. a
+ *  group's close paren) — inside-root vs after-root becomes a horizontal
+ *  difference, not just a height one. A MARGIN, not an <mspace> sibling:
+ *  getBoundingClientRect excludes margins, so the root's extent — and every
+ *  caret anchor derived from it — stays pixel-identical; and the parity pin
+ *  (tags+text, attributes ignored) is untouched, so the AST toMathML string
+ *  contract does not move. Editor styling only — no engine state change. */
 export const ROOT_TRAILING_GAP = 'margin-right:0.35em';
 
-/** OA-seam-family (2) seam marker (styling-level): the classed mspace at an
- * illegal operand juxtaposition boundary of an expr row (rendered from the
- * gate's seam indices — fences never seam). The illegal split renders as an
- * error state: VISIBLY WIDE + RED by default (inline style — mirrors the
- * string renderer's SEAM_MARKER bytes; the parity pin catches drift). The
- * carrier carries its own height/depth (mspace defaults to height 0 — a
- * plain background paint needs a box). */
+/** The seam marker (styling-level): the classed mspace at an illegal
+ * operand juxtaposition boundary of an expr row (rendered from the gate's
+ * seam indices — fences never seam). The illegal split renders as an error
+ * state: VISIBLY WIDE + RED by default (inline style — mirrors the string
+ * renderer's SEAM_MARKER bytes; the parity pin catches drift). The carrier
+ * carries its own height/depth (mspace defaults to height 0 — a plain
+ * background paint needs a box). */
 const SEAM_CLASS = 'integral-seam';
 const SEAM_WIDTH = '0.5em';
 const SEAM_HEIGHT = '0.75em';
@@ -67,9 +66,8 @@ const SEAM_STYLE = 'background:#c62828';
 
 /**
  * A bare-cell caret anchor (a null fn arg cell beyond the first renders NO
- * element — the owner's B-23 ruling): the flanking comma glyph (which edge)
- * or the row owner element whose rect supplies x (a visible height comes
- * from the <math> element).
+ * element): the flanking comma glyph (which edge) or the row owner element
+ * whose rect supplies x (a visible height comes from the <math> element).
  */
 export interface BareAnchor {
   readonly glyphEl: Element | null;
@@ -90,9 +88,9 @@ export const fenceRefKey = (ref: { readonly path: Path; readonly side: string })
 export interface BuildMathOptions {
   /** Optional styling-seam classifier: returns the CSS class(es) to stamp on the
    *  node's glyph element — sym <mi>, unit label <mi>, a sub's WHOLE <msub>
-   *  element, a pow's WHOLE <msup> element (owner ruling 2026-12-12: the class
-   *  of a subscripted/superscripted name lands on the script element, not per
-   *  label glyph — one continuous wash, no seam between base and script).
+   *  element, a pow's WHOLE <msup> element (the class of a
+   *  subscripted/superscripted name lands on the script element, not per label
+   *  glyph — one continuous wash, no seam between base and script).
    *  Classes are attributes only, so the tags+text parity pin against
    *  toMathML() is untouched. Omitted = no classes (the pre-seam render). */
   readonly classify?: (node: MathNode, path: Path) => string | null;
@@ -118,45 +116,44 @@ export interface RenderedMath {
   readonly placeholderByCaret: ReadonlyMap<string, Element>;
   /** row separator <mo> element (operator glyphs, fn commas) → the seam it sits on. */
   readonly separators: ReadonlyMap<Element, { readonly path: Path; readonly index: number }>;
-  /** OA-seam-family (2): the seam-marker mspace element of an expr row →
-   *  the gap it carries (row path + the boundary index, i.e. between cells
-   *  index-1 and index). Click target for the gap: the two edge stations
-   *  across the wide red gap. */
+  /** The seam-marker mspace element of an expr row → the gap it carries
+   *  (row path + the boundary index, i.e. between cells index-1 and
+   *  index). Click target for the gap: the two edge stations across the
+   *  wide red gap. */
   readonly seamGaps: ReadonlyMap<Element, { readonly path: Path; readonly index: number }>;
   /** Seam key (`pathKey(rowPath)/index`) → the seam-marker element at that
-   *  boundary (the gap carrier; includes pending-null gaps, 2026-12-13
-   *  rec-mxlslofl-8). */
+   *  boundary (the gap carrier; includes pending-null gaps). */
   readonly gapBySeam: ReadonlyMap<string, Element>;
-  /** 4b-1 (OA-seam-caret-height): seam key (`pathKey(rowPath)/index`) → the
-   *  separator element rendered AT that boundary — the left-adjacent
-   *  element whose height a seam station's caret paints at. */
+  /** Seam key (`pathKey(rowPath)/index`) → the separator element rendered AT
+   *  that boundary — the left-adjacent element whose height a seam station's
+   *  caret paints at. */
   readonly separatorBySeam: ReadonlyMap<string, Element>;
   /** caret key → the bare-cell anchor (op-row null cells — no placeholder element). */
   readonly bareAnchors: ReadonlyMap<string, BareAnchor>;
-  /** path key → a sub node's two label <mi> elements (T9: label token carets
+  /** path key → a sub node's two label <mi> elements (label token carets
    *  anchor within their own label element, not the msub extent). */
   readonly subLabels: ReadonlyMap<string, { readonly base: Element; readonly script: Element }>;
   /** THE FENCE ELEMENT MAP: every rendered fence glyph → its owning node +
    *  side. Covers the fn OPEN/CLOSE parens (rendered by the fn itself — no
-   *  uid of their own, which is why the map exists) and — 2026-12-15 rework,
-   *  ruling 4 — the expr PAREN GLYPH CELLS, keyed by their cell path + side
-   *  (the mo carries the cell's own uid, so the click path's same-path guard
-   *  keeps it a node hit; the paint/hover read it through fenceByRef). A
-   *  `close: false` fn renders NO close element — it appears in
-   *  `fencesMissingClose` bound to its own container element. */
+   *  uid of their own, which is why the map exists) and the expr PAREN GLYPH
+   *  CELLS, keyed by their cell path + side (the mo carries the cell's own
+   *  uid, so the click path's same-path guard keeps it a node hit; the
+   *  paint/hover read it through fenceByRef). A `close: false` fn renders NO
+   *  close element — it appears in `fencesMissingClose` bound to its own
+   *  container element. */
   readonly fenceGlyphs: ReadonlyMap<Element, { readonly path: Path; readonly side: 'open' | 'close' }>;
   /** Fence ref key (`fenceRefKey`) → the glyph element — the reverse of
    *  fenceGlyphs, for ref-driven paint (the caret/hover fence pair). */
   readonly fenceByRef: ReadonlyMap<string, Element>;
   /** path key → the fn element whose close fence is absent (close: false). */
   readonly fencesMissingClose: ReadonlyMap<string, Element>;
-  /** 4b-2 (C4): the fn NAME <mi> element → the fn's path — the head's name area
-   *  is its own click target (the name carries no uid of its own; closest('[id]')
+  /** The fn NAME <mi> element → the fn's path — the head's name area is its
+   *  own click target (the name carries no uid of its own; closest('[id]')
    *  would otherwise resolve it to the fn's mrow). */
   readonly fnHeads: ReadonlyMap<Element, Path>;
-  /** A1/A4 (2026-11-11): an assign node's `=` glyph <mo> element → the assign's
-   *  path. The binding glyph is the shared gap between the lhs and rhs slots —
-   *  its click target (left half → the lhs end, right half → the rhs start). */
+  /** An assign node's `=` glyph <mo> element → the assign's path. The binding
+   *  glyph is the shared gap between the lhs and rhs slots — its click target
+   *  (left half → the lhs end, right half → the rhs start). */
   readonly assignGlyphs: ReadonlyMap<Element, Path>;
 }
 
@@ -214,9 +211,9 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
   };
 
   /** The classed seam-marker mspace at boundary `index` of the expr row at
-   *  `path` (OA-seam-family (2)): the wide red carrier, registered as the
-   *  gap's click target (seamGaps + gapBySeam) — byte-parallel with the string
-   *  renderer's SEAM_MARKER at the same gate indices (2026-12-15 rework). */
+   *  `path`: the wide red carrier, registered as the gap's click target
+   *  (seamGaps + gapBySeam) — byte-parallel with the string renderer's
+   *  SEAM_MARKER at the same gate indices. */
   const seamMarker = (path: Path, index: number): Element => {
     const seam = el('mspace');
     seam.setAttribute('class', SEAM_CLASS);
@@ -265,9 +262,8 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
   // without any contextual wrapper. Slots/rows/root add the wrappers.
 
   /** Loose child in a fn args row. The FIRST argument cell is placeholder
-   *  territory (T7/S-023 A: null → □ with a ROW caret); an empty argument
-   *  beyond the first renders BARE at the fn case (the owner's B-23 live
-   *  ruling), never through this helper. */
+   *  territory (null → □ with a ROW caret); an empty argument beyond the
+   *  first renders BARE at the fn case, never through this helper. */
   const rowChild = (path: Path, index: number, child: MathNode | null): Element[] =>
     child === null
       ? [placeholder({ kind: 'row', path, index })]
@@ -324,9 +320,8 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         registerFence(open, path, 'open');
         mrow.appendChild(open);
         // An empty argument BEYOND the first renders BARE — no placeholder
-        // (the owner's B-23 live ruling: the trailing comma carries the
-        // state, the caret anchors at it like a bare op-row cell); the FIRST
-        // argument keeps its □ (T7/S-023 A).
+        // (the trailing comma carries the state, the caret anchors at it
+        // like a bare op-row cell); the FIRST argument keeps its □.
         const sepEls: (Element | undefined)[] = [];
         const bareCells: number[] = [];
         fn.args.forEach((arg, i) => {
@@ -359,17 +354,16 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         const msup = el('msup');
         msup.appendChild(slotChild(path, 'base', pow.base));
         msup.appendChild(slotChild(path, 'exp', pow.exp));
-        // Like the sub's msub (owner ruling 2026-12-12): the pow's class
-        // (delegated from its base — unit/variable/wash) goes on the WHOLE
-        // <msup> — one continuous wash behind base+exponent, never a
-        // per-glyph pair.
+        // Like the sub's msub: the pow's class (delegated from its base —
+        // unit/variable/wash) goes on the WHOLE <msup> — one continuous
+        // wash behind base+exponent, never a per-glyph pair.
         classed(msup, node, path);
         return own(path, [msup], msup);
       }
       case 'root': {
         const root = node as RootNode;
         // mroot keeps the mroot form with a placeholder index even when the
-        // index slot is empty (T7 □-territory); without it a null index is
+        // index slot is empty (the □ territory); without it a null index is
         // the complete v1 square root.
         if (root.index === null && !root.mroot) {
           const msqrt = el('msqrt');
@@ -389,9 +383,8 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         const base = el('mi');
         base.textContent = sub.base;
         const script = el('mi');
-        // An empty script label carries the standing □ affordance (the
-        // owner's rework-session-3 live note, B-19 — parity with the AST
-        // renderer and the power's exponent slot).
+        // An empty script label carries the standing □ affordance
+        // (parity with the AST renderer and the power's exponent slot).
         script.textContent = sub.sub === '' ? EMPTY_SLOT_TEXT : sub.sub;
         msub.appendChild(base);
         msub.appendChild(script);
@@ -405,10 +398,10 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
       case 'unit': {
         const unit = node as UnitNode;
         const frag: Element[] = [];
-        // Fix 1 (owner ruling 2026-12-12): a null value renders the BARE label —
-        // no □ placeholder, no separator (nothing to separate); the valueless
-        // state carries it (a dangling unit declines evaluation). A filled value
-        // renders as a child node, then the thin separator, then the label.
+        // A null value renders the BARE label — no □ placeholder, no separator
+        // (nothing to separate); the valueless state carries it (a dangling unit
+        // declines evaluation). A filled value renders as a child node, then the
+        // thin separator, then the label.
         if (unit.value !== null) {
           frag.push(...fragment(unit.value, [...path, 'value']));
         }
@@ -432,10 +425,10 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         return own(path, frag, label);
       }
       case 'assign': {
-        // A1/A6 (2026-11-11): inline `lhs = rhs` row; an empty slot renders the
-        // standing □ (slotChild's placeholder, parity with the string
-        // renderer). The `=` glyph is the binding-glyph click target (no uid
-        // of its own — registered in assignGlyphs instead).
+        // Inline `lhs = rhs` row; an empty slot renders the standing □
+        // (slotChild's placeholder, parity with the string renderer). The `=`
+        // glyph is the binding-glyph click target (no uid of its own —
+        // registered in assignGlyphs instead).
         const assign = node as AssignNode;
         const mrow = el('mrow');
         mrow.appendChild(slotChild(path, 'lhs', assign.lhs));
@@ -446,10 +439,10 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         return own(path, [mrow], mrow);
       }
       case 'expr': {
-        // The expr node (2026-12-15 rework, chunk 4): the plain mrow of its
-        // cell fragments, each cell addressed by its index step; an ILLEGAL
-        // juxtaposition boundary (the gate's own exprSeamIndicesOf) renders
-        // the classed seam marker — byte-parallel with the string renderer.
+        // The expr node: the plain mrow of its cell fragments, each cell
+        // addressed by its index step; an ILLEGAL juxtaposition boundary (the
+        // gate's own exprSeamIndicesOf) renders the classed seam marker —
+        // byte-parallel with the string renderer.
         const expr = node as ExprNode;
         const seams = new Set(exprSeamIndicesOf(expr.cells));
         const mrow = el('mrow');
@@ -462,9 +455,9 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
       case 'glyph': {
         // A flat glyph cell of an expr: one mo (fence="true" for parens). A
         // PAREN glyph cell joins the fence element map keyed by its CELL path
-        // + side (2026-12-15 rework, ruling 4) — the click path's same-path
-        // guard keeps the mo's own uid as a node hit; the caret/hover paint
-        // resolves the pair through fenceByRef like any container fence.
+        // + side — the click path's same-path guard keeps the mo's own uid
+        // as a node hit; the caret/hover paint resolves the pair through
+        // fenceByRef like any container fence.
         const glyph = (node as GlyphNode).glyph;
         const fence = glyph === '(' || glyph === ')';
         const m = mo(fence ? glyph : GLYPH_DISPLAY[glyph], fence);

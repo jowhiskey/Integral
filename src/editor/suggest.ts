@@ -1,14 +1,14 @@
-// Suggestion band + box (the T9 keyboard path). Pure candidate logic lives
+// Suggestion band + box (the keyboard path). Pure candidate logic lives
 // here (prefix extraction, matching over the static vocabulary + contextual
 // names + the command set); the DOM painters build the two HTML overlays.
 // Data in, decisions in Integral: the host supplies the vocabularies, the
 // matching and the insertion node/caret per candidate are decided here.
 //
-// Behavior (owner-ruled 2026-12-12, T9): from the 2nd typed character the
-// band opens under the caret; a single match confirms directly on Tab/Enter,
-// multiple matches open the box on Tab (↑↓ navigate, Enter/Tab insert, Esc
-// dismisses). The typed prefix stays an ordinary symbol until the confirm —
-// insertSuggestion (engine) REPLACES it in one op = one undo unit.
+// Behavior: from the 2nd typed character the band opens under the caret; a
+// single match confirms directly on Tab/Enter, multiple matches open the box
+// on Tab (↑↓ navigate, Enter/Tab insert, Esc dismisses). The typed prefix
+// stays an ordinary symbol until the confirm — insertSuggestion (engine)
+// REPLACES it in one op = one undo unit.
 
 import type { Envelope, NodeJson } from '../ast/json.js';
 import { defaultStaticVocabulary, unitGroups, type ContextualVocabulary, type StaticVocabulary, type UnitGroup } from '../ast/vocabulary.js';
@@ -56,11 +56,11 @@ interface CommandSuggestion {
   readonly caret: SuggestionCaret;
 }
 
-/** The structure commands (T9's insertion vocabulary, same as the palette):
+/** The structure commands (the insertion vocabulary, same as the palette):
  *  fresh templates a confirm drops in place of the typed prefix. Functions
- *  fold into the same Commands group (owner ruling: sin() is the same group
- *  as fraction) — they match by their function name and insert an fn with
- *  one □ argument. */
+ *  fold into the same Commands group (sin() is the same group as fraction) —
+ *  they match by their function name and insert an fn with one □ argument.
+ */
 export const COMMAND_SUGGESTIONS: readonly CommandSuggestion[] = [
   {
     label: 'frac',
@@ -103,10 +103,10 @@ export const COMMAND_SUGGESTIONS: readonly CommandSuggestion[] = [
  *  `_` inserts its subscript form), static constants, units (ONE row per
  *  SI-equal name group — a VALUELESS unit whose caret lands at the label's
  *  end, NO □ placeholder), functions (Commands group), and the structure
- *  commands by alias. Unit case rule (owner ruling 2026-12-14): every name
- *  matches case-sensitively — unit symbols stay case-sensitive (nm is not
- *  Nm) — and full-name members (group.names) additionally match
- *  case-insensitively from MIN_PREFIX chars (newtonmeter ≡ Newtonmeter).
+ *  commands by alias. Unit case rule: every name matches
+ *  case-sensitively — unit symbols stay case-sensitive (nm is not Nm) — and
+ *  full-name members (group.names) additionally match case-insensitively
+ *  from MIN_PREFIX chars (newtonmeter ≡ Newtonmeter).
  *  No two rows share an insert target. Exact label match sorts first, then
  *  label codepoint order (the design box is alphabetical). */
 export function candidatesFor(
@@ -137,26 +137,26 @@ export function candidatesFor(
     }
   }
   const unitSet = new Set(vocabulary.units);
-  // One row per insert-target GROUP (owner ruling 2026-12-14, suggestion-box
-  // cleanup): names denoting the same quantity (mm / millimeter / millimeters)
-  // collapse to a single row — the label is the group's full singular name,
-  // the insert is the group's canonical symbol. Plural names still MATCH a
-  // prefix (they start with it); they just no longer get a row of their own.
+  // One row per insert-target GROUP: names denoting the same quantity (mm /
+  // millimeter / millimeters) collapse to a single row — the label is the
+  // group's full singular name, the insert is the group's canonical symbol.
+  // Plural names still MATCH a prefix (they start with it); they just no
+  // longer get a row of their own.
   const groups = unitGroups(vocabulary.units);
   const seenGroups = new Set<UnitGroup>();
   const lowerPrefix = prefix.toLowerCase();
   for (const unit of vocabulary.units) {
-    // Owner ruling 2026-12-12: digit-suffixed unit names (the m2/m3 square/cube
-    // convention — mm2, mm3, …) are BLOCKED as units; a host vocabulary listing
-    // one is not offered either — such runs are ordinary symbols.
+    // Digit-suffixed unit names (the m2/m3 square/cube convention — mm2,
+    // mm3, …) are BLOCKED as units; a host vocabulary listing one is not
+    // offered either — such runs are ordinary symbols.
     if (/\d$/u.test(unit)) continue;
     const group = groups.get(unit);
     if (group === undefined || seenGroups.has(group)) continue;
-    // Case rule (owner ruling 2026-12-14): every member matches
-    // case-sensitively — unit symbols stay case-sensitive (nm is not Nm, they
-    // are different quantities). Full-name members (group.names) additionally
-    // match case-insensitively from MIN_PREFIX chars on, so newtonmeter /
-    // Newtonmeter / NEWTONMETER all trigger the Newtonmeter row.
+    // Case rule: every member matches case-sensitively — unit symbols stay
+    // case-sensitive (nm is not Nm, they are different quantities). Full-name
+    // members (group.names) additionally match case-insensitively from
+    // MIN_PREFIX chars on, so newtonmeter / Newtonmeter / NEWTONMETER all
+    // trigger the Newtonmeter row.
     const hit =
       unit.startsWith(prefix) ||
       (prefix.length >= MIN_PREFIX && group.names.includes(unit) && unit.toLowerCase().startsWith(lowerPrefix));
@@ -166,9 +166,9 @@ export function candidatesFor(
   }
   // Pow-unit alias entry, synthesized from the typed run itself: a prefix
   // `letters + 2|3` whose letter base is a known unit offers the pow of that
-  // base unit (mm2 → mm²) — never a flat "mm2" label (owner ruling 2026-12-12).
-  // The confirm inserts pow{unit{null, base}, exp} with the caret behind the
-  // WHOLE msup — no □ (Fix 1). The box list label stays the plain typed string.
+  // base unit (mm2 → mm²) — never a flat "mm2" label. The confirm inserts
+  // pow{unit{null, base}, exp} with the caret behind the WHOLE msup — no □.
+  // The box list label stays the plain typed string.
   const powAlias = /^(\p{L}+)([23])$/u.exec(prefix);
   if (powAlias !== null && unitSet.has(powAlias[1])) {
     out.push({
@@ -182,10 +182,10 @@ export function candidatesFor(
       caret: { at: 'node-end' },
     });
   }
-  // Functions fold into the Commands group (owner ruling 2026-12-12). A
-  // function whose name is also a structure command's label OR ALIAS (sqrt,
-  // pow, divide, fraction) is dropped: the command entry (with its icon) owns
-  // the name — one box row per insert target (owner ruling 2026-12-14).
+  // Functions fold into the Commands group. A function whose name is also a
+  // structure command's label OR ALIAS (sqrt, pow, divide, fraction) is
+  // dropped: the command entry (with its icon) owns the name — one box row
+  // per insert target.
   const commandNames = new Set(COMMAND_SUGGESTIONS.flatMap((c) => [c.label, ...c.aliases]));
   for (const name of vocabulary.functions) {
     if (name.startsWith(prefix) && !commandNames.has(name)) {
@@ -197,8 +197,8 @@ export function candidatesFor(
       out.push({ kind: 'command', label: c.label, node: c.node, caret: c.caret, icon: c.icon });
     }
   }
-  // Safety net (owner ruling 2026-12-14): no two rows may confirm to the same
-  // inserted tree — dedupe by node JSON, keeping the first (stable).
+  // Safety net: no two rows may confirm to the same inserted tree — dedupe by
+  // node JSON, keeping the first (stable).
   const seenNodes = new Set<string>();
   const unique = out.filter((c) => {
     const key = JSON.stringify(c.node);
@@ -284,8 +284,8 @@ export function paintSuggestBox(doc: Document, box: HTMLElement, state: SuggestU
  *  Geometry follows the Penpot frames (2px radius, 1px border, tab icon +
  *  "Tab for" hint, kind pill / entry list, selected row tinted by kind);
  *  colors come from the host's custom properties with Integral's fallbacks.
- *  The overlays are CLICKABLE (owner ruling 2026-12-12): band click = Tab,
- *  box-row click = confirm that row, hover selects — cursor: pointer. */
+ *  The overlays are CLICKABLE: band click = Tab, box-row click = confirm
+ *  that row, hover selects — cursor: pointer. */
 export const SUGGEST_CSS = `
 .integral-suggest-band, .integral-suggest-box {
   position: absolute;

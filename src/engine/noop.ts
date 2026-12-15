@@ -1,4 +1,4 @@
-// Injectable no-op classifier (dogfood loop v2, 2026-12-14): the engine's
+// Injectable no-op classifier: the engine's
 // swallow points — a typed rejection that is a defined no-op, the operand
 // hard-rule contract gate folded into a same-state return, a movement that
 // lands on the same caret — report their classification here. The DEFAULT IS

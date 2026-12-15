@@ -1,7 +1,7 @@
-// AST node classes per the spec v2 node set (2026-12-15 expr-node rework):
-// structure nodes (fn/frac/pow/root/sub/unit/assign) plus the flat `expr` node
-// with its glyph cells. Nodes are dumb data: structure, serialization, and
-// conversions only — no editing methods.
+// AST node classes of the v2 node set: structure nodes
+// (fn/frac/pow/root/sub/unit/assign) plus the flat `expr` node with its glyph
+// cells. Nodes are dumb data: structure, serialization, and conversions only —
+// no editing methods.
 
 import type { ExprGlyph, NodeJson } from './json.js';
 import type { MathNode as MathJsNode } from 'mathjs';
@@ -36,9 +36,9 @@ const incomplete = (what: string): Error => new Error(`toMathNode: incomplete tr
 const EMPTY_SLOT = '<mi>□</mi>';
 
 /**
- * OA-seam-family (2) seam marker: rendered between two adjacent cells of an
- * implicit-multiply row whose pair is ILLEGAL (num-num S-098, sym-before-X,
- * fn/unit-before-X — the `!implicitPairLegal` splits). An illegal split is an
+ * The seam marker: rendered between two adjacent cells of an
+ * implicit-multiply row whose pair is ILLEGAL (num-num, sym-before-X,
+ * fn/unit-before-X — the illegal-pair splits). An illegal split is an
  * error state and renders as one: the carrier is VISIBLY WIDE (the two edge
  * stations are two distinct visual spots) and RED by default (inline style,
  * so it renders as an error even where the host styles nothing). The mspace
@@ -136,8 +136,8 @@ export class NumberNode extends MathNode {
     return this.dot ? { type: 'num', value: this.value, dot: true } : { type: 'num', value: this.value };
   }
   toMathNode(): MathJsNode {
-    // A dotted number evaluates as its value (`5.` = 5) — owner ruling
-    // (math-style projection principle; mathjs parity).
+    // A dotted number evaluates as its value (`5.` = 5) — math-style
+    // projection principle, mathjs parity.
     return new MathConstantNode(this.value);
   }
   protected mathmlContent(): string {
@@ -263,7 +263,7 @@ export class RootNode extends MathNode {
   }
   protected mathmlContent(): string {
     // index null without mroot = square root: msqrt; an mroot with an empty
-    // index slot keeps the structure — the □ index is the T7 standing affordance.
+    // index slot keeps the structure — the □ index is a standing affordance.
     if (this.index === null && !this.mroot) {
       return `<msqrt>${this.slotMathml(this.radicand)}</msqrt>`;
     }
@@ -281,13 +281,14 @@ export class RootNode extends MathNode {
 export const SUB_BASE_PATTERN = /^\p{L}[\p{L}\p{N}]*$/u;
 export const SUB_LABEL_PATTERN = /^[\p{L}\p{N}]+$/u;
 
-/** Label mode only in v1: base and sub are plain strings; projects to a flat SymbolNode (e.g. x_max). */
+/** Label mode: base and sub are plain strings; projects to a flat
+ *  SymbolNode (e.g. x_max). */
 export class SubscriptNode extends MathNode {
   readonly type = 'sub' as const;
   constructor(readonly base: string, readonly sub: string) {
     super();
   }
-  /** Rule-4 projection identity: the flat SymbolNode name this subscript projects to. */
+  /** The projection identity: the flat SymbolNode name this subscript projects to. */
   get projectedName(): string {
     return `${this.base}_${this.sub}`;
   }
@@ -301,28 +302,27 @@ export class SubscriptNode extends MathNode {
   }
   protected mathmlContent(): string {
     // Label mode: both parts are strings. An empty SCRIPT carries the
-    // standing □ affordance (the owner's rework-session-3 live note, B-19 —
-    // the power's exponent parity; the editor renderer mirrors this); an
-    // empty BASE stays the bare incomplete state: the caret channel carries
-    // its typing and the sub dies as soon as its script fills.
+    // standing □ affordance (the power's exponent parity; the editor
+    // renderer mirrors this); an empty BASE stays the bare incomplete
+    // state: the caret channel carries its typing and the sub dies as soon
+    // as its script fills.
     return `<msub><mi>${escapeMathml(this.base)}</mi><mi>${this.sub === '' ? '□' : escapeMathml(this.sub)}</mi></msub>`;
   }
 }
 
 /**
- * The assign-LHS name channel (A5, amended OA-sub-lhs): one bare SymbolNode
- * with a non-empty name, OR one SubscriptNode in label mode with non-empty
- * base/sub under the `_`-free identifier-shape guard above — returning the
- * projected name `base_sub` (structural rule 4: sub(x, max) ≡ SymbolNode
- * x_max, one name, one identity). Every other LHS shape returns null
- * (declined evaluation). Shared by the eval gate (evaluable.ts) and the
- * projection (AssignNode.toMathNode).
+ * The assign-LHS name channel: one bare SymbolNode with a non-empty name,
+ * OR one SubscriptNode in label mode with non-empty base/sub under the
+ * `_`-free identifier-shape guard above — returning the projected name
+ * `base_sub` (sub(x, max) ≡ SymbolNode x_max, one name, one identity).
+ * Every other LHS shape returns null (declined evaluation). Shared by the
+ * eval gate (evaluable.ts) and the projection (AssignNode.toMathNode).
  */
 export function assignLhsName(node: MathNode | null): string | null {
   if (node === null) return null;
-  // 2026-12-15 rework (chunk 5): a slot holds an expr — a single-cell expr
-  // unwraps to its cell, so an expr-wrapped LHS keeps the same name channel
-  // (x = … with lhs expr[sym x] evaluates exactly like the bare-symbol lhs).
+  // A slot holds an expr — a single-cell expr unwraps to its cell, so an
+  // expr-wrapped LHS keeps the same name channel (x = … with lhs expr[sym x]
+  // evaluates exactly like the bare-symbol lhs).
   if (node.type === 'expr') {
     const cells = (node as ExprNode).cells;
     return cells.length === 1 ? assignLhsName(cells[0]) : null;
@@ -352,7 +352,7 @@ export class UnitNode extends MathNode {
   toMathNode(): MathJsNode {
     if (this.value === null) throw incomplete('unit value is empty');
     if (this.unit === '') throw incomplete('unit name is empty');
-    // Spike-verified unit-bearing construct: implicit multiply with a unit symbol
+    // The unit-bearing construct: implicit multiply with a unit symbol
     // evaluates to a mathjs Unit (identical to what math.parse produces for '50 mm').
     return new MathOperatorNode('*', 'multiply', [this.value.toMathNode(), new MathSymbolNode(this.unit)], true);
   }
@@ -361,8 +361,8 @@ export class UnitNode extends MathNode {
     // value by a thin mspace (implicit multiply, no × glyph). An empty unit
     // string is the incomplete state — empty upright mi, and no separator
     // (nothing to separate). A NULL value renders the BARE label — no □
-    // placeholder (owner ruling 2026-12-12, Fix 1: the valueless state carries
-    // it; a dangling unit declines evaluation).
+    // placeholder (the valueless state carries it; a dangling unit
+    // declines evaluation).
     if (this.unit === '') {
       return `${this.value === null ? '' : this.childMathml(this.value)}<mi mathvariant="normal"></mi>`;
     }
@@ -374,17 +374,16 @@ export class UnitNode extends MathNode {
 }
 
 /**
- * Assignment (added 2026-11-11, the `=` key — the 12th node class, additive;
- * the JSON envelope stays v1). The lhs and rhs slots each hold ANY single
- * expression node or null (an empty slot renders □). Assignment-ness is an
- * EVAL STATE, not a structure flip: isEvaluable reads it live (the assign at
- * the ROOT + the lhs one bare SymbolNode with a non-empty name OR one
- * label-legal SubscriptNode (OA-sub-lhs) + the rhs evaluable); every other
- * lhs shape (empty, number, multi-node row, group, structure, unit) is
- * DECLINED evaluation — storable, renders, the
- * node persists, no structural dissolve. fromJSON validates shape only, never
- * identifier validity. Definition vs. reference stays positional (lhs vs.
- * anywhere else) — the same SymbolNode class, no new symbol semantics.
+ * Assignment (the `=` key — additive). The lhs and rhs slots each hold ANY
+ * single expression node or null (an empty slot renders □). Assignment-ness
+ * is an EVAL STATE, not a structure flip: isEvaluable reads it live (the
+ * assign at the ROOT + the lhs one bare SymbolNode with a non-empty name OR
+ * one label-legal SubscriptNode + the rhs evaluable); every other lhs shape
+ * (empty, number, multi-node row, group, structure, unit) is DECLINED
+ * evaluation — storable, renders, the node persists, no structural dissolve.
+ * fromJSON validates shape only, never identifier validity. Definition vs.
+ * reference stays positional (lhs vs. anywhere else) — the same SymbolNode
+ * class, no new symbol semantics.
  */
 export class AssignNode extends MathNode {
   readonly type = 'assign' as const;
@@ -403,30 +402,29 @@ export class AssignNode extends MathNode {
     if (lhsName === null) {
       throw incomplete('assign lhs is not a bare symbol or label subscript (declined evaluation)');
     }
-    // OA-sub-lhs: a subscript LHS projects to its flat name (rule 4) — one
-    // AssignmentNode either way.
+    // A subscript LHS projects to its flat name — one AssignmentNode
+    // either way.
     return new MathAssignmentNode(new MathSymbolNode(lhsName), this.rhs.toMathNode());
   }
   protected mathmlContent(): string {
-    // Inline `lhs = rhs` row; an empty slot renders the standing □ (T7 split
-    // reading, both renderers byte-parallel).
+    // Inline `lhs = rhs` row; an empty slot renders the standing □ (both
+    // renderers byte-parallel).
     return `<mrow>${this.childMathml(this.lhs)}<mo>=</mo>${this.childMathml(this.rhs)}</mrow>`;
   }
 }
 
-// ——— The expr node: the flat layer (2026-12-15 expr-node rework, chunk 1) ———
+// ——— The expr node: the flat layer ———
 //
 // One expr node holds a whole flat row — num/sym cells, glyph cells
 // (+ − × mod ( ) ,) and structure cells — renders as a plain <mrow>, and is
-// parsed by mathjs at projection time (rule 7 amendment, commit 134cacf):
-// the flat cells stringify space-joined (structure cells as parenthesized
-// `_i<n>` placeholders) into math.parse, then each placeholder is spliced
-// with the recursive cell fold via Node.transform. Structure nodes never
-// pass through a string.
+// parsed by mathjs at projection time: the flat cells stringify space-joined
+// (structure cells as parenthesized `_i<n>` placeholders) into math.parse,
+// then each placeholder is spliced with the recursive cell fold via
+// Node.transform. Structure nodes never pass through a string.
 
 /**
- * Flat symbol-name pattern (2026-12-15 ruling 6): one mathjs identifier
- * token — an ASCII letter, then letters/digits (a1 ok, a+b never). Enforced
+ * Flat symbol-name pattern: one mathjs identifier token — an ASCII letter,
+ * then letters/digits (a1 ok, a+b never). Enforced
  * at typing AND at fromJSON for expr-cell syms. The `_i<n>` placeholder
  * prefix is RESERVED — the expr→mathjs splice addresses structure cells as
  * `_i<n>` symbols — and refused as a sym name.
@@ -470,14 +468,14 @@ export class GlyphNode extends MathNode {
   }
 }
 
-/** The operand-unit kinds of the pairwise seam gate (ruling 5): num; sym
- *  (sym + sub — both project to one flat symbol); structure (frac/pow/root/
- *  fn/unit and any other non-leaf cell); span (a paren span, atomic). */
+/** The operand-unit kinds of the pairwise seam gate: num; sym (sym + sub —
+ *  both project to one flat symbol); structure (frac/pow/root/fn/unit and
+ *  any other non-leaf cell); span (a paren span, atomic). */
 export type ExprOperandKind = 'num' | 'sym' | 'structure' | 'span';
 
-/** The pairwise seam rule over operand units (2026-12-15 ruling 5): a
- *  juxtaposed pair is legal iff the left unit is a number, a paren span, or
- *  a structure cell AND the right unit is not a number. Fences never seam. */
+/** The pairwise seam rule over operand units: a juxtaposed pair is legal iff
+ *  the left unit is a number, a paren span, or a structure cell AND the right
+ *  unit is not a number. Fences never seam. */
 export function exprSeamLegal(left: ExprOperandKind, right: ExprOperandKind): boolean {
   return (left === 'num' || left === 'span' || left === 'structure') && right !== 'num';
 }
@@ -552,10 +550,10 @@ export function scanExprUnits<T>(
   return tokens;
 }
 
-/** The seams of a token scan (ruling 5): the cell index where an operand unit
- *  directly follows another with no separator glyph between and exprSeamLegal
- *  rejects the pair. Fences never seam. Both renderers place the marker at
- *  exactly these indices — this is the gate's own pairwise check. */
+/** The seams of a token scan: the cell index where an operand unit directly
+ *  follows another with no separator glyph between and exprSeamLegal rejects
+ *  the pair. Fences never seam. Both renderers place the marker at exactly
+ *  these indices — this is the gate's own pairwise check. */
 export function tokenSeams(tokens: readonly ExprUnitToken[]): number[] {
   const seams: number[] = [];
   for (let t = 1; t < tokens.length; t += 1) {
@@ -581,17 +579,17 @@ export function exprSeamIndicesOf(cells: readonly MathNode[]): number[] {
 }
 
 /**
- * The pairwise gate of an expr (rules 2/5): no illegal juxtaposition among
- * the directly adjacent operand units (no operator glyph between).
+ * The pairwise gate of an expr: no illegal juxtaposition among the
+ * directly adjacent operand units (no operator glyph between).
  */
 export function exprGatePasses(cells: readonly MathNode[]): boolean {
   return exprSeamIndicesOf(cells).length === 0;
 }
 
 /**
- * Stringify one cell into the mathjs source text of the enclosing expr
- * (ruling 10, leaf stringification): num incl. the dot flag (`5.` parses as
- * 5), sym name, glyph token, sub via its projected name (`x_max`), unit as
+ * Stringify one cell into the mathjs source text of the enclosing expr:
+ * num incl. the dot flag (`5.` parses as 5), sym name, glyph token, sub via
+ * its projected name (`x_max`), unit as
  * `50 mm` (a valueless unit as the bare unit name). Structure cells
  * (frac/pow/root/fn — and any hand-built non-leaf cell) stringify as a
  * parenthesized `_i<n>` placeholder and are recorded in `structureCells`; the
@@ -631,9 +629,9 @@ function exprCellString(cell: MathNode, structureCells: MathNode[]): string {
 
 /**
  * The flat row: num/sym/glyph cells plus structure cells, rendered as a plain
- * <mrow>. Projection (ruling 2): pairwise gate → space-joined stringify →
- * math.parse → Node.transform splice of each `_i<n>` placeholder with the
- * recursive structure-cell fold.
+ * <mrow>. Projection: pairwise gate → space-joined stringify → math.parse →
+ * Node.transform splice of each `_i<n>` placeholder with the recursive
+ * structure-cell fold.
  */
 export class ExprNode extends MathNode {
   readonly type = 'expr' as const;
@@ -669,9 +667,9 @@ export class ExprNode extends MathNode {
     });
   }
   protected mathmlContent(): string {
-    // An ILLEGAL juxtaposition boundary renders the OA-seam-family (2) marker
-    // (2026-12-15, ruling 5 — rendered from the gate at exprSeamIndicesOf),
-    // byte-parallel with the editor DOM builder's classed mspace.
+    // An ILLEGAL juxtaposition boundary renders the seam marker (rendered
+    // from the gate at exprSeamIndicesOf), byte-parallel with the editor DOM
+    // builder's classed mspace.
     const seams = new Set(exprSeamIndicesOf(this.cells));
     const parts: string[] = [];
     this.cells.forEach((cell, i) => {

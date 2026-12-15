@@ -8,36 +8,39 @@
 //     closest uid-carrying ancestor (id-less wrappers: mspace, wrapSlot mrows);
 //     geometric offset = fraction of the hit element's width.
 //  2. caretFromHit (PURE — no DOM) maps the hit to the nearest legal structural
-//     caret of the SAME state inventory arrows/typing address (OA-visual-trumps —
-//     no separate clicked-station notion), per the ruled click rules:
-//       - C2/S-057  placeholder (□)        → its recorded caret (the slot/row
-//         caret before the □ — every □ producer)
-//       - C1/S-053  separator glyph        → the ONE shared gap station it sits on
-//         (row seam; the N2 corollary — operator glyphs have no own station)
-//       - C1        num/sym token, unit    → the in-token character edge nearest
-//         label                              the click x (character-wise, row
-//                                             cells AND slot content alike —
-//                                             supersedes the session-3
-//                                             slot/root-num node-caret pins)
-//       - C1        sub label elements     → character-wise within the label
-//       - C1        fence token leaf       → the shared gaps flanking the glyph
-//       - C3/S-056  fraction bar (mfrac)   → 50/50 across the bar's width: left
-//         half → the gap before the whole fraction, right half → the gap after;
-//         never enters num/den
-//       - C4/S-054  fn name head           → right after the open paren (the
-//         first argument start)
-//       - C4        fence glyphs (parens)  → their nearest legal station: the
-//         flank stations exist on both sides (OA-fence-flank) — open paren left
-//         half → the left-of-`(` station, right half → the content start;
-//         close paren mirrored
-//       - C1        other containers/sub  → the outer-edge zones resolve to the
-//         structure's OWN edge station (edgeStation: the mid-row flank, the
-//         slot-boundary station, the lone-root border, the row-border seam),
-//         falling back to the exit (exitStation); the middle dives into the
-//         nearest flow end by click side
-//       - C5/S-061  background (no hit)    → empty formula → the empty caret;
-//         an op/row root's edge zones park at its border seams; otherwise
-//         enter the root from the clicked side
+//     caret of the SAME state inventory arrows/typing address (no separate
+//     clicked-station notion), per the click rules:
+//       - placeholder (□)           → its recorded caret (the slot/row caret
+//                                       before the □ — every □ producer)
+//       - separator glyph           → the ONE shared gap station it sits on (row
+//                                       seam; operator glyphs have no own station)
+//       - num/sym token, unit label → the in-token character edge nearest the
+//                                       click x (character-wise, row cells AND
+//                                       slot content alike — never the
+//                                       slot/root-num node caret)
+//       - sub label elements        → character-wise within the label
+//       - fence token leaf          → the shared gaps flanking the glyph
+//       - fraction bar (mfrac)      → 50/50 across the bar's width: left half →
+//                                       the gap before the whole fraction, right
+//                                       half → the gap after; never enters num/den
+//       - fn name head              → right after the open paren (the first
+//                                       argument start)
+//       - fence glyphs (parens)     → their nearest legal station: the flank
+//                                       stations exist on both sides — open paren
+//                                       left half → the left-of-`(` station, right
+//                                       half → the content start; close paren
+//                                       mirrored
+//       - other containers/sub      → the outer-edge zones resolve to the
+//                                       structure's OWN edge station (edgeStation:
+//                                       the mid-row flank, the slot-boundary
+//                                       station, the lone-root border, the
+//                                       row-border seam), falling back to the exit
+//                                       (exitStation); the middle dives into the
+//                                       nearest flow end by click side
+//       - background (no hit)       → empty formula → the empty caret; an op/row
+//                                       root's edge zones park at its border
+//                                       seams; otherwise enter the root from the
+//                                       clicked side
 // The result is validated with caretResolvesIn; placement is pure state and never
 // enters the undo log, and never reads or writes the vertical-position memory
 // (the controller sets the caret directly, not via moveCaret).
@@ -82,7 +85,7 @@ export type ClickHit =
 const clamp01 = (x: number): number => (x < 0 ? 0 : x > 1 ? 1 : x);
 
 /** Nearest in-token character boundary for a click at `fraction` of a token of
- *  length `len` (C1 nearest-edge). */
+ *  length `len`. */
 const tokenIndex = (fraction: number, len: number): number =>
   Math.max(0, Math.min(len, Math.round(fraction * len)));
 
@@ -111,25 +114,25 @@ export function hitFromMouseEvent(event: MouseEvent, rendered: RenderedMath): Cl
   if (ph) return { kind: 'placeholder', caret: ph };
   const sep = rendered.separators.get(target);
   if (sep) return { kind: 'separator', path: sep.path, index: sep.index, fraction: fractionOf(event.clientX, target) };
-  // OA-seam-family: the seam-marker mspace of an implicit row is the gap's
-  // own click target (it carries no uid — checked before the closest-uid fallbacks)
+  // The seam-marker mspace of an implicit row is the gap's own click target
+  // (it carries no uid — checked before the closest-uid fallbacks)
   const gap = rendered.seamGaps.get(target);
   if (gap) return { kind: 'seamGap', path: gap.path, index: gap.index, fraction: fractionOf(event.clientX, target) };
-  // A1/A4 (2026-11-11): an assign's `=` binding glyph is the shared gap
-  // between its slots — its own click target (no uid — checked before the
-  // closest-uid fallbacks).
+  // An assign's `=` binding glyph is the shared gap between its slots —
+  // its own click target (no uid — checked before the closest-uid
+  // fallbacks).
   const glyph = rendered.assignGlyphs.get(target);
   if (glyph) return { kind: 'assignGlyph', path: glyph, fraction: fractionOf(event.clientX, target) };
   // Fence glyphs of containers (group/fn parens) are recognized as fence hits
   // even when the mo carries a uid — a group with an inlined flat row child
   // stamps the OPEN paren with the child row's uid, but the element is still
-  // the fence glyph for click purposes (C4). A dangling fence TOKEN's own mo
+  // the fence glyph for click purposes. A dangling fence TOKEN's own mo
   // carries its OWN uid (same path) — that one stays a node hit (the movable
   // glyph token leaf → the flanking shared gaps).
   const fence = rendered.fenceGlyphs.get(target);
   const ownPath = target.id !== '' ? rendered.pathByUid.get(target.id) : undefined;
   if (fence !== undefined && (ownPath === undefined || pathKey(ownPath) !== pathKey(fence.path))) {
-    // K-19: an fn's open paren is the right part of the `name(` block — its
+    // An fn's open paren is the right part of the `name(` block — its
     // click fraction is measured within the whole block, not the glyph
     const blockFraction = fence.side === 'open' ? fnHeadBlockFraction(event.clientX, fence.path, rendered) : null;
     return { kind: 'fence', path: fence.path, side: fence.side, fraction: blockFraction ?? fractionOf(event.clientX, target) };
@@ -153,8 +156,8 @@ export function hitFromMouseEvent(event: MouseEvent, rendered: RenderedMath): Cl
     }
   }
   // background (the <math> element, id-less wrappers): snap to the nearest
-  // rendered element (K-08 fix) — the pure none-hit stays as the fallback when
-  // nothing is rendered (the empty formula).
+  // rendered element — the pure none-hit stays as the fallback when nothing is
+  // rendered (the empty formula).
   return nearestBackgroundHit(event.clientX, rendered) ?? { kind: 'none', fraction: fractionOf(event.clientX, rendered.math) };
 }
 
@@ -162,7 +165,7 @@ export function hitFromMouseEvent(event: MouseEvent, rendered: RenderedMath): Cl
 const clickHalves = (fraction: number, a: Caret | null, b: Caret | null): [Caret | null, Caret | null] =>
   fraction < 0.5 ? [a, b] : [b, a];
 
-/** The subLabel hit when `target` is one of a sub's two label elements (T9). */
+/** The subLabel hit when `target` is one of a sub's two label elements. */
 function subLabelHit(rendered: RenderedMath, target: Element, clientX: number): ClickHit | null {
   for (const [key, labels] of rendered.subLabels) {
     const path = JSON.parse(key) as Path;
@@ -177,11 +180,10 @@ function subLabelHit(rendered: RenderedMath, target: Element, clientX: number): 
 }
 
 /** The click fraction within a function's whole `name(` head block (the name
- *  <mi> ∪ the open-paren <mo>): K-19's overwrite (owner, fix round
- *  2026-11-10) — `sin(` is ONE block split in the MIDDLE for click handling:
- *  left half → `|sin(` (before the head), right half → `sin(|` (right after
- *  the open paren). Null when `path` is not an fn (groups keep per-glyph
- *  halves). */
+ *  <mi> ∪ the open-paren <mo>): `sin(` is ONE block split in the MIDDLE for
+ *  click handling: left half → `|sin(` (before the head), right half →
+ *  `sin(|` (right after the open paren). Null when `path` is not an fn
+ *  (groups keep per-glyph halves). */
 /** Which outer edge zone a hit fraction falls in (null = the middle zone). */
 function edgeSide(fraction: number): 'left' | 'right' | null {
   if (fraction >= 1 - EDGE_ZONE) return 'right';
@@ -220,12 +222,12 @@ function fnHeadBlockFraction(clientX: number, path: Path, rendered: RenderedMath
 
 /** The nearest rendered element to a background click's x — deepest containing
  *  element wins (smallest width at distance 0), otherwise the nearest edge.
- *  A background click snaps to it (C5/S-061's nearest legal position) instead
- *  of the coarse whole-math 50/50 split — the 4b-2 K-08 live finding: clicking
- *  "in front of sin" in `x + sin(a) + y` resolved to the formula start and
- *  typing there landed at the start; the head's left-edge zone already maps
- *  to the flank correctly, and the background now feeds the same per-element
- *  rules. Zero-width (unstubbed/invisible) elements never win. */
+ *  A background click snaps to it (the nearest legal position) instead of the
+ *  coarse whole-math 50/50 split — clicking "in front of sin" in
+ *  `x + sin(a) + y` resolved to the formula start and typing there landed at
+ *  the start; the head's left-edge zone already maps to the flank correctly,
+ *  and the background now feeds the same per-element rules. Zero-width
+ *  (unstubbed/invisible) elements never win. */
 function nearestBackgroundHit(clientX: number, rendered: RenderedMath): ClickHit | null {
   interface Candidate {
     readonly fractionEl: Element;
@@ -302,7 +304,7 @@ const firstResolving = (env: Envelope, candidates: readonly (Caret | null)[]): C
 
 /**
  * The pure click→caret resolver: nearest legal structural caret for a hit, per the
- * ruled click rules C1–C5 against the final position inventory. Always returns a
+ * click rules against the final position inventory. Always returns a
  * resolvable caret (falls back to the empty-formula caret / the root's end station).
  */
 export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry = NAV_PROFILES): Caret {
@@ -311,45 +313,44 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
   let caret: Caret;
   switch (hit.kind) {
     case 'placeholder':
-      // C2/S-057: the □ is the empty slot's click target — the recorded caret
-      // sits before the □
+      // The □ is the empty slot's click target — the recorded caret sits
+      // before the □
       caret = hit.caret;
       break;
     case 'separator': {
-      // C1/S-053 (the N2 corollary): an operator glyph/comma element maps to
-      // the ONE shared gap station it sits on. OA-glyph-click-halves (ruled
-      // 2026-11-10): the glyph's LEFT half resolves to the position BEFORE
-      // the glyph — the left-adjacent cell's own right-edge station (the
-      // in-token end for tokens, the right flank for mid-row structures —
-      // all existing restable/insertable states, no new caret kind); the
-      // right half keeps today's behind-the-glyph shared gap.
+      // An operator glyph/comma element maps to the ONE shared gap
+      // station it sits on. The glyph's LEFT half resolves to the position
+      // BEFORE the glyph — the left-adjacent cell's own right-edge station
+      // (the in-token end for tokens, the right flank for mid-row
+      // structures — all existing restable/insertable states, no new caret
+      // kind); the right half keeps the behind-the-glyph shared gap.
       if (hit.index > 0 && hit.fraction < 0.5) {
         const leftPath = [...hit.path, hit.index - 1] as Path;
         const before = edgeStation(env, leftPath, 'right') ?? entryStation(env, leftPath, 'right', registry);
         caret = firstResolving(env, [before, { kind: 'row', path: hit.path, index: hit.index }]) ?? fallback;
       } else {
-        // 2026-12-08 dogfood cluster (rec-mxf2rocm-4): the behind-the-glyph
-        // gap paints at the separator's right edge — the right cell's own
-        // left-entry spot when that cell is a token (the seam's twin), so the
-        // click resolves straight to the token's offset 0 (as the seamGap
-        // branch already does); other right cells keep the raw row seam.
+        // The behind-the-glyph gap paints at the separator's right edge —
+        // the right cell's own left-entry spot when that cell is a token
+        // (the seam's twin), so the click resolves straight to the token's
+        // offset 0 (as the seamGap branch already does); other right cells
+        // keep the raw row seam.
         caret = gapStation(env, hit.path, hit.index).station;
       }
       break;
     }
     case 'seamGap': {
-      // OA-seam-family: a click on the gap's seam marker. A LEGAL pair maps to
-      // the single seam station (the right cell's offset 0 / the row gap);
-      // an ILLEGAL split maps to the two edge stations across the visibly wide
-      // gap — left half → the left cell's right edge, right half → the right
+      // A click on the gap's seam marker. A LEGAL pair maps to the single
+      // seam station (the right cell's offset 0 / the row gap); an ILLEGAL
+      // split maps to the two edge stations across the visibly wide gap —
+      // left half → the left cell's right edge, right half → the right
       // cell's left edge.
       const row = nodeAt(env, hit.path);
       const gap = gapStation(env, hit.path, hit.index);
       const left = hit.index > 0 ? gap.left : null;
       const right = gap.right;
-      // 2026-12-15 rework: an expr's seam marker is always an ILLEGAL split —
-      // the same two edge stations across the wide red gap (left half → the
-      // left cell's right edge, right half → the right cell's left edge).
+      // An expr's seam marker is always an ILLEGAL split — the same two edge
+      // stations across the wide red gap (left half → the left cell's right
+      // edge, right half → the right cell's left edge).
       if (row !== null && row.type === 'expr' && left !== null && right !== null) {
         const rightEdge: Caret = isTokenNode(right)
           ? { kind: 'token', path: [...hit.path, hit.index], index: 0 }
@@ -362,10 +363,10 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
       break;
     }
     case 'assignGlyph': {
-      // A1/A4: the `=` glyph resolves to the shared gap between the assign's
-      // slots per the binding-glyph click rules (the OA-glyph-click-halves
-      // pattern): the LEFT half → the position before the glyph (the lhs
-      // end), the RIGHT half → the rhs start.
+      // The `=` glyph resolves to the shared gap between the assign's
+      // slots per the binding-glyph click rules (the glyph-halves pattern):
+      // the LEFT half → the position before the glyph (the lhs end), the
+      // RIGHT half → the rhs start.
       const lhsNode = nodeAt(env, [...hit.path, 'lhs']);
       const rhsNode = nodeAt(env, [...hit.path, 'rhs']);
       const lhsEnd: Caret | null = lhsNode === null
@@ -378,25 +379,24 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
       break;
     }
     case 'fnHead': {
-      // K-19 overwrite (owner, fix round 2026-11-10; supersedes C4's flat
-      // "name → arg start"): `sin(` is ONE block split in the middle — the
-      // block's LEFT half → `|sin(` (before the head, the left flank), the
-      // RIGHT half → `sin(|` (right after the open paren = the first
-      // argument's start). The fraction is measured within the whole block.
+      // `sin(` is ONE block split in the middle — the block's LEFT half →
+      // `|sin(` (before the head, the left flank), the RIGHT half → `sin(|`
+      // (right after the open paren = the first argument's start). The
+      // fraction is measured within the whole block.
       const before = edgeStation(env, hit.path, 'left');
       const after = entryStation(env, hit.path, 'left', registry) ?? { kind: 'node', path: hit.path };
       caret = firstResolving(env, clickHalves(hit.fraction, before, after)) ?? fallback;
       break;
     }
     case 'subLabel': {
-      // C1 (T9 sub labels): character-wise within the clicked label
+      // Character-wise within the clicked label
       const node = nodeAt(env, hit.path);
       const len = node !== null && node.type === 'sub' ? subLabelText(node, hit.label).length : 0;
       caret = { kind: 'token', path: hit.path, index: tokenIndex(hit.fraction, len), label: hit.label };
       break;
     }
     case 'fence': {
-      // C4: a fence glyph resolves to its nearest legal station — open paren:
+      // A fence glyph resolves to its nearest legal station — open paren:
       // left half → the left-of-`(` station, right half → the content start
       // (after the paren); close paren mirrored (before `)` vs after `)`)
       const open = hit.side === 'open';
@@ -407,13 +407,13 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
       break;
     }
     case 'none': {
-      // C5/S-061: background snap. In the outer edge zones around a root row
-      // the caret parks at the row's CANONICAL border station (rowEndStation —
-      // the OA-visual-trumps collapse: a text/pair border cell's in-token
-      // edge, a structure cell's seam — the raw `row [] #0` twin producer is
-      // gone; an fn root parks at its fence-past border station) instead of
-      // diving into the far flow end; the middle zones keep the
-      // enter-from-side dive. Non-row roots keep the dive unchanged.
+      // Background snap. In the outer edge zones around a root row the caret
+      // parks at the row's CANONICAL border station (rowEndStation — the
+      // visual-collapse rule: a text/pair border cell's in-token edge, a
+      // structure cell's seam — the raw `row [] #0` twin is gone; an fn root
+      // parks at its fence-past border station) instead of diving into the far
+      // flow end; the middle zones keep the enter-from-side dive. Non-row
+      // roots keep the dive unchanged.
       const root = env.root;
       if (root !== null && edgeSide(hit.fraction) !== null) {
         const side = edgeSide(hit.fraction) as 'left' | 'right';
@@ -441,10 +441,10 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
         break;
       }
       if (node.type === 'num' || node.type === 'sym' || node.type === 'unit') {
-        // C1 nearest-edge: text-like tokens resolve character-wise wherever
+        // Nearest edge: text-like tokens resolve character-wise wherever
         // they stand — row cells and slot content alike (the unit's own
-        // element IS its upright label). Supersedes the session-3
-        // slot/root-num node-caret pins.
+        // element IS its upright label), never the slot/root-num node
+        // caret.
         caret = { kind: 'token', path: hit.path, index: tokenIndex(hit.fraction, tokenText(node).length) };
         break;
       }
@@ -463,8 +463,8 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
         break;
       }
       if (node.type === 'frac') {
-        // C3/S-056: the bar maps to the flanking gaps of the WHOLE fraction,
-        // 50/50 across the bar's own width — never inside num/den
+        // The bar maps to the flanking gaps of the WHOLE fraction, 50/50
+        // across the bar's own width — never inside num/den
         const side = hit.fraction < 0.5 ? 'left' : 'right';
         caret =
           firstResolving(env, [
@@ -477,15 +477,15 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
       // containers (args rows, group, pow, root) and the subscript: the
       // outer-edge zones resolve to the structure's OWN edge station (the
       // mid-row flank / slot-boundary station / lone-root border / row-border
-      // seam — OA-flank-stations, OA-fence-flank), then the outside exit; the
-      // middle dives into the nearest flow end by click side
+      // seam), then the outside exit; the middle dives into the nearest flow
+      // end by click side
       if (edgeSide(hit.fraction) !== null) {
         const side = edgeSide(hit.fraction) as 'left' | 'right';
         caret =
           firstResolving(env, [
             // a row's own edge zone parks at its canonical border seam
-            // (rowEndStation — the OA-visual-trumps border collapse) before
-            // the exit/dive fallbacks
+            // (rowEndStation — the border-collapse rule) before the
+            // exit/dive fallbacks
             ...(isRowNode(node) && hit.path.length === 0 ? [rowEndStation(env, hit.path, side, registry)] : []),
             edgeStation(env, hit.path, side),
             exitStation(env, hit.path, side, registry),

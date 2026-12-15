@@ -42,7 +42,7 @@ export class ValidationLimitError extends ValidationError {
   }
 }
 
-// ——— The pow-base rule (2026-12-15 rework, ruling 8) ———
+// ——— The pow-base rule ———
 //
 // A pow base must be ONE operand unit: a multi-unit expr base must be fully
 // paren-wrapped (the paren span is the only way to exponentiate a product —
@@ -85,8 +85,8 @@ export function exprUnitTokensJson(cells: readonly unknown[]): ExprUnitTokenJson
   );
 }
 
-/** The illegal-juxtaposition seams of a raw expr cells array (ruling 5). The
- *  seam is rendered FROM THE GATE — this is the gate's own pairwise check per
+/** The illegal-juxtaposition seams of a raw expr cells array. The seam is
+ *  rendered FROM THE GATE — this is the gate's own pairwise check per
  *  boundary. Exported so the editing engine's matchers (and the editor's seam
  *  paint) consume the same predicate the projection gate runs. */
 export function exprSeamIndicesJson(cells: readonly unknown[]): number[] {
@@ -99,9 +99,9 @@ export function exprGatePassesJson(cells: readonly unknown[]): boolean {
   return exprSeamIndicesJson(cells).length === 0;
 }
 
-/** Top-level operand-unit scan of a raw expr cells array (2026-12-15 rework):
- *  returns the unit count and whether the whole expr is one paren span
- *  (fully paren-wrapped). */
+/** Top-level operand-unit scan of a raw expr cells array: returns the unit
+ *  count and whether the whole expr is one paren span (fully
+ *  paren-wrapped). */
 function rawExprUnits(cells: unknown): { count: number; singleSpan: boolean } {
   if (!Array.isArray(cells)) return { count: 0, singleSpan: false };
   const tokens = exprUnitTokensJson(cells);
@@ -130,9 +130,9 @@ function powBaseViolationOf(base: unknown, at: string): string | null {
 }
 
 /**
- * Find the first pow-base violation in a JSON tree (ruling 8, re-expressed on
- * expr cells): a pow whose base is a multi-unit unfenced expr or a valued
- * unit. Returns a description of the violation, or null when the tree is clean.
+ * Find the first pow-base violation in a JSON tree (re-expressed on expr
+ * cells): a pow whose base is a multi-unit unfenced expr or a valued unit.
+ * Returns a description of the violation, or null when the tree is clean.
  * Exported so the editing engine's reducer can apply the same rule as a
  * no-op backstop on every op result (the fromJSON boundary rejects loudly).
  */

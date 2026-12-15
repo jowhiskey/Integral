@@ -1,4 +1,4 @@
-// Navigation profiles as data + type-blind relative movement (arc session 2).
+// Navigation profiles as data + type-blind relative movement.
 //
 // Each node type declares its caret geography in a NavProfile: how children
 // are addressed, the traversal flow of named slots, and the left/right and
@@ -56,10 +56,10 @@ export interface NavEdge {
 
 /** A `filledOnly` entry: a plain slot name keeps the original meaning
  *  (active only when the slot is filled); `{ slot, unlessNodeFlag }` adds
- *  rework-4b-1's exception (OA-index-horizontal): the slot is REAL
- *  geography whenever the node carries the additive flag, even when empty
- *  (`mroot: true` marks the empty □ index — without the flag an omitted
- *  index is a complete square root with no index geography). */
+ *  the exception: the slot is REAL geography whenever the node carries the
+ *  additive flag, even when empty (`mroot: true` marks the empty □ index —
+ *  without the flag an omitted index is a complete square root with no
+ *  index geography). */
 export interface FilledOnlyRule {
   readonly slot: SlotName;
   readonly unlessNodeFlag?: string;
@@ -84,7 +84,7 @@ export interface NavProfile {
   readonly flow?: readonly SlotName[];
   /** Flow slots that are part of the geography only when filled (`FilledOnly`
    *  rules) — a square root's omitted index is a complete tree with no index
-   *  geography; an mroot's □ index IS geography (OA-index-horizontal). */
+   *  geography; an mroot's □ index IS geography. */
   readonly filledOnly?: readonly FilledOnly[];
   /** Left/right adjacency between slots. No edge for a slot: horizontal
    *  flow out of that slot exits the whole node into the parent's flow. */
@@ -93,11 +93,10 @@ export interface NavProfile {
    *  vertical movement climbs to the parent's geography. */
   readonly vertical?: readonly NavEdge[];
   /** The slot crossed INTO from the node's right boundary (horizontal
-   *  entry from an adjacent row position; rework 4a, N5/S-094): the
-   *  fraction's horizontal interface is the NUMERATOR on both edges, and a
-   *  root's right boundary rides its RADICAND (the index is a front-top
-   *  script, never the right end). Absent = the last active flow slot
-   *  (pow's exponent — S-094's power reading). */
+   *  entry from an adjacent row position): the fraction's horizontal
+   *  interface is the NUMERATOR on both edges, and a root's right boundary
+   *  rides its RADICAND (the index is a front-top script, never the right
+   *  end). Absent = the last active flow slot (pow's exponent). */
   readonly enterRight?: SlotName;
 }
 
@@ -116,9 +115,9 @@ export const NAV_PROFILES: NavRegistry = {
   // Stacked layout: entered at the numerator, which flows DOWN into the
   // denominator — never sideways. Horizontal overflow from either slot
   // exits the fraction into the parent's flow. The HORIZONTAL interface is
-  // the numerator on BOTH edges: → from the left enters the num (S-042),
-  // ← from the right enters the num's END, never the geometrically
-  // adjacent denominator (S-094, N5).
+  // the numerator on BOTH edges: → from the left enters the num, ← from
+  // the right enters the num's END, never the geometrically adjacent
+  // denominator.
   frac: {
     children: 'slots',
     flow: ['num', 'den'],
@@ -143,12 +142,12 @@ export const NAV_PROFILES: NavRegistry = {
     ],
   },
   // Stacked layout: the radicand is the main content; the (raised, front)
-  // index is a HORIZONTAL position too (OA-index-horizontal, 4b-1): it sits
-  // at the root's LEFT boundary, so ← at the radicand's start steps back
-  // into the index and → out of the index crosses into the radicand (the
-  // index only where it is real geography — a filled slot or the mroot □).
-  // The RIGHT boundary rides the radicand — the index is a front-top
-  // script, so ← into a root lands at the radicand's end (S-094).
+  // index is a HORIZONTAL position too: it sits at the root's LEFT
+  // boundary, so ← at the radicand's start steps back into the index and →
+  // out of the index crosses into the radicand (the index only where it is
+  // real geography — a filled slot or the mroot □). The RIGHT boundary
+  // rides the radicand — the index is a front-top script, so ← into a root
+  // lands at the radicand's end.
   root: {
     children: 'slots',
     flow: ['index', 'radicand'],
@@ -166,13 +165,12 @@ export const NAV_PROFILES: NavRegistry = {
   // The unit symbol is a string channel, not a slot: only the value is
   // traversable; the unit block as a whole is exit-only.
   unit: { children: 'slots', flow: ['value'] },
-  // Assign (2026-11-11, the `=` key): a chained INLINE layout like pow — lhs
-  // flows right into rhs and back across the `=` glyph zone; no vertical
-  // edges (both slots share the baseline, up/down climbs to the parent like a
-  // row). enterRight defaults to the last flow slot (rhs). Judgment calls
-  // announced in the session report: no side/flank stations on the assign
-  // itself (not in isFlankable/loneRootBorder — it renders as an inline row,
-  // its extent == its content's extent).
+  // Assign (the `=` key): a chained INLINE layout like pow — lhs flows
+  // right into rhs and back across the `=` glyph zone; no vertical edges
+  // (both slots share the baseline, up/down climbs to the parent like a
+  // row). enterRight defaults to the last flow slot (rhs). No side/flank
+  // stations on the assign itself (not in isFlankable/loneRootBorder — it
+  // renders as an inline row, its extent == its content's extent).
   assign: {
     children: 'slots',
     flow: ['lhs', 'rhs'],
@@ -181,8 +179,8 @@ export const NAV_PROFILES: NavRegistry = {
       { from: 'rhs', dir: 'left', to: 'lhs' },
     ],
   },
-  // expr/glyph (2026-12-15 rework): the expr's cells are a row (numeric steps,
-  // like an args row); the glyph cell is a leaf.
+  // expr/glyph: the expr's cells are a row (numeric steps, like an args
+  // row); the glyph cell is a leaf.
   expr: ROW_PROFILE,
   glyph: LEAF_PROFILE,
 };
@@ -193,8 +191,7 @@ const profileFor = (registry: NavRegistry, node: NodeJson): NavProfile =>
 /** True iff `slot` is an ACTIVE flow/geography slot of `node` under the
  *  profile's `filledOnly` rules — filled when required, real geography for
  *  a `FilledOnlyRule` whenever the node carries its exception flag (the
- *  mroot □ index, OA-index-horizontal). Slots without a rule are always
- *  active. */
+ *  mroot □ index). Slots without a rule are always active. */
 function slotActive(profile: NavProfile, node: NodeJson, slot: SlotName): boolean {
   if (!hasSlot(node, slot)) return false;
   for (const rule of profile.filledOnly ?? []) {
@@ -218,9 +215,8 @@ function activeFlow(profile: NavProfile, node: NodeJson): SlotName[] {
  *  - empty slot → the slot caret (an empty slot is a movement target)
  *  - horizontal arrival dives into the slot's content (continuous flow);
  *  - vertical arrival lands at the END of the target region's content,
- *    diving through wrappers (OA-vertical-default, N6) via `contentEnd` —
- *    the rest state the owner ratified 2026-11-09: the first possible
- *    resting position, never ON a structure.
+ *    diving through wrappers via `contentEnd` — the rest state: the first
+ *    possible resting position, never ON a structure.
  */
 function arriveAtSlot(
   env: Envelope,
@@ -248,7 +244,7 @@ function edgeTo(profile: NavProfile, owner: NodeJson, from: SlotName, dir: NavDi
   return null;
 }
 
-// ——— Visual-geometry stations (rework 4a — OA-visual-trumps) ———
+// ——— Visual-geometry stations ———
 //
 // The rendered structure, not the AST shape, decides the geography: entries
 // land at token interiors (in-token carets), the first/last cell of a row,
@@ -258,36 +254,34 @@ function edgeTo(profile: NavProfile, owner: NodeJson, from: SlotName, dir: NavDi
 
 type Side = 'left' | 'right';
 
-// ——— Flank stations (rework 4b-1 — OA-flank-stations) ———
+// ——— Flank stations ———
 //
 // The positions directly against a whole container's left/right edges in
-// mid-row glyph zones are restable, insertable stations (owner amendment,
-// binding): crossing a separator glyph INTO a container cell rests at the
-// flank instead of diving; exiting a container through a glyph zone rests
-// there before the neighbor's content continues. Slot/root boundaries
-// carry the same station (4a's OA-lone-root-stations at the root). Row
-// starts/ends keep their existing seam stations: a structure cell at the
-// row border has no glyph zone of its own, and end-of-row
-// after-structures keep the seam (the M-09 D5 pin). Implicit rows render
-// no glyphs: their glyph-less adjacency zones stay merged (N2 — no flank
-// states there).
+// mid-row glyph zones are restable, insertable stations (binding):
+// crossing a separator glyph INTO a container cell rests at the flank
+// instead of diving; exiting a container through a glyph zone rests there
+// before the neighbor's content continues. Slot/root boundaries carry the
+// same station (the lone-root stations at the root). Row starts/ends keep
+// their existing seam stations: a structure cell at the row border has no
+// glyph zone of its own, and end-of-row after-structures keep the seam.
+// Implicit rows render no glyphs: their glyph-less adjacency zones stay
+// merged (no flank states there).
 
 /** Whole containers that own flank stations: the fenced fn, the
- *  fenceless 2D frac/pow/root, and the subscript (OA-flank-stations names
- *  every structure kind; `sub` widened in 4b-1 — a LONE sub never produces
- *  one, so the 4a lone-root behavior stands there). */
+ *  fenceless 2D frac/pow/root, and the subscript (every structure kind
+ *  owns one; a LONE sub never produces one, so the lone-root behavior
+ *  stands there). */
 function isFlankable(node: NodeJson): boolean {
   const t = node.type;
   return t === 'fn' || t === 'frac' || t === 'pow' || t === 'root' || t === 'sub';
 }
 
-/** The bare-root border station (4a's lone-root stations): right for
+/** The bare-root border station (the lone-root stations): right for
  *  group/fn/frac/pow/root, left for group/fn/frac/root — except the lone
- *  pow, whose before-station is retired (T-11) only while the base is a
+ *  pow, whose before-station is retired only while the base is a
  *  BARE TOKEN: there the border paints exactly at the base token's offset 0
  *  (the twin). A container/empty base owns a distinct pixel (left of `(`),
- *  so the border station exists there (2026-12-13 testlog cluster 2,
- *  rec-mxlwd403-2). Null otherwise. */
+ *  so the border station exists there. Null otherwise. */
 function loneRootBorder(node: NodeJson, dir: Side): Caret | null {
   const t = node.type;
   if (dir === 'right') {
@@ -312,11 +306,10 @@ function hasSeparatorAt(row: NodeJson, i: number, side: Side): boolean {
   return side === 'left' ? i > 0 && i < args.length : i >= 0 && i < args.length - 1;
 }
 
-/** OA-pow-base-flank (testlog rec-mxls8hvk-5, 2026-12-13): a pow cell's LEFT
- *  flank with a bare-token base paints exactly at the base token's offset 0
- *  (the T-11 twin elimination) — the flank is not a station, the in-token
- *  edge stays. A container base keeps the flank: there the pow's left edge
- *  is a distinct pixel (the D5/typing seat). */
+/** A pow cell's LEFT flank with a bare-token base paints exactly at the
+ *  base token's offset 0 (the twin elimination) — the flank is not a
+ *  station, the in-token edge stays. A container base keeps the flank:
+ *  there the pow's left edge is a distinct pixel (the typing seat). */
 function powLeftFlankIsTwin(cell: NodeJson): boolean {
   if (cell.type !== 'pow') return false;
   const base = slotValue(cell, 'base');
@@ -337,29 +330,28 @@ function cellFlank(env: Envelope, cellPath: Path, side: Side): Caret | null {
   return { kind: 'node', path: cellPath, side };
 }
 
-/** The container-exit flank of 4b-1: a horizontal exit whose slot has no
+/** The container-exit flank: a horizontal exit whose slot has no
  *  further edge leaves the container and rests at its flank when a glyph
  *  zone or slot/root boundary stands on the exit side. Row-border cells
- *  (no separator) keep the climb (the end-of-row seam, the N3 ends).
- *  At a bare root the 4a lone-root stations govern, with one 4b-1 fix for
- *  OA-visual-trumps (the T-11 twin elimination): the pow's before-station
+ *  (no separator) keep the climb (the end-of-row seam, the no-op ends).
+ *  At a bare root the lone-root stations govern, with one fix for the
+ *  rendered geography (the twin elimination): the pow's before-station
  *  painted exactly at its in-line base's start, so it is retired — ← out
- *  of a lone power's base is the N3 no-op; `sub` stays out (leaf ends). */
+ *  of a lone power's base is the no-op; `sub` stays out (leaf ends). */
 function containerExitFlank(env: Envelope, owner: NodeJson, ownerPath: Path, dir: Side): Caret | null {
   if (!isFlankable(owner)) return null;
 
   if (ownerPath.length === 0) return loneRootBorder(owner, dir);
   // A slot boundary carries its own flank (a slot holds exactly one node —
-  // its content edge IS the slot edge; the M-12 group's pre-/post-fence
-  // stations, OA-fence-flank); an args cell only when its boundary glyph
-  // zone exists (the mid-row flanks), else the climb continues.
+  // its content edge IS the slot edge; the group's pre-/post-fence
+  // stations); an args cell only when its boundary glyph zone exists
+  // (the mid-row flanks), else the climb continues.
   const ref = refOfPath(ownerPath);
   if (ref.at === 'slot') {
-    // OA-pow-base-flank (testlog rec-mxlrx7w5-2, 2026-12-13): the pow's
-    // base-slot flank is NOT a station — insertion there is contract-rejected
-    // by ruling (the rec-mxlk6c42-0 base-flank squeeze noops), so the exit
-    // flows on: → rides the base→exp edge into the exponent, ← climbs to the
-    // parent geography.
+    // The pow's base-slot flank is NOT a station — insertion there is
+    // contract-rejected (a base-flank squeeze no-ops), so the exit flows on:
+    // → rides the base→exp edge into the exponent, ← climbs to the parent
+    // geography.
     const parent = nodeAt(env, ref.path);
     if (parent !== null && parent.type === 'pow' && ref.slot === 'base') return null;
     return { kind: 'node', path: ownerPath, side: dir };
@@ -367,19 +359,20 @@ function containerExitFlank(env: Envelope, owner: NodeJson, ownerPath: Path, dir
   return cellFlank(env, ownerPath, dir);
 }
 
-/** True iff the node is a text-like in-token token (num/sym tokens, sub label runs, unit labels): its in-token end
- *  IS its visual right edge (OA-visual-trumps — no seam/station beyond it). */
+/** True iff the node is a text-like in-token token (num/sym tokens, sub label
+ *  runs, unit labels): its in-token end IS its visual right edge (no
+ *  seam/station beyond it). */
 function textLikeEnd(node: NodeJson): boolean {
   return node.type === 'num' || node.type === 'sym' || node.type === 'sub';
 }
 
 /** Entering a slot whose content is a flankable container rests at the
  *  container's slot-boundary flank first when that flank is a distinct visual
- *  spot (OA-fence-flank / OA-entry-side-stations: the pre-/post-fence spots
- *  are rested at in each walk direction; the next inward press dives).
- *  `containerExitFlank` encodes the exceptions — the pow's base-slot flank is
- *  NOT a station (OA-pow-base-flank: contract-rejected insertion, and its
- *  pixel is the pow's own left edge). Null flank → the plain bench dive. */
+ *  spot (the pre-/post-fence spots are rested at in each walk direction; the
+ *  next inward press dives). `containerExitFlank` encodes the exceptions —
+ *  the pow's base-slot flank is NOT a station (contract-rejected insertion,
+ *  and its pixel is the pow's own left edge). Null flank → the plain bench
+ *  dive. */
 function slotEntry(env: Envelope, slotPath: Path, side: Side, registry: NavRegistry): Caret | null {
   const content = nodeAt(env, slotPath);
   if (content !== null) {
@@ -438,23 +431,22 @@ function bench(env: Envelope, path: Path, side: Side, registry: NavRegistry): Ca
       if (args.length === 0) return { kind: 'row', path, index: 0 };
       const i = side === 'left' ? 0 : args.length - 1;
       if (args[i] === null) return { kind: 'row', path, index: i };
-      // 2026-12-09 live-check follow-ups (rec-mxfvb413-0 family): entering a
-      // NON-ROOT row from its BORDER rests at the border cell's entry-side
-      // station when it is a distinct visual spot from the dive target — an
-      // explicit unary op's lead-glyph seam on the left border (the border
-      // seam paints at the row edge, the dive lands past the glyph), a
-      // flankable structure's flank on either border (the flank paints past
-      // the extent edge, the border seam ON it) — the entry-side mirror of
-      // the climb's non-root border rests. The ROOT row keeps the plain dive:
-      // its borders are governed by the rowEndStation collapse. Text-like
-      // border cells keep the dive everywhere: their in-token edge IS the
-      // border spot.
+      // Entering a NON-ROOT row from its BORDER rests at the border cell's
+      // entry-side station when it is a distinct visual spot from the dive
+      // target — an explicit unary op's lead-glyph seam on the left border
+      // (the border seam paints at the row edge, the dive lands past the
+      // glyph), a flankable structure's flank on either border (the flank
+      // paints past the extent edge, the border seam ON it) — the entry-side
+      // mirror of the climb's non-root border rests. The ROOT row keeps the
+      // plain dive: its borders are governed by the rowEndStation collapse.
+      // Text-like border cells keep the dive everywhere: their in-token edge
+      // IS the border spot.
       const borderCell = args[i] as NodeJson;
       if (path.length > 0 && isFlankable(borderCell) && !(side === 'left' && powLeftFlankIsTwin(borderCell))) {
         return { kind: 'node', path: [...path, i], side };
       }
       // the crossing into a structure cell honors its enterRight interface
-      // (S-094 — a fraction's horizontal right boundary is its numerator)
+      // (a fraction's horizontal right boundary is its numerator)
       return enterFromSide(env, [...path, i], side, registry);
     }
   }
@@ -468,11 +460,11 @@ const tokenEdgeCaret = (path: Path, node: NodeJson, side: Side): Caret => ({
 });
 
 /** Entering the node at `path` from an adjacent row position: consults the
- *  profile's `enterRight` override on the right side (N5/S-094 — a fraction's
+ *  profile's `enterRight` override on the right side (a fraction's
  *  horizontal interface is the numerator on BOTH edges, a root's right
  *  boundary its radicand); everything else benches. Exported for deletion
- *  landings that rest at a cell's right edge (B-33 (2): the bonded pair's
- *  left operand). */
+ *  landings that rest at a cell's right edge (the bonded pair's left
+ *  operand). */
 export function enterFromSide(env: Envelope, path: Path, side: Side, registry: NavRegistry = NAV_PROFILES): Caret | null {
   const node = nodeAt(env, path);
   if (node === null) return null;
@@ -496,12 +488,11 @@ function edgeTargetSlot(profile: NavProfile, owner: NodeJson, slot: SlotName): S
 
 /**
  * The END of a region's content for VERTICAL arrival with no remembered
- * position (OA-vertical-default, owner-ratified 2026-11-09: "the caret
- * stops at the first possible resting position") — diving through
- * wrappers but never INTO a fenceless 2D structure: a row whose tail
- * cell is a frac/pow/root rests at the seam RIGHT AFTER it; a bare
- * such structure in a slot lands at its last flow slot's content end (the
- * visual coincidence of its whole end). Tokens end in-token.
+ * position ("the caret stops at the first possible resting position") —
+ * diving through wrappers but never INTO a fenceless 2D structure: a row
+ * whose tail cell is a frac/pow/root rests at the seam RIGHT AFTER it; a
+ * bare such structure in a slot lands at its last flow slot's content end
+ * (the visual coincidence of its whole end). Tokens end in-token.
  */
 function contentEnd(env: Envelope, path: Path, registry: NavRegistry): Caret | null {
   const node = nodeAt(env, path);
@@ -550,13 +541,13 @@ function contentEnd(env: Envelope, path: Path, registry: NavRegistry): Caret | n
 }
 
 /**
- * The station at the root row's visual border (the collapsed end position,
- * OA-visual-trumps): a text-like last/first cell ends IN-TOKEN (its end IS
- * the row end — no second state paints elsewhere); a null pending cell and
- * every fenced/fenceless structure (whose extent exceeds its content end)
- * keep the seam state (the after-structure station D5 fires from, and the
- * pending operand's own spot). The caller's same-state clamp turns a
- * collapsed station equal to the origin into the N3 no-op.
+ * The station at the root row's visual border (the collapsed end position):
+ * a text-like last/first cell ends IN-TOKEN (its end IS the row end — no
+ * second state paints elsewhere); a null pending cell and every
+ * fenced/fenceless structure (whose extent exceeds its content end) keep the
+ * seam state (the after-structure station fires from it, and the pending
+ * operand's own spot). The caller's same-state clamp turns a collapsed
+ * station equal to the origin into the no-op.
  */
 export function rowEndStation(env: Envelope, ownerPath: Path, dir: Side, registry: NavRegistry): Caret | null {
   const owner = nodeAt(env, ownerPath);
@@ -566,8 +557,8 @@ export function rowEndStation(env: Envelope, ownerPath: Path, dir: Side, registr
   const i = dir === 'right' ? args.length - 1 : 0;
   const cell = args[i];
   if (cell === null) return { kind: 'row', path: ownerPath, index: i };
-  // OA-visual-trumps twin collapse: a text-like/unit border cell's in-token
-  // edge IS the row's border spot — collapse onto it.
+  // twin collapse: a text-like/unit border cell's in-token edge IS the row's
+  // border spot — collapse onto it.
   if (textLikeEnd(cell) || cell.type === 'unit') {
     return bench(env, [...ownerPath, i], dir, registry);
   }
@@ -577,11 +568,11 @@ export function rowEndStation(env: Envelope, ownerPath: Path, dir: Side, registr
 
 /**
  * The station a programmatic insertion places its caret at: the entry into
- * the node at `path` from side — T9's ruled radicand start ("the caret sits
- * at the beginning of the radicand"); rework 4a: the bench station (in-token
- * offsets for text tokens — T7's right-slot rule (`12|3` + `/` lands at
- * `3`'s offset 0) — a sub's label edges, a unit's label side, the content
- * stations of containers).
+ * the node at `path` from side — the ruled radicand start ("the caret sits
+ * at the beginning of the radicand"); the bench station (in-token offsets
+ * for text tokens — the right-slot rule (`12|3` + `/` lands at `3`'s offset
+ * 0) — a sub's label edges, a unit's label side, the content stations of
+ * containers).
  */
 export function entryStation(
   env: Envelope,
@@ -589,10 +580,10 @@ export function entryStation(
   side: Side,
   registry: NavRegistry = NAV_PROFILES,
 ): Caret | null {
-  // Rework 4a: the entry station is the bench station — in-token offsets
-  // for text tokens (T7's right-slot rule, `12|3` + `/` lands caret at `3`'s
-  // offset 0), a sub's label edges (T9), a unit's label side (S-104), the
-  // content stations of containers.
+  // The entry station is the bench station — in-token offsets for text
+  // tokens (the right-slot rule, `12|3` + `/` lands caret at `3`'s offset
+  // 0), a sub's label edges, a unit's label side, the content stations of
+  // containers.
   return bench(env, path, side, registry);
 }
 
@@ -601,18 +592,17 @@ export function entryStation(
 /** Movement leaving the node at `path` (as a unit standing at one of its
  *  parent's positions) direction `dir`. Each level resolves or hands the
  *  climb one level up; exhausting the spine at a bare non-row root rests
- *  at the whole-structure border station (the additive node `side` field,
- *  4a) — the document edge returns null (the N3 no-op). */
+ *  at the whole-structure border station (the additive node `side` field) —
+ *  the document edge returns null (the no-op). */
 function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, origin?: Caret): Caret | null {
   if (path.length === 0) {
     // The spine exhausted AT the bare non-row root: `side` border stations
-    // (owner ruling 2026-11-09 — "add the two positions"). Root rows and
-    // fn roots handle their own ends in the row-overflow branch below;
-    // a lone token's in-token end IS its end; vertical keys never step
-    // out (N6). 4b-1 (OA-visual-trumps, the T-11 twin elimination): a
-    // lone power's BEFORE-station painted exactly at its in-line base's
-    // start — it is retired; base@0's ← is the N3 no-op (the side:'right'
-    // after-station stands: the D5/S-094/N3 rules of 4a keep it).
+    // ("add the two positions"). Root rows and fn roots handle their own
+    // ends in the row-overflow branch below; a lone token's in-token end
+    // IS its end; vertical keys never step out. A lone power's
+    // BEFORE-station painted exactly at its in-line base's start — it is
+    // retired; base@0's ← is the no-op (the side:'right' after-station
+    // stands: the after-structure rules keep it).
     if (dir !== 'left' && dir !== 'right') return null;
     const node = env.root;
     if (node === null) return null;
@@ -636,12 +626,12 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
     // continues at the neighboring cell — a gap (a pending null) is a rest
     // station, a filled cell is dived at its bench — or exits the row when
     // the row runs out. At the root row the border collapses onto the
-    // visual end (OA-visual-trumps): a text-like end cell's in-token end
-    // IS the row end (a press there reproduces the origin's state — the
-    // reducer's same-state clamp makes it the N3 no-op), a structure
-    // boundary keeps the seam (the D5 after-station, the pending cell). A
-    // fenced fn root steps past its close fence to the after-station
-    // instead. Horizontal entry still dives deep (dive-through unchanged).
+    // visual end: a text-like end cell's in-token end IS the row end (a
+    // press there reproduces the origin's state — the reducer's same-state
+    // clamp makes it the no-op), a structure boundary keeps the seam (the
+    // after-station, the pending cell). A fenced fn root steps past its
+    // close fence to the after-station instead. Horizontal entry still dives
+    // deep (dive-through unchanged).
     const args = rowArgs(owner);
     const next = step + (dir === 'right' ? 1 : -1);
     if (next < 0 || next >= args.length) {
@@ -652,28 +642,26 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
         const side: Side = dir === 'right' ? 'right' : 'left';
         return rowEndStation(env, ownerPath, side, registry);
       }
-      // 2026-12-08 dogfood cluster (rec-mxf2q1pe-3 / rec-mxf2tdf6-6): a
-      // non-root row's OWN border is a rest station when the border cell is a
-      // whole structure (its flank station — the raw border seam would paint
-      // on the content end's spot, the twin) or, moving left out of an
+      // A non-root row's OWN border is a rest station when the border cell
+      // is a whole structure (its flank station — the raw border seam would
+      // paint on the content end's spot, the twin) or, moving left out of an
       // explicit unary op row, that row's lead glyph stands between the
-      // border seam and the content, so the seam itself is the distinct spot.
-      // Text-like border cells keep the climb: their border seam IS the
-      // in-token edge (a twin — resting there would paint in place).
+      // border seam and the content, so the seam itself is the distinct
+      // spot. Text-like border cells keep the climb: their border seam IS
+      // the in-token edge (a twin — resting there would paint in place).
       const border = args[step];
       if (border !== null && (dir === 'left' || dir === 'right')) {
-        // OA-pow-base-flank: the pow border cell's left flank with a bare-token
-        // base is the base@0 pixel-twin — skipped here too (2026-12-14 testlog
-        // flag: ← from the base@0 rested a second station on the same spot).
+        // A pow border cell's left flank with a bare-token base is the base@0
+        // pixel-twin — skipped here too (← from the base@0 used to rest a
+        // second station on the same spot).
         if (isFlankable(border) && !(dir === 'left' && powLeftFlankIsTwin(border))) {
           const borderFlank: Caret = { kind: 'node', path: [...ownerPath, step], side: dir };
           if (origin === undefined || !sameCaret(origin, borderFlank)) return borderFlank;
         }
       }
-      // 4b-1 (OA-fence-flank): leaving an FN row horizontally crosses its
-      // closing fence — the whole-cell flank (the post-`)` station) rests
-      // there first when the fn sits mid-row; a plain op row has no flank,
-      // the overflow climbs (4a).
+      // Leaving an FN row horizontally crosses its closing fence — the
+      // whole-cell flank (the post-`)` station) rests there first when the
+      // fn sits mid-row; a plain op row has no flank, the overflow climbs.
       if (dir === 'left' || dir === 'right') {
         const flank = containerExitFlank(env, owner, ownerPath, dir);
         if (flank !== null) return flank;
@@ -681,10 +669,10 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
       return climb(env, ownerPath, dir, registry, origin);
     }
     if (args[next] === null) return { kind: 'row', path: ownerPath, index: next };
-    // 4b-1 OA-flank-stations: crossing the separator glyph INTO a whole
-    // container cell rests at its flank — the station directly against the
-    // structure's edge (typing inserts directly adjacent, D5 fires from
-    // the right edge) — instead of diving.
+    // Crossing the separator glyph INTO a whole container cell rests at its
+    // flank — the station directly against the structure's edge (typing
+    // inserts directly adjacent, the right edge is where the after-station
+    // fires from) — instead of diving.
     const enterSide: Side = dir === 'right' ? 'left' : 'right';
     const flank = cellFlank(env, [...ownerPath, next], enterSide);
     if (flank !== null) return flank;
@@ -697,17 +685,16 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
       const arrival = arriveAtSlot(env, owner, ownerPath, to, dir, registry);
       if (arrival !== null) return arrival;
     }
-    // 4b-1 (I-19): a unit's value slot flows right into its LABEL — the
-    // granular unit's own text channel chain (S-104): the value→label walk
-    // link that was missing (out of the value, into the label letters).
+    // A unit's value slot flows right into its LABEL — the granular unit's
+    // own text channel chain: the value→label walk link that was missing
+    // (out of the value, into the label letters).
     if (owner.type === 'unit' && step === 'value' && dir === 'right') {
       const label = tokenText(owner);
       if (label.length > 0) return { kind: 'token', path: ownerPath, index: 0 };
     }
-    // 4b-1 OA-flank-stations: a horizontal slot exit with no further edge
-    // leaves the container and rests at its flank when a glyph zone / slot
-    // boundary stands on the exit side (mid-row and slot containers; the
-    // bare-root rules of 4a above).
+    // A horizontal slot exit with no further edge leaves the container and
+    // rests at its flank when a glyph zone / slot boundary stands on the
+    // exit side (mid-row and slot containers; the bare-root rules above).
     if (dir === 'left' || dir === 'right') {
       const flank = containerExitFlank(env, owner, ownerPath, dir);
       if (flank !== null) return flank;
@@ -746,13 +733,12 @@ export function exitStation(
 }
 
 /**
- * The station AT the whole container's own edge on `side` (rework 4b-2, the
- * click layer's C1 target): the glyph-zone flank station mid-row
- * (OA-flank-stations / OA-fence-flank — `node` with `side`), the slot-boundary
- * station in a slot, the lone-root border station (OA-lone-root-stations), or
- * — at a row border with no glyph zone of its own — the row's border seam.
- * Null for non-flankable nodes (rows, tokens) and at the document edge of a
- * bare non-flankable root.
+ * The station AT the whole container's own edge on `side` (the click layer's
+ * target): the glyph-zone flank station mid-row (`node` with `side`), the
+ * slot-boundary station in a slot, the lone-root border station, or — at a
+ * row border with no glyph zone of its own — the row's border seam. Null for
+ * non-flankable nodes (rows, tokens) and at the document edge of a bare
+ * non-flankable root.
  */
 export function edgeStation(env: Envelope, path: Path, side: 'left' | 'right'): Caret | null {
   const node = nodeAt(env, path);
@@ -797,20 +783,19 @@ function rowStep(
   if (caret.index <= 0) return climb(env, caret.path, dir, registry, caret);
   const prev = caret.index - 1;
   if (args[prev] === null) return { kind: 'row', path: caret.path, index: prev };
-  // 2026-12-08 dogfood cluster (rec-mxf2gtmc-1): ← out of a PENDING cell
-  // (the caret sits in the empty cell at its index) rests at the left
-  // neighbor's right flank when a separator glyph stands there and the
-  // neighbor is a whole container — the same 4b-1 OA-flank-stations rule the
-  // climb applies. From a seam with a FILLED right cell the walk keeps the
-  // direct dive (S-094: the seam is the right cell's entry twin), and tokens
-  // keep the dive too (their in-token end IS the seam's spot).
-  // 2026-12-09 live-check follow-ups (rec-mxfvb413-0): ← from a seam into a
-  // FILLED left neighbor rests at that cell's right flank when the boundary is
-  // a distinct spot — a separator glyph on its right (mid-row), or the cell
-  // is a structure at the row's end (the end seam paints ON its extent edge,
-  // the flank just past it). The entry-side mirror of the climb's exit-side
-  // rests; the → direction keeps the S-094 dive (the seam is the RIGHT cell's
-  // entry twin, so → from a seam never rests on the entered cell's flank).
+  // ← out of a PENDING cell (the caret sits in the empty cell at its index)
+  // rests at the left neighbor's right flank when a separator glyph stands
+  // there and the neighbor is a whole container — the same flank-station
+  // rule the climb applies. From a seam with a FILLED right cell the walk
+  // keeps the direct dive (the seam is the right cell's entry twin), and
+  // tokens keep the dive too (their in-token end IS the seam's spot).
+  // ← from a seam into a FILLED left neighbor rests at that cell's right
+  // flank when the boundary is a distinct spot — a separator glyph on its
+  // right (mid-row), or the cell is a structure at the row's end (the end
+  // seam paints ON its extent edge, the flank just past it). The entry-side
+  // mirror of the climb's exit-side rests; the → direction keeps the dive
+  // (the seam is the RIGHT cell's entry twin, so → from a seam never rests
+  // on the entered cell's flank).
   const flankR = cellFlank(env, [...caret.path, prev], 'right');
   if (flankR !== null) return flankR;
   if (caret.path.length > 0 && caret.index >= args.length && isFlankable(args[prev] as NodeJson)) {
@@ -838,11 +823,10 @@ export function resolveMove(
       const node = nodeAt(env, caret.path);
       if (node === null) return null;
       if (caret.side !== undefined) {
-        // The flank/border station of a whole container (4a at lone roots,
-        // 4b-1 everywhere else): a press inward re-enters at the ruled
-        // interface (← into the fraction's num end, S-094; → at the
-        // left-side station enters the flow head); a press outward leaves
-        // it — at a bare root that is the N3 no-op, elsewhere the climb
+        // The flank/border station of a whole container: a press inward
+        // re-enters at the ruled interface (← into the fraction's num end; →
+        // at the left-side station enters the flow head); a press outward
+        // leaves it — at a bare root that is the no-op, elsewhere the climb
         // continues to the neighbor cell. Vertical keys climb the
         // container's cell position (the parent's geography), never the
         // flank's horizontal rules.
@@ -873,8 +857,8 @@ export function resolveMove(
         const arrival = arriveAtSlot(env, owner, caret.path, to, dir, registry);
         if (arrival !== null) return arrival;
       }
-      // 4b-1: the empty slot IS the region's station (N8) — its climb hands
-      // the direction up THROUGH the slot (the container's own exit rules
+      // the empty slot IS the region's station: its climb hands the
+      // direction up THROUGH the slot (the container's own exit rules
       // apply: exiting a structure horizontally rests at its flank before
       // the neighbor cell rides on).
       return climb(env, [...caret.path, caret.slot], dir, registry, caret);
@@ -891,11 +875,11 @@ export function resolveMove(
       const node = nodeAt(env, caret.path);
       if (node === null) return null;
       if (node.type === 'sub') {
-        // A subscript's label strings are addressed one at a time (T9
-        // vocabulary ruling): Left/Right step within the addressed label and
-        // cross base↔script at their seam (the visual reading order) — out
-        // of the sub entirely only past the outer ends. Vertical keys: the
-        // sub is a leaf, the climb answers.
+        // A subscript's label strings are addressed one at a time:
+        // Left/Right step within the addressed label and cross base↔script
+        // at their seam (the visual reading order) — out of the sub entirely
+        // only past the outer ends. Vertical keys: the sub is a leaf, the
+        // climb answers.
         const label = caret.label;
         if (label !== 'base' && label !== 'sub') return null;
         const text = subLabelText(node, label);
@@ -906,9 +890,8 @@ export function resolveMove(
           if (label === 'sub') {
             return { kind: 'token', path: caret.path, index: subLabelText(node, 'base').length, label: 'base' };
           }
-          // The base label's offset 0 IS the sub's left edge (4b-1): a
-          // glyph zone to its left rests at the L-flank station, else the
-          // climb out (OA-flank-stations).
+          // The base label's offset 0 IS the sub's left edge: a glyph zone
+          // to its left rests at the L-flank station, else the climb out.
           const baseFlank = cellFlank(env, caret.path, 'left');
           if (baseFlank !== null) return baseFlank;
           return climb(env, caret.path, 'left', registry, caret);
@@ -916,16 +899,15 @@ export function resolveMove(
         if (dir === 'right') {
           if (caret.index < len) return { kind: 'token', path: caret.path, index: caret.index + 1, label };
           if (label === 'base') return { kind: 'token', path: caret.path, index: 0, label: 'sub' };
-          // The script label's end IS the sub's right edge (4b-1): a glyph
-          // zone to its right rests at the R-flank station, else the climb.
+          // The script label's end IS the sub's right edge: a glyph zone to
+          // its right rests at the R-flank station, else the climb.
           const scriptFlank = cellFlank(env, caret.path, 'right');
           if (scriptFlank !== null) return scriptFlank;
-          // OA-sub-right-exit (rec-mwesfxub-7, 2026-11-13 — closes the N-12
-          // trap): at a row border with no glyph zone (the sub is the row's
-          // last cell — implicit rows render no glyphs) the exit rests at the
-          // row-end seam BEHIND the sub (the D5 highlight's seat), never a
-          // clamp back onto the script end (which the climb's twin collapse
-          // would produce — a no-op).
+          // At a row border with no glyph zone (the sub is the row's last
+          // cell — implicit rows render no glyphs) the exit rests at the
+          // row-end seam BEHIND the sub (the after-structure highlight's
+          // seat), never a clamp back onto the script end (which the climb's
+          // twin collapse would produce — a no-op).
           const subRef = refOfPath(caret.path);
           if (subRef.at === 'cell') {
             const subRow = nodeAt(env, subRef.path);
@@ -937,21 +919,19 @@ export function resolveMove(
         }
         return climb(env, caret.path, dir, registry, caret);
       }
-      // Inside a num, sym, or unit-label token (rework 2a: symbols join
-      // numbers — N1; rework 2b-2: unit labels — S-104; every other leaf
-      // stays atomic). Left/Right step one character; at the ends they exit
-      // to the adjacent structural stations (the climb the node caret would
-      // do). Vertical keys behave like the token's owning structural station
-      // for the move itself.
+      // Inside a num, sym, or unit-label token (symbols join numbers, unit
+      // labels too; every other leaf stays atomic). Left/Right step one
+      // character; at the ends they exit to the adjacent structural stations
+      // (the climb the node caret would do). Vertical keys behave like the
+      // token's owning structural station for the move itself.
       if (!isTokenNode(node)) return null;
       const len = tokenText(node).length;
       if (!Number.isInteger(caret.index) || caret.index < 0 || caret.index > len) return null;
-      // OA-unit-single-seam (ruled live 2026-11-10): the value/label boundary
-      // is ONE seam (`50|mm`, the label's offset 0). Walking right out of a
-      // unit's VALUE channel: from the last interior offset → the seam; from
-      // the value's END (the seam's click-placed twin, e.g. right after a
-      // typed digit grew the value) → straight past the seam to the label's
-      // offset 1, so no press rests on the seam twice.
+      // The value/label boundary is ONE seam (`50|mm`, the label's offset 0).
+      // Walking right out of a unit's VALUE channel: from the last interior
+      // offset → the seam; from the value's END (the seam's click-placed
+      // twin, e.g. right after a typed digit grew the value) → straight past
+      // the seam to the label's offset 1, so no press rests on the seam twice.
       if (dir === 'right') {
         const ref = refOfPath(caret.path);
         if (ref.at === 'slot' && ref.slot === 'value') {
@@ -965,12 +945,11 @@ export function resolveMove(
       }
       if (dir === 'left') {
         if (caret.index > 0) return { kind: 'token', path: caret.path, index: caret.index - 1 };
-        // 4b-1 (I-19): a unit label's offset 0 continues back into the
-        // VALUE (the granular unit walks value→label, S-104). Amended by
-        // OA-unit-single-seam (ruled live 2026-11-10): the label's offset 0
-        // IS the one value/label seam — ← from it steps to the value's last
-        // INTERIOR offset (the value's end stop is the seam's twin, no
-        // separate rest): `|50 mm` `5|0 mm` `50|mm` `50 m|m` `50 mm|`.
+        // A unit label's offset 0 continues back into the VALUE (the
+        // granular unit walks value→label). The label's offset 0 IS the one
+        // value/label seam — ← from it steps to the value's last INTERIOR
+        // offset (the value's end stop is the seam's twin, no separate
+        // rest): `|50 mm` `5|0 mm` `50|mm` `50 m|m` `50 mm|`.
         if (node.type === 'unit') {
           const value = slotValue(node, 'value');
           if (tokenText(node).length > 0 && value !== null && isTokenNode(value)) {
@@ -993,17 +972,17 @@ export function resolveMove(
   }
 }
 
-// ——— Home/End (K1, rework session 5): local boundary first, then iterative outward ———
+// ——— Home/End: local boundary first, then iterative outward ———
 //
-// K1 (S-089/S-090/S-091, S-105 A): Home/End jump to the start/end of the
-// CURRENT row/slot (the innermost enclosing region — inside a slot that is
-// the slot's own row, never a sibling slot). Pressed again when already at
-// that boundary they escalate ONE level outward per press — DIRECTLY to the
-// start/end of the enclosing row (not first to the position after the
-// structure) — iterating to the formula start/end, where further presses are
-// defined no-ops. The region chain is derived from the caret's address; the
-// boundary of a region is the same visual station the row/token/edge rules
-// already produce (rowEndStation / in-token offsets / edgeStation).
+// Home/End jump to the start/end of the CURRENT row/slot (the innermost
+// enclosing region — inside a slot that is the slot's own row, never a
+// sibling slot). Pressed again when already at that boundary they escalate
+// ONE level outward per press — DIRECTLY to the start/end of the enclosing
+// row (not first to the position after the structure) — iterating to the
+// formula start/end, where further presses are defined no-ops. The region
+// chain is derived from the caret's address; the boundary of a region is the
+// same visual station the row/token/edge rules already produce
+// (rowEndStation / in-token offsets / edgeStation).
 
 /** A region of the caret geography for Home/End: a row, a slot, a token, or
  *  a bare node — innermost first, ending at the formula root. */
@@ -1076,9 +1055,9 @@ function regionBoundary(env: Envelope, region: BoundaryRegion, side: 'start' | '
  *  (a `node` region at path [] — whose boundary is the root's own row border /
  *  in-token edge / lone-container side station). A slot region chains into
  *  the owner's HORIZONTALLY-linked sibling slots (the pow's base→exp and the
- *  root's index→radicand chains are one visual row — the N4/N5 horizontal
- *  interface); stacked layouts (frac num/den) have no horizontal edge, so
- *  they never chain — Home/End never dives into a stacked sibling slot. */
+ *  root's index→radicand chains are one visual row); stacked layouts (frac
+ *  num/den) have no horizontal edge, so they never chain — Home/End never
+ *  dives into a stacked sibling slot. */
 function boundaryRegions(env: Envelope, caret: Caret, side: 'start' | 'end', registry: NavRegistry): BoundaryRegion[] {
   const out: BoundaryRegion[] = [];
   const dir: NavDir = side === 'start' ? 'left' : 'right';
@@ -1133,12 +1112,12 @@ function boundaryRegions(env: Envelope, caret: Caret, side: 'start' | 'end', reg
 }
 
 /**
- * Resolve one Home/End press (K1). Returns the target caret, or null when the
+ * Resolve one Home/End press. Returns the target caret, or null when the
  *  caret is already at the outermost (formula) boundary — a defined no-op.
  *  The first region whose boundary differs from the caret wins: that is the
  *  local jump when inside a row/slot, and the one-level-per-press escalation
- *  (S-105 A: directly to the enclosing row's start/end) when already at the
- *  inner boundary. Pure: never mutates the envelope, never throws.
+ *  (directly to the enclosing row's start/end) when already at the inner
+ *  boundary. Pure: never mutates the envelope, never throws.
  */
 export function resolveBoundary(
   env: Envelope,

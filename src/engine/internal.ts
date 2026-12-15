@@ -1,7 +1,7 @@
 // Internal shared helpers for the engine modules — NOT re-exported by
 // engine/index.ts (the public package surface stays byte-stable): one
-// implementation of the primitives the rewrite-sustaining modules each grew
-// a private copy of.
+// implementation of the primitives the engine modules would otherwise each
+// grow a private copy of.
 
 import type { Envelope, NodeJson } from '../ast/json.js';
 
@@ -77,7 +77,7 @@ export const unitOf = (value: NodeJson | null, unit: string): NodeJson => ({ typ
 
 export const subOf = (base: string, sub: string): NodeJson => ({ type: 'sub', base, sub }) as NodeJson;
 
-// ——— sub labels (T9) ———
+// ——— sub labels ———
 
 /** A grown sub label must keep its contracted identifier shape (fromJSON
  *  rejects anything else; a shape-breaking glue is a silent no-op). */
@@ -88,7 +88,7 @@ export const SUB_SUB_SHAPE = /^[\p{L}\p{N}]+$/u;
 export const subLabelShapeOk = (label: SubLabel, grown: string): boolean =>
   label === 'base' ? SUB_BASE_SHAPE.test(grown) : SUB_SUB_SHAPE.test(grown);
 
-/** A sub node with one label string replaced (the T9 label-editing shape). */
+/** A sub node with one label string replaced. */
 export const subWithLabel = (node: NodeJson, label: SubLabel, text: string): NodeJson => {
   const labels = node as { base: string; sub: string };
   return label === 'base' ? subOf(text, labels.sub) : subOf(labels.base, text);

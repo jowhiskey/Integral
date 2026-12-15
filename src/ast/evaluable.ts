@@ -29,7 +29,7 @@ import {
 /**
  * The evaluation gate. `atRoot` marks the envelope's root call: assignment-ness
  * is an eval state that lives only at the ROOT (an assign nested in a slot —
- * seedable via fromJSON — refuses per this structural gate, A5/A6).
+ * seedable via fromJSON — refuses per this structural gate).
  */
 export function isEvaluable(node: MathNode | null): boolean {
   return isEvaluableAt(node, true);
@@ -68,14 +68,14 @@ function isEvaluableAt(node: MathNode | null, atRoot: boolean): boolean {
     case 'unit':
       return (node as UnitNode).unit !== '' && isEvaluableAt((node as UnitNode).value, false);
     case 'assign': {
-      // A5/A6 (amended OA-sub-lhs): assignment-ness is an EVAL STATE at the
-      // ROOT only — an assign nested in a slot (seedable via fromJSON)
-      // refuses here. At the root: the lhs one bare SymbolNode with a
-      // non-empty name OR one label-legal SubscriptNode (assignLhsName), +
-      // the rhs evaluable. Every other lhs shape (empty, number, multi-node
-      // row, group, structure, unit) is DECLINED evaluation — storable,
-      // renders, the node persists (no structural dissolve); the state flips
-      // live with the lhs content, like unit-ness flips with the letter run.
+      // Assignment-ness is an EVAL STATE at the ROOT only — an assign
+      // nested in a slot (seedable via fromJSON) refuses here. At the root:
+      // the lhs one bare SymbolNode with a non-empty name OR one label-legal
+      // SubscriptNode (assignLhsName), + the rhs evaluable. Every other lhs
+      // shape (empty, number, multi-node row, group, structure, unit) is
+      // DECLINED evaluation — storable, renders, the node persists (no
+      // structural dissolve); the state flips live with the lhs content,
+      // like unit-ness flips with the letter run.
       if (!atRoot) return false;
       const assign = node as AssignNode;
       return assignLhsName(assign.lhs) !== null && isEvaluableAt(assign.rhs, false);
@@ -85,10 +85,10 @@ function isEvaluableAt(node: MathNode | null, atRoot: boolean): boolean {
       // parses the row (see the expr case).
       return false;
     case 'expr': {
-      // 2026-12-15 ruling 2: isEvaluable(expr) = the pairwise gate passes +
-      // every non-glyph cell is evaluable + a try-toMathNode succeeds (a
-      // mathjs parse throw — dangling fence, trailing glyph, … — means
-      // incomplete, never a value).
+      // isEvaluable(expr) = the pairwise gate passes + every non-glyph cell
+      // is evaluable + a try-toMathNode succeeds (a mathjs parse throw —
+      // dangling fence, trailing glyph, … — means incomplete, never a
+      // value).
       const expr = node as ExprNode;
       if (expr.cells.length === 0 || !exprGatePasses(expr.cells)) return false;
       if (!expr.cells.every((cell) => cell.type === 'glyph' || isEvaluableAt(cell, false))) return false;

@@ -52,9 +52,9 @@ export function isParserShadowed(name: string): boolean {
 }
 
 /**
- * True iff `name` is a legal flat symbol name (2026-12-15 ruling 6): one
- *  mathjs identifier token (ASCII letter, then letters/digits — the shape
- *  mathjs tokenizes as a single symbol), not the reserved `_i<n>` placeholder
+ * True iff `name` is a legal flat symbol name: one mathjs identifier token
+ *  (ASCII letter, then letters/digits — the shape mathjs tokenizes as a
+ *  single symbol), not the reserved `_i<n>` placeholder
  *  prefix (the expr→mathjs splice addresses structure cells as `_i<n>` symbols),
  *  and not a name the expression parser resolves as a function or constant
  *  first. Unit-named runs are NOT refused here — they autoconvert to a
@@ -81,13 +81,12 @@ export function isSymNameLegal(name: string): boolean {
  * pass validation and throw at evaluation.
  */
 function deriveDefaultUnits(): string[] {
-  // Owner ruling 2026-12-12 (units & exponents hardening): the mathjs
-  // square/cube convention — unit names with a TRAILING digit (`m2`, `m3` and
-  // every prefixed form `mm2`, `cm3`, …) — is BLOCKED as a unit: a trailing
-  // digit is not mathematically sound formatting for squares/cubes, and a
-  // digit-glued run (`mm2`) is an ordinary symbol like `Friction1`, never a
-  // flat unit label. Only trailing digits are excluded; units with a digit
-  // mid-string (`mmH2O`) stay units.
+  // The mathjs square/cube convention — unit names with a TRAILING digit
+  // (`m2`, `m3` and every prefixed form `mm2`, `cm3`, …) — is BLOCKED as a
+  // unit: a trailing digit is not mathematically sound formatting for
+  // squares/cubes, and a digit-glued run (`mm2`) is an ordinary symbol like
+  // `Friction1`, never a flat unit label. Only trailing digits are
+  // excluded; units with a digit mid-string (`mmH2O`) stay units.
   const units = new Set<string>();
   for (const [symbol, definition] of Object.entries(math.Unit.UNITS)) {
     if (!isParserShadowed(symbol) && !TRAILING_DIGIT.test(symbol)) units.add(symbol);
@@ -141,21 +140,20 @@ function hostUnitsOf(unitClass: object): Map<string, string> {
 }
 
 /**
- * Host-facing compound-unit registration (owner decision 2026-12-12, units &
- * exponents hardening chunk 3): defines compound units (e.g. `Nm` =
- * `'1 N*m'` — a single named token whose quantity is a product of base
- * units) on the mathjs instance the AST's `toMathNode()` output evaluates with
- * — the default instance the node classes belong to. mathjs units are
- * per-instance, so this is the ONLY way a host-defined unit resolves at
- * evaluation; registering on any other instance (e.g. a `create(all)` copy)
- * would not reach the eval fold.
+ * Host-facing compound-unit registration: defines compound units (e.g.
+ * `Nm` = `'1 N*m'` — a single named token whose quantity is a product of
+ * base units) on the mathjs instance the AST's `toMathNode()` output
+ * evaluates with — the default instance the node classes belong to. mathjs
+ * units are per-instance, so this is the ONLY way a host-defined unit
+ * resolves at evaluation; registering on any other instance (e.g. a
+ * `create(all)` copy) would not reach the eval fold.
  *
  * Purely additive to the versioned vocabulary contract: `defaultStaticVocabulary`
  * is NOT extended (standalone Integral is unaffected); the host serves its own
  * static vocabulary listing the returned names, which is what the editor,
  * autocomplete, highlighting, and the fromJSON unit gate then accept.
  *
- * Guards mirror the fromJSON unit gate plus the 2026-12-12 square/cube ruling:
+ * Guards mirror the fromJSON unit gate plus the square/cube rule:
  * identifier-shaped names only, never a parser-shadowed name (a function or
  * constant resolves first), never a trailing-digit name, and never a stock
  * mathjs unit (`createUnit` would silently overwrite it). Re-registering the
@@ -174,7 +172,7 @@ export function defineUnits(definitions: Readonly<Record<string, string>>): stri
     }
     if (TRAILING_DIGIT.test(name)) {
       throw new Error(
-        `defineUnits: ${JSON.stringify(name)} ends in a digit — the square/cube convention is blocked as a unit (owner ruling 2026-12-12)`,
+        `defineUnits: ${JSON.stringify(name)} ends in a digit — the square/cube convention is not a legal unit name`,
       );
     }
     if (isParserShadowed(name)) {
@@ -201,25 +199,24 @@ export function defineUnits(definitions: Readonly<Record<string, string>>): stri
 
 // ——— Suggestion grouping: one insert target per SI-equal unit group ———
 
-/** One suggestion row's unit group (owner ruling 2026-12-14, suggestion-box
- *  cleanup): several served unit names can denote the SAME quantity
- *  (`mm` / `millimeter` / `millimeters`) — they are ONE insert target,
- *  displayed under ONE label, not one row per name. */
+/** One suggestion row's unit group: several served unit names can denote
+ *  the SAME quantity (`mm` / `millimeter` / `millimeters`) — they are ONE
+ *  insert target, displayed under ONE label, not one row per name. */
 export interface UnitGroup {
   /** The inserted unit symbol: the shortest member (codepoint asc on ties). */
   readonly canonical: string;
   /** The display label: the longest non-plural member (codepoint asc on ties). */
   readonly label: string;
   /** Full-name members: non-plural and longer than the canonical symbol.
-   *  These additionally match a typed prefix CASE-INSENSITIVELY (owner ruling
-   *  2026-12-14 — newtonmeter / Newtonmeter / NEWTONMETER all trigger the
-   *  row); canonical-length members are unit symbols and stay case-sensitive
-   *  (nm is not Nm — different quantities). */
+   *  These additionally match a typed prefix CASE-INSENSITIVELY (newtonmeter
+   *  / Newtonmeter / NEWTONMETER all trigger the row); canonical-length
+   *  members are unit symbols and stay case-sensitive (nm is not Nm —
+   *  different quantities). */
   readonly names: readonly string[];
 }
 
 /** Irregular plurals the suffix rules cannot derive (verified against the
- *  served list 2026-12-14): `feet`/`sqfeet` have no `foot`/`sqft` long-form
+ *  served list): `feet`/`sqfeet` have no `foot`/`sqft` long-form
  *  sibling inside their groups at suffix distance, and `coulombs`' singular
  *  is not a member — the map names the singular explicitly. */
 const IRREGULAR_PLURALS: Readonly<Record<string, string>> = {

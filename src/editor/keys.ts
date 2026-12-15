@@ -1,16 +1,16 @@
-// Keyboard surface (DOM-layer session 2): the pinned keymap (printable
-// single-character key → engine TypedToken) and key classification. The
-// keydown handler lives on the editor root (focusable, tabindex="0") and acts
-// only while the root is focused; handled keys are preventDefault'ed, every
-// other key passes through untouched. No document-level listeners.
+// Keyboard surface: the pinned keymap (printable single-character key → engine
+// TypedToken) and key classification. The keydown handler lives on the editor
+// root (focusable, tabindex="0") and acts only while the root is focused;
+// handled keys are preventDefault'ed, every other key passes through
+// untouched. No document-level listeners.
 
 import type { NavDir, TypedToken } from '../engine/index.js';
 
 /** The pinned keymap: printable single-character keys → typed tokens. Digits
  *  and letters are leaves; `+ - * / ^ ( )` are the structure tokens; `. ,`
- *  and Space route to the rework-session-2a mechanics (the decimal point, the
- *  comma arg append, the S-021 boundary). Any other printable key is outside
- *  the keymap — an unknown token, which the editor treats as a no-op. */
+ *  and Space route to the engine mechanics (the decimal point, the comma arg
+ *  append, the boundary). Any other printable key is outside the keymap — an
+ *  unknown token, which the editor treats as a no-op. */
 export const KEYMAP: Readonly<Record<string, TypedToken>> = (() => {
   const map: Record<string, TypedToken> = {};
   for (let d = 0; d <= 9; d++) {
@@ -30,8 +30,8 @@ export const KEYMAP: Readonly<Record<string, TypedToken>> = (() => {
   map['.'] = { t: 'dot' };
   map[','] = { t: 'comma' };
   map[' '] = { t: 'space' };
-  // A1 (2026-11-11): `=` is the assign structure token — eager insertion at
-  // the root row (see policy.ts's assignKey).
+  // `=` is the assign structure token — eager insertion at the root row (see
+  // policy.ts's assignKey).
   map['='] = { t: 'assign' };
   return map;
 })();
@@ -50,19 +50,17 @@ export type KeyAction =
   | { readonly kind: 'insertSubscript' }
   | { readonly kind: 'ignore' };
 
-/** U1 coalescing class (rework session 5 + OA-undo-burst, ruled 2026-11-10):
- *  the tokens that may extend an open typing run. The T7/T8 structure keys
- *  (`/`, `^`, the dead-key power) are NOT in this class — they close the run
- *  and form their own undo unit. OPERATORS are NOT in the class either
- *  (OA-undo-burst): every operator press is its OWN undo unit — consecutive
- *  operators never coalesce (`a++b` = two operator units); parens/comma/
- *  dot/space keep coalescing into the text run. Parens stay in the class: a
- *  `(` that merely creates a group or re-binds a head-less fence pair
- *  (OA-rehead, S-086) coalesces with the run; the T5 function conversion
- *  splits it — the engine forces that split at the conversion emission sites
- *  (S-085: the `(`-press + conversion is one unit of its own). The `=` assign
- *  token (A1, 2026-11-11) is NOT in the class either: insertion + split + grab
- *  is its own undo unit, like every structure key. */
+/** The coalescing class: the tokens that may extend an open typing run. The
+ *  structure keys (`/`, `^`, the dead-key power) are NOT in this class — they
+ *  close the run and form their own undo unit. OPERATORS are NOT in the class
+ *  either: every operator press is its OWN undo unit — consecutive operators
+ *  never coalesce (`a++b` = two operator units); parens/comma/dot/space keep
+ *  coalescing into the text run. Parens stay in the class: a `(` that merely
+ *  creates a group or re-binds a head-less fence pair coalesces with the run;
+ *  the function conversion splits it — the engine forces that split at the
+ *  conversion emission sites (the `(`-press + conversion is one unit of its
+ *  own). The `=` assign token is NOT in the class either: insertion + split +
+ *  grab is its own undo unit, like every structure key. */
 export const isTypingToken = (token: TypedToken): boolean =>
   token.t === 'leaf' ||
   token.t === 'dot' ||
@@ -75,17 +73,16 @@ export const isTypingToken = (token: TypedToken): boolean =>
  *  classifier is unit-testable without jsdom):
  *  - Ctrl/Meta + Z            → undo;  Ctrl/Meta + Y or Ctrl/Meta + Shift + Z → redo
  *    (both `z` and `Z` with shift are handled); Ctrl/Meta + Backspace or
- *    Ctrl/Meta + Delete → the split-semantics variants (D3); any other
- *    modified key passes through — including Ctrl+Home/End, which stay
- *    UNBOUND (K1 rules out Ctrl variants).
+ *    Ctrl/Meta + Delete → the split-semantics variants; any other modified key
+ *    passes through — including Ctrl+Home/End, which stay UNBOUND.
  *  - Arrow keys               → move.
- *  - Home / End               → boundary (K1, rework session 5: local row/slot
- *                              boundary first, then iterative outward; S-105 A).
- *  - Enter / Tab / Escape     → commit (K2/K3, rework session 5: commit +
- *                              blur; the post-blur behavior is the host's).
- *  - Backspace                → backspace (D1–D9); Delete → forward delete
- *                              (the ruled D1/D3 mirrors + named no-op defaults).
- *  - `_` → the T9 subscript insertion trigger (rec-mwesdgob-6, 2026-11-13).
+ *  - Home / End               → boundary (local row/slot boundary first, then
+ *                              iterative outward).
+ *  - Enter / Tab / Escape     → commit (commit + blur; the post-blur behavior
+ *                              is the host's).
+ *  - Backspace                → backspace; Delete → forward delete (the ruled
+ *                              mirrors + named no-op defaults).
+ *  - `_` → the subscript insertion trigger.
  *  - a printable single character (key.length === 1, no Ctrl/Meta/Alt) → a
  *    typing key; `token` is undefined when the char is outside the pinned
  *    keymap (unknown token — still a handled key).
@@ -122,26 +119,25 @@ export function classifyKey(event: {
     case 'ArrowDown':
       return { kind: 'move', dir: 'down' };
     case 'Home':
-      return { kind: 'boundary', side: 'start' }; // K1 (session 5)
+      return { kind: 'boundary', side: 'start' };
     case 'End':
-      return { kind: 'boundary', side: 'end' }; // K1 (session 5)
+      return { kind: 'boundary', side: 'end' };
     case 'Enter':
     case 'Tab':
     case 'Escape':
-      return { kind: 'commit' }; // K2/K3 blur-commit (session 5)
+      return { kind: 'commit' };
     case '_':
-      // T9 entry key (rec-mwesdgob-6, 2026-11-13): `_` (Shift+Slash on US
-      // layouts) triggers the subscript insertion vocabulary call — the key
-      // event only, the insertion behavior is unchanged.
+      // `_` (Shift+Slash on US layouts) triggers the subscript insertion
+      // vocabulary call — the key event only, the insertion behavior is
+      // unchanged.
       return { kind: 'insertSubscript' };
     case 'Dead':
-      // T8, as amended by the owner directive (2026-11-09, live check): ANY
-      // dead-key press arms the pending power — layout-independent, no
-      // event.code/shift identification. The positional ruling could not
-      // survive real keyboards (the dead ^ sits unshifted on some layouts,
-      // shifted or on other positions on others); a formula editor reads a
-      // dead key as ^ entry, and the composition remnants are swallowed
-      // (S-034/S-035).
+      // ANY dead-key press arms the pending power — layout-independent, no
+      // event.code/shift identification. A positional identification could
+      // not survive real keyboards (the dead ^ sits unshifted on some
+      // layouts, shifted or on other positions on others); a formula editor
+      // reads a dead key as ^ entry, and the composition remnants are
+      // swallowed.
       return { kind: 'deadPow' };
     default:
       break;
@@ -172,7 +168,7 @@ export function charFromCode(code: string | undefined): string | null {
  * surfaces only in compositionend). Decomposed forms strip their combining
  * marks ('2' + U+0302 → '2'); a spacing-circumflex prefix ('^2', the
  * non-composable emission) yields what follows it; the bare circumflex ('^',
- * dead-^ + SPACE) is S-035 B's empty-exponent answer and returns ''. Null only
+ * dead-^ + SPACE) is the empty-exponent answer and returns ''. Null only
  * when the data carries no single-character reading at all.
  */
 export function deadCompositionBase(data: string | undefined | null): string | null {
@@ -183,13 +179,13 @@ export function deadCompositionBase(data: string | undefined | null): string | n
 }
 
 /**
- * The composed base character of the two-character dead-key emission (the
- * owner's Firefox/Windows live reading, rework session 3): when a T8 pending is
- * armed and NO composition ever fires, the composed output rides the FOLLOW-UP
- * keydown as a two-character key value (`key === "^2"`, keyCode 50). The
- * character after the dead accent is the resolving character per S-034.
- * Null for anything else (F-keys like "F1"… start with an uppercase letter;
- * every other multi-char key value is not a composition this editor armed).
+ * The composed base character of the two-character dead-key emission (Firefox
+ * on Windows): when a pending power is armed and NO composition ever fires,
+ * the composed output rides the FOLLOW-UP keydown as a two-character key
+ * value (`key === "^2"`, keyCode 50). The character after the dead accent is
+ * the resolving character. Null for anything else (F-keys like "F1"… start
+ * with an uppercase letter; every other multi-char key value is not a
+ * composition this editor armed).
  */
 export function deadComposedBase(key: string): string | null {
   if (key.length === 2 && !/^[A-Z]/.test(key)) return key[1];

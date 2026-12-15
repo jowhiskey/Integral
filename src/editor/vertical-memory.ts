@@ -1,8 +1,7 @@
 // Vertical positional memory V2 (editor-layer state, pure, never logged) —
-// the keyboard-layer replacement for pixel x-conservation. Supersedes the
-// session-2 model entirely: no directions, no jump-back firing, no fire rules,
-// and NO clearing of any kind — typed ops, undo, redo, clicks, backspace never
-// clear anything.
+// the keyboard-layer replacement for pixel x-conservation. No directions, no
+// jump-back firing, no fire rules, and NO clearing of any kind — typed ops,
+// undo, redo, clicks, backspace never clear anything.
 //
 // For every parent with vertically aligned children (per the nav profiles'
 // vertical edges — frac num/den, pow base/exp, root radicand/index, …) the
@@ -70,7 +69,7 @@ const hasVerticalEdge = (registry: NavRegistry, owner: NodeJson, slot: SlotName)
   verticalSlots(registry, owner).includes(slot);
 
 /** One exited structure's own layer memor(ies): the regions wiped on a
- *  sideways exit (OA-vmem-nesting) — the structure's own vertical slots. */
+ *  sideways exit — the structure's own vertical slots. */
 function ownRegions(registry: NavRegistry, env: Envelope, structurePath: Path): MemoryRegion[] {
   const node = nodeAt(env, structurePath);
   if (node === null) return [];
@@ -97,11 +96,11 @@ function verticalRegions(env: Envelope, caret: Caret, registry: NavRegistry): Me
 }
 
 /**
- * 4b-1 (OA-vmem-nesting): the structures a ←/→ press EXITS. The ONE
- * clearing trigger the owner ruled: a horizontal press whose origin lives
- * inside a structure and whose target is outside it wipes that
- * structure's LAYER memory (its own region stores); vertical exits and
- * every other action never clear. A movable/no-op press exits nothing.
+ * The structures a ←/→ press EXITS. The ONE clearing trigger: a
+ * horizontal press whose origin lives inside a structure and whose
+ * target is outside it wipes that structure's LAYER memory (its own
+ * region stores); vertical exits and every other action never clear. A
+ * movable/no-op press exits nothing.
  */
 export function exitedStructures(
   env: Envelope,
@@ -143,15 +142,14 @@ export function regionOf(env: Envelope, caret: Caret, registry: NavRegistry = NA
 }
 
 /**
- * OA-vmem-nesting (4b-1, owner amendment): a vertical DESCENT whose target
- * region has no own remembered position follows the chain into remembered
- * NESTED positions — you can only walk down from the big fraction's
- * numerator into the nested fraction's NUMERATOR (the num→num-only path
- * the rendered geometry forces; you cannot skip the smaller numerator and
- * walk straight into the smaller denominator). The chain fires ONLY while
- * a remembered position resolves: a never-visited nest keeps the 4a
- * OA-vertical-default structural rest (the seam at the region content
- * end), unchanged.
+ * A vertical DESCENT whose target region has no own remembered position
+ * follows the chain into remembered NESTED positions — you can only walk
+ * down from the big fraction's numerator into the nested fraction's
+ * NUMERATOR (the num→num-only path the rendered geometry forces; you cannot
+ * skip the smaller numerator and walk straight into the smaller
+ * denominator). The chain fires ONLY while a remembered position resolves:
+ * a never-visited nest keeps the structural rest (the seam at the region
+ * content end), unchanged.
  */
 const NEST_HOP_CAP = 8;
 
@@ -199,26 +197,24 @@ export function applyVerticalKey(env: Envelope, caret: Caret, dir: NavDir, mem: 
   const next: VerticalMemory = new Map(mem);
   const fromRegions = verticalRegions(env, caret, NAV_PROFILES);
   const from = fromRegions[0] ?? null;
-  // 2026-12-14 testlog (flag seq 135): the press stores the caret in EVERY
-  // region it leaves — a from-region counts as left when the target's path
-  // does not pass through it (its key is not among the target's regions).
-  // Storing only the deepest region left a deep origin's outer layers
-  // unwritten, so the return press fell to the structural default instead of
-  // retracing (the flagged double station at the region content end).
+  // The press stores the caret in EVERY region it leaves — a from-region
+  // counts as left when the target's path does not pass through it (its key
+  // is not among the target's regions). Storing only the deepest region
+  // would leave a deep origin's outer layers unwritten, so the return press
+  // would fall to the structural default instead of retracing (the double
+  // station at the region content end).
   const toRegions = verticalRegions(env, target, NAV_PROFILES);
   const toKeys = new Set(toRegions.map(regionKey));
   for (const region of fromRegions) {
     if (!toKeys.has(regionKey(region))) next.set(regionKey(region), caret);
   }
   const to = toRegions[0] ?? null;
-  // OA-vmem-nesting (4b-1) + the M-17 fix (consolidated cleanup): on a
-  // DESCENT the nesting chain is consulted FIRST — a remembered nested
+  // On a DESCENT the nesting chain is consulted FIRST — a remembered nested
   // numerator position wins over the arrival region's own store (the nested
   // layer's memory is the more specific position: "the nested layer's own
   // memory doing its job"). The own store fires when no chained nested
   // position resolves; without the chain-first order a previously stored
-  // parent-region position shadows the chain and the retrace never fires
-  // live (the 4b-1 live check, M-17).
+  // parent-region position shadows the chain and the retrace never fires.
   if (dir === 'down') {
     const chained = chainedNestedPosition(env, target, next);
     if (chained !== null) return { caret: chained, mem: next, fired: true };

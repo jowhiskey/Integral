@@ -30,24 +30,24 @@ export interface ClassifyContext {
   /** The variable washed from outside (e.g. a panel row hover) — its glyphs
    *  additionally get WASHED_CLASS. */
   readonly washed?: string | null;
-  /** Owner ruling 2026-12-12 (fixing round 3): name-based paint — the variable
-   *  class, the undefined class, and the wash — applies only on a SETTLED
-   *  (blurred/committed) render. A live editor passes false: mid-typing a sym's
-   *  identity (unit? variable? undefined?) is not yet decided, so names stay
-   *  unpainted; unit/constant classes apply either way. Default true. */
+  /** Name-based paint — the variable class, the undefined class, and the wash
+   *  — applies only on a SETTLED (blurred/committed) render. A live editor
+   *  passes false: mid-typing a sym's identity (unit? variable? undefined?) is
+   *  not yet decided, so names stay unpainted; unit/constant classes apply
+   *  either way. Default true. */
   readonly paintNames?: boolean;
-  /** Fixing round 4 (2026-12-12): the caret's path key — name paint is
-   *  suppressed for exactly the name node the caret sits INSIDE of (its path
-   *  equals `activePath` or is a prefix of it): the name being edited stays
-   *  plain while every other name paints (a name paints as soon as the caret
-   *  leaves it, not only on cell commit). Unit/constant classes are unaffected.
-   *  Used together with paintNames:true by a live editor. Default null. */
+  /** The caret's path key — name paint is suppressed for exactly the name node
+   *  the caret sits INSIDE of (its path equals `activePath` or is a prefix of
+   *  it): the name being edited stays plain while every other name paints (a
+   *  name paints as soon as the caret leaves it, not only on cell commit).
+   *  Unit/constant classes are unaffected. Used together with paintNames:true
+   *  by a live editor. Default null. */
   readonly activePath?: string | null;
-  /** Fixing round 5 (2026-12-12): path keys whose name paint is NOT suppressed
-   *  even when they contain the caret — used for the node a suggestion
-   *  confirm just inserted from the name list (a name-list pick is
-   *  known-defined, so it paints immediately instead of waiting for the
-   *  caret to leave). Exact path keys only. Default empty. */
+  /** Path keys whose name paint is NOT suppressed even when they contain the
+   *  caret — used for the node a suggestion confirm just inserted from the
+   *  name list (a name-list pick is known-defined, so it paints immediately
+   *  instead of waiting for the caret to leave). Exact path keys only.
+   *  Default empty. */
   readonly paintDespiteActive?: ReadonlySet<string>;
 }
 
@@ -63,20 +63,19 @@ export type NodeClassifier = (node: MathNode, path: Path) => string | null;
  * classified by its projected name (`base_sub`). The washed name's class
  * string carries WASHED_CLASS in addition (variables and undefined names
  * alike — the cross-highlight wash covers both).
- * Owner rulings 2026-12-12: a sub's class lands on the whole <msub> element
- * (buildMathML stamps the node's own element for subs), so the wash is one
- * continuous background behind base+script — never a per-glyph pair. The
- * same ruling holds for a pow: its class lands on the whole <msup> element,
- * delegated from the base (a unit base → UNIT_CLASS, a variable base → the
- * variable class/wash) — mm² tints as one glyph group, exponent included.
- * Fixing round 3: `paintNames: false` (a live editor) suppresses the
- * name-based classes (variable/undefined/wash) — names paint on blur/settle,
- * when the resting render takes over. Fixing round 4: `activePath` (the caret's
- * path key) suppresses the name paint of exactly the node containing the
- * caret — a live editor passes paintNames:true + activePath, so a name paints
- * as soon as the caret leaves it. Fixing round 5: `paintDespiteActive` (exact
- * path keys) overrides the suppression for those nodes — a name-list
- * suggestion confirm paints immediately.
+ * A sub's class lands on the whole <msub> element (buildMathML stamps the
+ * node's own element for subs), so the wash is one continuous background
+ * behind base+script — never a per-glyph pair. The same holds for a pow: its
+ * class lands on the whole <msup> element, delegated from the base (a unit
+ * base → UNIT_CLASS, a variable base → the variable class/wash) — mm² tints
+ * as one glyph group, exponent included.
+ * `paintNames: false` (a live editor) suppresses the name-based classes
+ * (variable/undefined/wash) — names paint on blur/settle, when the resting
+ * render takes over. `activePath` (the caret's path key) suppresses the name
+ * paint of exactly the node containing the caret — a live editor passes
+ * paintNames:true + activePath, so a name paints as soon as the caret leaves
+ * it. `paintDespiteActive` (exact path keys) overrides the suppression for
+ * those nodes — a name-list suggestion confirm paints immediately.
  */
 export function buildClassifier(ctx: ClassifyContext): NodeClassifier {
   const vocabulary = ctx.vocabulary ?? defaultStaticVocabulary;
@@ -92,15 +91,15 @@ export function buildClassifier(ctx: ClassifyContext): NodeClassifier {
     name === washed ? `${VARIABLE_CLASS} ${WASHED_CLASS}` : VARIABLE_CLASS;
   const undefinedClass = (name: string): string =>
     name === washed ? `${UNDEFINED_CLASS} ${WASHED_CLASS}` : UNDEFINED_CLASS;
-  /** Fixing round 4: the caret sits inside the node at `active` — a node whose
-   *  path key equals it or is a proper prefix of it CONTAINS the caret, so its
-   *  name paint is suppressed (the name being edited stays plain). Path keys
-   *  are JSON arrays, so "[6]" is a proper prefix of '[6,"exp"]' via "[6,". */
+  /** The caret sits inside the node at `active` — a node whose path key equals
+   *  it or is a proper prefix of it CONTAINS the caret, so its name paint is
+   *  suppressed (the name being edited stays plain). Path keys are JSON arrays,
+   *  so "[6]" is a proper prefix of '[6,"exp"]' via "[6,". */
   const suppressedAt = (path: Path): boolean => {
     if (active === null) return false;
     const key = pathKey(path);
-    // Fixing round 5: a force-painted key (a just-confirmed name-list insert)
-    // paints despite the caret resting inside it.
+    // A force-painted key (a just-confirmed name-list insert) paints despite
+    // the caret resting inside it.
     if (despite !== null && despite.has(key)) return false;
     return key === active || active.startsWith(`${key.slice(0, -1)},`);
   };
@@ -123,8 +122,8 @@ export function buildClassifier(ctx: ClassifyContext): NodeClassifier {
   };
   return (node, path) => {
     // A pow carries its base's class (the msup is stamped with it — one
-    // continuous wash behind base+exponent, like the msub ruling). The pow's
-    // own path drives the suppression: a caret in the exponent suppresses
+    // continuous wash behind base+exponent, like the msub). The pow's own
+    // path drives the suppression: a caret in the exponent suppresses
     // the base's name paint too (the msup is one glyph group).
     if (node instanceof PowerNode) return node.base === null ? null : classifyNode(node.base, path);
     return classifyNode(node, path);
@@ -172,7 +171,7 @@ export function variableNameOfJson(node: NodeJson | null): string | null {
  *  the host's CSS custom properties with Integral's fallbacks inlined. The
  *  wash + the glyph-local hover share the tint; units get a local hover tint
  *  only (no wash — units never cross-highlight). Undefined variables are
- *  danger-red and wash with the danger tint (fixing round 3, 2026-12-12). */
+ *  danger-red and wash with the danger tint. */
 export const CLASSIFY_CSS = `
 .${VARIABLE_CLASS} { color: ${cssVar('variable-text')}; }
 .${VARIABLE_CLASS}:hover, .${VARIABLE_CLASS}.${WASHED_CLASS} { background: ${cssVar('variable-tint')}; border-radius: 2px; }

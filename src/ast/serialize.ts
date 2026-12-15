@@ -9,10 +9,9 @@
 // the process with a stack overflow, and the emitted tree is guaranteed to
 // stay inside budgets its own evaluation engine can handle.
 //
-// v2 (2026-12-15 expr-node cutover, pre-beta non-additive ruling): the
-// op/group/fence tags are gone — fromJSON accepts v2 envelopes only, with flat
-// content in expr cells. All stored v1 data is wiped at cutover (host ruling);
-// there is no v1 reader and no migration.
+// v2 is non-additive: the op/group/fence tags are gone — fromJSON accepts v2
+// envelopes only, with flat content in expr cells. There is no v1 reader and
+// no migration.
 
 import { EXPR_GLYPHS, type Envelope, type ExprGlyph, type NodeJson } from './json.js';
 import {
@@ -100,11 +99,11 @@ export function fromJSON(envelope: unknown, vocabulary?: StaticVocabulary): Math
   }
   const allowedUnits = allowedUnitsFor(vocabulary);
   validateBudgets(root);
-  // Pow-base rule (2026-12-15 rework, ruling 8): a pow base must be a single
-  // operand — a multi-unit expr base must be fully paren-wrapped, and a valued
-  // unit is not a base. The editing reducer applies the same predicate as a
-  // no-op backstop on every op result, so a stored/reseeded tree can never
-  // carry the unfenced shape.
+  // Pow-base rule: a pow base must be a single operand — a multi-unit expr
+  // base must be fully paren-wrapped, and a valued unit is not a base. The
+  // editing reducer applies the same predicate as a no-op backstop on
+  // every op result, so a stored/reseeded tree can never carry the
+  // unfenced shape.
   const baseViolation = powBaseViolation(root, 'root');
   if (baseViolation !== null) {
     throw new ValidationError(`fromJSON: ${baseViolation}`);
@@ -238,9 +237,9 @@ const TAG_SET = new Set<string>(NODE_TAGS);
 /** The flat glyph cells an expr may carry, derived from the json.ts alphabet. */
 const GLYPH_SET = new Set<string>(EXPR_GLYPHS);
 
-/** Tags that are never legal as a DIRECT cell of an expr (2026-12-15 rework):
- *  nested exprs and assign dissolve into the flat row; only leaves, glyphs
- *  and structure cells are cells. */
+/** Tags that are never legal as a DIRECT cell of an expr: nested exprs and
+ *  assign dissolve into the flat row; only leaves, glyphs and structure cells
+ *  are cells. */
 const EXPR_CELL_FORBIDDEN_TAGS = new Set<string>(['expr', 'assign']);
 
 /**
@@ -267,14 +266,14 @@ function parseNode(value: unknown, path: string, allowedUnits: ReadonlySet<strin
   const node = value as Record<string, unknown> & { type: NodeJson['type'] };
   switch (node.type) {
     case 'num':
-      // dot: the in-progress trailing decimal point (T4/S-012, additive) —
+      // dot: the in-progress trailing decimal point (additive) —
       // boolean-validated; a dotted number evaluates as its value.
       return new NumberNode(requireNumber(node.value, `${path}.value`), optBoolean(node.dot, `${path}.dot`, false));
     case 'sym': {
       const name = optString(node.name, `${path}.name`);
-      // Flat sym names (2026-12-15 ruling 6) inside an expr: the identifier
-      // pattern plus the reserved `_i<n>` placeholder prefix. Outside exprs
-      // the v1 sym gate is unchanged (any string; empty = incomplete state).
+      // Flat sym names inside an expr: the identifier pattern plus the
+      // reserved `_i<n>` placeholder prefix. Outside exprs the sym gate is
+      // unchanged (any string; empty = incomplete state).
       if (inExpr && name !== '' && (!SYM_NAME_PATTERN.test(name) || PLACEHOLDER_NAME_PATTERN.test(name))) {
         throw new ValidationError(
           `fromJSON: ${path}.name ${JSON.stringify(name)} is not a legal expr symbol name (identifier pattern; _i<n> reserved)`,
@@ -337,9 +336,9 @@ function parseNode(value: unknown, path: string, allowedUnits: ReadonlySet<strin
       return new UnitNode(parseNode(node.value, `${path}.value`, allowedUnits, inExpr), unit);
     }
     case 'assign':
-      // Shape only (added 2026-11-11, the `=` key): each slot is any single
-      // node or null (missing = null, the empty-slot rule). Identifier
-      // validity is NOT validated — assignment-ness lives in isEvaluable.
+      // Shape only (the `=` key): each slot is any single node or null
+      // (missing = null, the empty-slot rule). Identifier validity is NOT
+      // validated — assignment-ness lives in isEvaluable.
       return new AssignNode(
         parseNode(node.lhs, `${path}.lhs`, allowedUnits, inExpr),
         parseNode(node.rhs, `${path}.rhs`, allowedUnits, inExpr),

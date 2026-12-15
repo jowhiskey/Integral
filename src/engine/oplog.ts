@@ -40,7 +40,7 @@ import {
   type ReplacePosition,
 } from './ops.js';
 
-/** The reverse-step vocabulary (format v1, additive) — see the module header. */
+/** The reverse-step vocabulary (additive) — see the module header. */
 export type RevOp =
   | {
       readonly rev: 'revDelete';
@@ -81,11 +81,12 @@ export interface OpLogEntry {
   readonly caretBefore: Caret;
 }
 
-/** The session's op log, format-versioned (`v: 2` since the 2026-12-15 expr-node cutover — v1 logs wiped, no v1 reader). Additive-only:
- *  later versions may add fields and rev kinds, never rename or reshape these.
- *  `entries[0].before` is the session's pre-first-edit envelope, so a full
- *  walk-back lands on a value the log itself carries. The LIVE undo stack is
- *  serialized — an entry popped by undo leaves the log until a redo re-logs it. */
+/** The session's op log, format-versioned (`v: 2`; there is no v1 reader).
+ *  Additive-only: later versions may add fields and rev kinds, never rename or
+ *  reshape these. `entries[0].before` is the session's pre-first-edit
+ *  envelope, so a full walk-back lands on a value the log itself carries. The
+ *  LIVE undo stack is serialized — an entry popped by undo leaves the log
+ *  until a redo re-logs it. */
 export interface OpLog {
   readonly v: 2;
   readonly entries: readonly OpLogEntry[];
