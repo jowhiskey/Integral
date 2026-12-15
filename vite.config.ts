@@ -13,5 +13,9 @@ export default defineConfig(({ mode }) => ({
   test: {
     environment: 'node',
     // editor tests opt into jsdom per file: // @vitest-environment jsdom
+    // Worker spawn (svelte plugin + jsdom boot) costs ~1s per file here; letting
+    // vitest spawn one worker per file at once pushes single tests past the 5s
+    // per-test timeout on this machine. Isolation stays on, the pool is capped.
+    maxWorkers: 4,
   },
 }));
