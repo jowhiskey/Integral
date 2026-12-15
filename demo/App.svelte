@@ -491,7 +491,7 @@
                 title={inspectingNow ? 'viewing a recorded state — jump to HEAD first' : undefined}
                 onclick={() => loadCase(c)}
               >
-                {c.id} — {c.label}
+                <span class="cid">{c.id}</span> {c.label}
               </button>
             </li>
           {/each}
@@ -503,7 +503,7 @@
 
 <div class="stage">
   <div class="editor-col">
-    <div class="label">case editor — loads the active case’s seed; re-click the active case to reset; free typing by default</div>
+    <div class="label">case editor — click a case to load it, click it again to reset, or just type</div>
     <div id="case-editor" bind:this={caseContainer} class="integral-editor" class:input-locked={inspectingNow} tabindex="0" role="textbox" aria-label="case editor"></div>
     {#if activeCase?.keys !== undefined}
       <button type="button" data-run-keys disabled={inspectingNow} onclick={() => activeCase && typeKeys(activeCase)}>
@@ -538,7 +538,7 @@
     {#if sesEntries.length > 0}
       <div class="flag-inbox" data-flag-inbox>
         <div class="flag-head">
-          <span class="label rec-label">flag inbox ({flags.length + importedFlags.length}) — Ctrl+Alt+F flags the step you’re viewing</span>
+          <span class="label rec-label">flags ({flags.length + importedFlags.length}) — Ctrl+Alt+F marks the step you are viewing</span>
           <button type="button" data-flag-now onclick={onFlagNow}>flag now</button>
           <label class="import-label">
             import log
@@ -601,7 +601,7 @@
     {/if}
     {#if sesEntries.length > 0}
       <div class="label entries-label">
-        session steps ({sesEntries.length}, newest on top — click one to view its state in the editor)
+        steps ({sesEntries.length}) — newest on top, click one to view it
         {#if inspectingNow}
           <span class="lock-note" data-input-lock>viewing a recorded state — input locked</span>
           <button type="button" class="jump-head" data-jump-head onclick={onJumpHead}>jump to HEAD</button>
