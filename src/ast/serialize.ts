@@ -14,10 +14,11 @@
 // content in expr cells. All stored v1 data is wiped at cutover (host ruling);
 // there is no v1 reader and no migration.
 
-import type { Envelope, ExprGlyph, NodeJson } from './json.js';
+import { EXPR_GLYPHS, type Envelope, type ExprGlyph, type NodeJson } from './json.js';
 import {
   AssignNode,
   ExprNode,
+  NODE_TAGS,
   FractionNode,
   FunctionNode,
   GlyphNode,
@@ -181,15 +182,7 @@ function validateBudgets(root: unknown): void {
       case 'expr': {
         const cells = node.cells;
         if (Array.isArray(cells)) {
-          // A single cells list longer than the whole budget is over budget
-          // no matter what it contains — reject before allocating frames.
-          if (cells.length > AST_LIMITS.maxNodes) {
-            throw new ValidationLimitError(
-              'maxNodes',
-              AST_LIMITS.maxNodes,
-              `fromJSON: a cells list of ${cells.length} entries alone exceeds the node budget of ${AST_LIMITS.maxNodes}`,
-            );
-          }
+          assertListBudget(cells, 'cells');
           for (const cell of cells) push(cell);
         }
         break;
@@ -197,15 +190,7 @@ function validateBudgets(root: unknown): void {
       case 'fn': {
         const args = node.args;
         if (Array.isArray(args)) {
-          // A single args list longer than the whole budget is over budget
-          // no matter what it contains — reject before allocating frames.
-          if (args.length > AST_LIMITS.maxNodes) {
-            throw new ValidationLimitError(
-              'maxNodes',
-              AST_LIMITS.maxNodes,
-              `fromJSON: an args list of ${args.length} entries alone exceeds the node budget of ${AST_LIMITS.maxNodes}`,
-            );
-          }
+          assertListBudget(args, 'args');
           for (const arg of args) push(arg);
         }
         break;
@@ -235,12 +220,23 @@ function validateBudgets(root: unknown): void {
   }
 }
 
-const NODE_TAGS = new Set<NodeJson['type']>([
-  'num', 'sym', 'fn', 'frac', 'pow', 'root', 'sub', 'unit', 'assign', 'expr', 'glyph',
-]);
+/** The node tags, derived from the closed alphabet nodes.ts declares. */
+/** A single cells/args list longer than the whole budget is over budget no
+ *  matter what it contains — reject before allocating frames or children. */
+function assertListBudget(list: readonly unknown[], label: 'cells' | 'args'): void {
+  if (list.length <= AST_LIMITS.maxNodes) return;
+  const article = label === 'args' ? 'an' : 'a';
+  throw new ValidationLimitError(
+    'maxNodes',
+    AST_LIMITS.maxNodes,
+    `fromJSON: ${article} ${label} list of ${list.length} entries alone exceeds the node budget of ${AST_LIMITS.maxNodes}`,
+  );
+}
 
-/** The flat glyph cells an expr may carry (json.ts ExprGlyph, as a lookup set). */
-const EXPR_GLYPHS = new Set<string>(['+', '-', '*', 'mod', '(', ')', ',']);
+const TAG_SET = new Set<string>(NODE_TAGS);
+
+/** The flat glyph cells an expr may carry, derived from the json.ts alphabet. */
+const GLYPH_SET = new Set<string>(EXPR_GLYPHS);
 
 /** Tags that are never legal as a DIRECT cell of an expr (2026-12-15 rework):
  *  nested exprs and assign dissolve into the flat row; only leaves, glyphs
@@ -265,7 +261,7 @@ function parseNode(value: unknown, path: string, allowedUnits: ReadonlySet<strin
     throw new ValidationError(`fromJSON: ${path} must be a node object`);
   }
   const tag = (value as { type?: unknown }).type;
-  if (typeof tag !== 'string' || !NODE_TAGS.has(tag as NodeJson['type'])) {
+  if (typeof tag !== 'string' || !TAG_SET.has(tag)) {
     throw new ValidationError(`fromJSON: ${path} has unknown type tag ${JSON.stringify(tag)}`);
   }
   const node = value as Record<string, unknown> & { type: NodeJson['type'] };
@@ -362,13 +358,7 @@ function parseExprCells(value: unknown, path: string, allowedUnits: ReadonlySet<
   if (!Array.isArray(value)) {
     throw new ValidationError(`fromJSON: ${path} must be an array of cells`);
   }
-  if (value.length > AST_LIMITS.maxNodes) {
-    throw new ValidationLimitError(
-      'maxNodes',
-      AST_LIMITS.maxNodes,
-      `fromJSON: a cells list of ${value.length} entries alone exceeds the node budget of ${AST_LIMITS.maxNodes}`,
-    );
-  }
+  assertListBudget(value, 'cells');
   return value.map((cell, i) => {
     const cellPath = `${path}[${i}]`;
     if (cell === null || cell === undefined) {
@@ -379,7 +369,7 @@ function parseExprCells(value: unknown, path: string, allowedUnits: ReadonlySet<
       if (typeof tag === 'string') {
         if (tag === 'glyph') {
           const glyph = (cell as { glyph?: unknown }).glyph;
-          if (typeof glyph !== 'string' || !EXPR_GLYPHS.has(glyph)) {
+          if (typeof glyph !== 'string' || !GLYPH_SET.has(glyph)) {
             throw new ValidationError(
               `fromJSON: ${cellPath}.glyph is not a flat glyph (got ${JSON.stringify(glyph)})`,
             );

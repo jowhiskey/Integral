@@ -14,9 +14,13 @@ import {
   parse as mathParse,
 } from 'mathjs';
 
-export type NodeTag =
-  | 'num' | 'sym' | 'fn' | 'frac' | 'pow' | 'root' | 'sub' | 'unit' | 'assign'
-  | 'expr' | 'glyph';
+/** The closed node-tag alphabet — the single source of truth for the union
+ *  and for fromJSON's tag lookup. */
+export const NODE_TAGS = [
+  'num', 'sym', 'fn', 'frac', 'pow', 'root', 'sub', 'unit', 'assign', 'expr', 'glyph',
+] as const;
+
+export type NodeTag = (typeof NODE_TAGS)[number];
 
 const incomplete = (what: string): Error => new Error(`toMathNode: incomplete tree (${what})`);
 
@@ -492,59 +496,67 @@ function exprCellUnitKind(cell: MathNode): ExprOperandKind | null {
   }
 }
 
-/** The expr cells tokenized into operand units and glyphs (the shared scan
- *  of the pairwise gate): each token's kind + starting cell index. A paren
- *  span is atomic via a LOCAL stack-scan (cross-expr parens never match; an
- *  unmatched fence is a plain fence token that breaks adjacency and never
- *  seams). The MathNode mirror of validation.ts exprUnitTokensJson. */
-function exprCellTokens(cells: readonly MathNode[]): { kind: ExprOperandKind | 'sep' | 'fence'; start: number }[] {
-  const tokens: { kind: ExprOperandKind | 'sep' | 'fence'; start: number }[] = [];
+/** One token of the expr-cell operand scan: an operand unit (num / sym /
+ *  structure / an atomic paren span), or a non-unit glyph class ('sep' for
+ *  + - * mod ,; 'fence' for unmatched fences and every ')'). `start`/`end` are
+ *  the cell index range the token covers (end exclusive) — the engine's
+ *  span-aware structure-key grab uses it. */
+export interface ExprUnitToken {
+  readonly kind: ExprOperandKind | 'sep' | 'fence';
+  readonly start: number;
+  readonly end: number;
+}
+
+/** The operand-unit scan over an expr cells array, for either representation:
+ *  `glyphOf` reads a flat glyph cell (null for every other cell), `kindOf`
+ *  answers the kind of non-glyph cells only. A paren span is atomic via a
+ *  LOCAL stack-scan — cross-expr parens never match, and an unmatched fence is
+ *  a plain fence token that breaks adjacency and never seams. */
+export function scanExprUnits<T>(
+  cells: readonly T[],
+  glyphOf: (cell: T) => string | null,
+  kindOf: (cell: T) => ExprOperandKind,
+): ExprUnitToken[] {
+  const tokens: ExprUnitToken[] = [];
   let i = 0;
   while (i < cells.length) {
-    const cell = cells[i];
-    if (cell.type === 'glyph') {
-      const glyph = (cell as GlyphNode).glyph;
-      if (glyph === '(') {
-        let depth = 0;
-        let j = i;
-        for (; j < cells.length; j += 1) {
-          const inner = cells[j];
-          if (inner.type === 'glyph') {
-            const g = (inner as GlyphNode).glyph;
-            if (g === '(') depth += 1;
-            else if (g === ')') {
-              depth -= 1;
-              if (depth === 0) break;
-            }
-          }
+    const glyph = glyphOf(cells[i]);
+    if (glyph === '(') {
+      let depth = 0;
+      let j = i;
+      for (; j < cells.length; j += 1) {
+        const inner = glyphOf(cells[j]);
+        if (inner === '(') depth += 1;
+        else if (inner === ')') {
+          depth -= 1;
+          if (depth === 0) break;
         }
-        if (j < cells.length) {
-          tokens.push({ kind: 'span', start: i });
-          i = j + 1;
-          continue;
-        }
-        tokens.push({ kind: 'fence', start: i }); // unmatched open fence: not a unit, never a seam
-        i += 1;
+      }
+      if (j < cells.length) {
+        tokens.push({ kind: 'span', start: i, end: j + 1 });
+        i = j + 1;
         continue;
       }
-      tokens.push({ kind: glyph === ')' ? 'fence' : 'sep', start: i });
+      tokens.push({ kind: 'fence', start: i, end: i + 1 }); // unmatched open fence: not a unit, never a seam
       i += 1;
       continue;
     }
-    tokens.push({ kind: exprCellUnitKind(cell)!, start: i });
+    if (glyph !== null) {
+      tokens.push({ kind: glyph === ')' ? 'fence' : 'sep', start: i, end: i + 1 });
+      i += 1;
+      continue;
+    }
+    tokens.push({ kind: kindOf(cells[i]), start: i, end: i + 1 });
     i += 1;
   }
   return tokens;
 }
 
-/** The illegal-juxtaposition seam indices of an expr's cells (ruling 5 —
- *  the MathNode mirror of validation.ts exprSeamIndicesJson): the cell index
- *  where an operand unit directly follows another with no separator glyph
- *  between and exprSeamLegal rejects the pair. Fences never seam. Both
- *  renderers (string + editor DOM) place the seam marker at exactly these
- *  indices — the gate's own pairwise check, byte-parallel. */
-export function exprSeamIndicesOf(cells: readonly MathNode[]): number[] {
-  const tokens = exprCellTokens(cells);
+/** The seams of a token scan (ruling 5): the cell index where an operand unit
+ *  directly follows another with no separator glyph between and exprSeamLegal
+ *  rejects the pair. Fences never seam. Both renderers place the marker at
+ *  exactly these indices — this is the gate's own pairwise check. */
+export function tokenSeams(tokens: readonly ExprUnitToken[]): number[] {
   const seams: number[] = [];
   for (let t = 1; t < tokens.length; t += 1) {
     const prev = tokens[t - 1].kind;
@@ -554,6 +566,18 @@ export function exprSeamIndicesOf(cells: readonly MathNode[]): number[] {
     }
   }
   return seams;
+}
+
+/** The illegal-juxtaposition seam indices of an expr's cells: the gate's
+ *  pairwise check, byte-parallel with validation.ts exprSeamIndicesJson. */
+export function exprSeamIndicesOf(cells: readonly MathNode[]): number[] {
+  return tokenSeams(
+    scanExprUnits(
+      cells,
+      (cell) => (cell.type === 'glyph' ? (cell as GlyphNode).glyph : null),
+      (cell) => exprCellUnitKind(cell)!,
+    ),
+  );
 }
 
 /**

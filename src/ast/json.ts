@@ -9,7 +9,9 @@
  * stored ASCII, rendered with the display glyphs. The structure keys / ^ √
  * stay 2D structure nodes and are never glyphs.
  */
-export type ExprGlyph = '+' | '-' | '*' | 'mod' | '(' | ')' | ',';
+export const EXPR_GLYPHS = ['+', '-', '*', 'mod', '(', ')', ','] as const;
+
+export type ExprGlyph = (typeof EXPR_GLYPHS)[number];
 
 export type NodeJson =
   // dot: the in-progress trailing decimal point (T4/S-012) — the number

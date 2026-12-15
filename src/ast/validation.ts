@@ -10,7 +10,7 @@
 // chain dies with a stack overflow between 1500 and 2000 levels on this
 // runtime), so the node budget must stay well below that.
 
-import { exprSeamLegal, type ExprOperandKind } from './nodes.js';
+import { scanExprUnits, tokenSeams, type ExprOperandKind, type ExprUnitToken } from './nodes.js';
 
 /** Structural budgets enforced by fromJSON. Exported so hosts can apply the
  *  same limits at their own input seams (text import, paste, API payloads). */
@@ -61,20 +61,9 @@ function isGlyphJson(value: unknown, glyph?: string): boolean {
   return glyph === undefined || rec.glyph === glyph;
 }
 
-/** One token of the raw expr-cell scan: an operand unit (num / sym /
- *  structure / an atomic paren span) or a non-unit glyph class ('sep' for
- *  + - * mod ,; 'fence' for unmatched fences and every ')'). Mirrors the
- *  nodes.ts gate tokenization — a paren span is atomic via a LOCAL
- *  stack-scan; cross-expr parens never match. `start`/`end` are the cell
- *  index range the token covers (end exclusive) — the engine's span-aware
- *  structure-key grab uses it (2026-12-15 rework, chunk 5). */
-type ExprTokenJson = ExprOperandKind | 'sep' | 'fence';
-
-export interface ExprUnitTokenJson {
-  readonly kind: ExprTokenJson;
-  readonly start: number;
-  readonly end: number;
-}
+/** One token of the raw expr-cell scan — the nodes.ts scan, applied to
+ *  untrusted JSON. Exported for the engine's span-aware structure-key grab. */
+export type ExprUnitTokenJson = ExprUnitToken;
 
 /** The operand-unit kind of a non-glyph raw cell (mirrors nodes.ts
  *  exprCellUnitKind: num; sym + sub; every other node is a structure cell). */
@@ -85,64 +74,23 @@ function exprCellKindJson(cell: unknown): ExprOperandKind {
   return 'structure';
 }
 
-/** The operand-unit scan of a raw expr cells array (2026-12-15 rework): each
- *  token carries its kind and the cell range it covers (a span reports its
- *  opening cell through its closing cell, end exclusive). Separator glyphs
- *  and fences are not units. Exported for the engine's structure-key grab. */
+/** The operand-unit scan of a raw expr cells array (a span reports its opening
+ *  cell through its closing cell, end exclusive). Separator glyphs and fences
+ *  are not units. Exported for the engine's structure-key grab. */
 export function exprUnitTokensJson(cells: readonly unknown[]): ExprUnitTokenJson[] {
-  const tokens: ExprUnitTokenJson[] = [];
-  let i = 0;
-  while (i < cells.length) {
-    const cell = cells[i];
-    if (isGlyphJson(cell, '(')) {
-      let depth = 0;
-      let j = i;
-      for (; j < cells.length; j += 1) {
-        if (isGlyphJson(cells[j], '(')) depth += 1;
-        else if (isGlyphJson(cells[j], ')')) {
-          depth -= 1;
-          if (depth === 0) break;
-        }
-      }
-      if (j < cells.length) {
-        tokens.push({ kind: 'span', start: i, end: j + 1 });
-        i = j + 1;
-        continue;
-      }
-      tokens.push({ kind: 'fence', start: i, end: i + 1 }); // unmatched open fence
-      i += 1;
-      continue;
-    }
-    if (isGlyphJson(cell)) {
-      tokens.push({ kind: (cell as { glyph: string }).glyph === ')' ? 'fence' : 'sep', start: i, end: i + 1 });
-      i += 1;
-      continue;
-    }
-    tokens.push({ kind: exprCellKindJson(cell), start: i, end: i + 1 });
-    i += 1;
-  }
-  return tokens;
+  return scanExprUnits(
+    cells,
+    (cell) => (isGlyphJson(cell) ? (cell as { glyph: string }).glyph : null),
+    exprCellKindJson,
+  );
 }
 
-/** The illegal-juxtaposition seams of a raw expr cells array (2026-12-15
- *  ruling 5): the cell indices where an operand unit directly follows
- *  another with no separator glyph between and exprSeamLegal rejects the
- *  pair. The seam is rendered FROM THE GATE — this is the gate's own pairwise
- *  check per boundary; fences never seam. Exported so the editing engine's
- *  matchers (and the editor's seam paint) consume the same predicate the
- *  projection gate runs. */
+/** The illegal-juxtaposition seams of a raw expr cells array (ruling 5). The
+ *  seam is rendered FROM THE GATE — this is the gate's own pairwise check per
+ *  boundary. Exported so the editing engine's matchers (and the editor's seam
+ *  paint) consume the same predicate the projection gate runs. */
 export function exprSeamIndicesJson(cells: readonly unknown[]): number[] {
-  if (!Array.isArray(cells)) return [];
-  const tokens = exprUnitTokensJson(cells);
-  const seams: number[] = [];
-  for (let t = 1; t < tokens.length; t += 1) {
-    const prev = tokens[t - 1].kind;
-    const cur = tokens[t].kind;
-    if (prev !== 'sep' && prev !== 'fence' && cur !== 'sep' && cur !== 'fence' && !exprSeamLegal(prev, cur)) {
-      seams.push(tokens[t].start);
-    }
-  }
-  return seams;
+  return Array.isArray(cells) ? tokenSeams(exprUnitTokensJson(cells)) : [];
 }
 
 /** True iff the raw expr cells pass the pairwise gate (no illegal seam) —
