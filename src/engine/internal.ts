@@ -9,6 +9,13 @@ import { nodeAt, rowArgs, type Path, type Ref, type SubLabel } from './caret.js'
 
 import type { Position } from './ops.js';
 
+// ——— node predicates ———
+
+/** An fn renders its own close fence exactly when close !== false; every other
+ *  node is closed by definition. */
+export const containerClosed = (node: NodeJson): boolean =>
+  (node as { close?: boolean }).close !== false;
+
 // ——— paths ———
 
 /** Byte-level path equality. */

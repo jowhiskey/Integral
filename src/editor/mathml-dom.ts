@@ -13,11 +13,11 @@
 // repaint after surgical MathML DOM changes): buildMathML produces a fresh <math>
 // tree every call; the controller replaceChild's it.
 
-import type { ExprGlyph } from '../ast/json.js';
 import type { MathNode } from '../ast/nodes.js';
 import {
   AssignNode,
   ExprNode,
+  GLYPH_DISPLAY,
   exprSeamIndicesOf,
   FunctionNode,
   GlyphNode,
@@ -36,18 +36,6 @@ export const MATHML_NS = 'http://www.w3.org/1998/Math/MathML';
 
 /** Visible empty-slot glyph (U+25A1) — same constant as the AST string renderer. */
 export const EMPTY_SLOT_TEXT = '□';
-
-/** Flat glyph cell (expr, 2026-12-15 rework) → displayed glyph. Mirrors the
- *  AST renderer's GLYPH_DISPLAY; the parity pin catches drift. */
-const GLYPH_DISPLAY: Readonly<Record<ExprGlyph, string>> = {
-  '+': '+',
-  '-': '−',
-  '*': '×',
-  mod: 'mod',
-  '(': '(',
-  ')': ')',
-  ',': ',',
-};
 
 /** Thin space between a unit's value and its symbol (~0.167em). */
 const UNIT_SPACE_WIDTH = '0.1667em';

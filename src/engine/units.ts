@@ -32,14 +32,15 @@ import {
   nodeAt,
   refOfPath,
   rowArgs,
+  samePrefix,
   slotValue,
   slotsOf,
   type Caret,
   type Path,
 } from './caret.js';
 import { exitStation } from './nav.js';
-import { withRefSet } from './internal.js';
-import { applyOp, envelopeOf, type EditingState, type Position } from './ops.js';
+import { replacePosOfRef, withRefSet } from './internal.js';
+import { applyOp, envelopeOf, type EditingState } from './ops.js';
 import { unitSetOf } from './policy.js';
 
 /** A convertible unit run, in pre-order: adjacent expr cells
@@ -96,10 +97,6 @@ function findSettle(env: Envelope, units: ReadonlySet<string>): SettleTarget | n
   return env.root === null ? null : visit(env.root, []);
 }
 
-/** Whether `path` starts with the given prefix steps. */
-const hasPrefix = (path: Path, prefix: Path): boolean =>
-  prefix.length <= path.length && prefix.every((step, i) => step === path[i]);
-
 /** The caret's station directly outside the converted unit — the mapped
  *  position for a caret that lived ON the pair's seams. */
 function outsideCaret(after: Envelope, pairPath: Path, side: 'left' | 'right'): Caret {
@@ -113,12 +110,12 @@ function outsideCaret(after: Envelope, pairPath: Path, side: 'left' | 'right'): 
  *  maps to the label start, the seam after the run to the label end, and
  *  deeper seams shift down with the splice. */
 function mappedExprCaret(caret: Caret, exprPath: Path, index: number, runLen: number, after: Envelope): Caret {
-  if (caret.kind === 'token' && caret.path.length === exprPath.length + 1 && hasPrefix(caret.path, exprPath)) {
+  if (caret.kind === 'token' && caret.path.length === exprPath.length + 1 && samePrefix(caret.path, exprPath)) {
     const step = caret.path[exprPath.length];
     if (step === index) return { kind: 'token', path: [...exprPath, index, 'value'], index: caret.index }; // in the number
     if (step === index + 1) return { kind: 'token', path: [...exprPath, index], index: caret.index }; // in the run → the label
   }
-  if (caret.kind === 'row' && caret.path.length === exprPath.length && hasPrefix(caret.path, exprPath)) {
+  if (caret.kind === 'row' && caret.path.length === exprPath.length && samePrefix(caret.path, exprPath)) {
     if (caret.index <= index) return caret; // the seam before the pair keeps its index (the unit sits at index)
     if (caret.index === index + 1) return { kind: 'token', path: [...exprPath, index], index: 0 }; // between num and run
     if (caret.index === index + 2) return { kind: 'token', path: [...exprPath, index], index: runLen }; // after the run
@@ -146,11 +143,7 @@ export function settleUnits(state: EditingState, opts: { readonly extendOpenUnit
     const target = findSettle(env, units);
     if (target === null) return state;
     const ref = refOfPath(target.path);
-    const at: Position = ref.at === 'root'
-      ? { at: 'replaceRoot' }
-      : ref.at === 'slot'
-        ? { at: 'replaceSlot', path: ref.path, slot: ref.slot }
-        : { at: 'replaceCell', path: ref.path, index: ref.index };
+    const at = replacePosOfRef(ref);
     // Adjacent cells [num, run] collapse into one unit cell — the whole expr
     // rebuilds in a single place op.
     const exprNode = nodeAt(env, target.path) as NodeJson;

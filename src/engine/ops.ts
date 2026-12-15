@@ -22,6 +22,7 @@ import {
   adjustRowCaret,
   caretResolvesIn,
   entryPath,
+  type Step,
   hasSlot,
   isRowNode,
   isTokenNode,
@@ -532,7 +533,7 @@ function placeInto(env: Envelope, op: PlaceOp): void {
   insertInto(env, { op: 'insert', node: op.node, at: op.at });
 }
 
-function requireSlotParent(env: Envelope, path: Path, slot: SlotName): NodeJson {
+export function requireSlotParent(env: Envelope, path: Path, slot: SlotName): NodeJson {
   const parent = nodeAt(env, path);
   if (parent === null || !hasSlot(parent, slot)) {
     throw new EngineError('unknown-position', `no node with slot '${slot}' at path [${path.join(',')}]`);
@@ -540,7 +541,7 @@ function requireSlotParent(env: Envelope, path: Path, slot: SlotName): NodeJson 
   return parent;
 }
 
-function requireRowParent(env: Envelope, path: Path): NodeJson {
+export function requireRowParent(env: Envelope, path: Path): NodeJson {
   const parent = nodeAt(env, path);
   if (parent === null || !isRowNode(parent)) {
     throw new EngineError('unknown-position', `no args row at path [${path.join(',')}]`);
@@ -552,25 +553,16 @@ function requireRowParent(env: Envelope, path: Path): NodeJson {
 
 /** True iff the caret's address enters the removed subtree through
  *  (…path, slot) — i.e. whatever it pointed at lived inside that subtree. */
-function enteredThrough(caret: Caret, path: Path, slot: SlotName): boolean {
-  const entry = entryPath(caret);
-  return (
-    entry.length >= path.length + 1 &&
-    entry.slice(0, path.length).every((step, i) => step === path[i]) &&
-    entry[path.length] === slot
-  );
-}
-
-/** The enteredThrough analog for an args cell: the caret's address passes
- *  strictly deeper than the row, entering through this index. A row caret
- *  ON the row itself does not enter any cell — seam indices are not owned
- *  by the cells they precede, so they survive replaces untouched. */
-function enteredThroughCell(caret: Caret, path: Path, index: number): boolean {
+/** Whether the caret's address passes strictly deeper than `path`, entering
+ *  through `step` — a slot name or an args-cell index. A row caret ON the row
+ *  itself enters no cell: seam indices are not owned by the cells they precede,
+ *  so they survive replaces untouched. */
+function enteredVia(caret: Caret, path: Path, step: Step): boolean {
   const entry = entryPath(caret);
   return (
     entry.length > path.length &&
-    entry.slice(0, path.length).every((step, i) => step === path[i]) &&
-    entry[path.length] === index
+    entry.slice(0, path.length).every((s, i) => s === path[i]) &&
+    entry[path.length] === step
   );
 }
 
@@ -685,7 +677,7 @@ function relocateCaret(
           (caretBefore.kind === 'node' && samePath(caretBefore.path, at.path));
         return wasThere ? { kind: 'node', path: [...at.path, at.slot] } : caretBefore;
       }
-      return enteredThrough(caretBefore, at.path, at.slot)
+      return enteredVia(caretBefore, at.path, at.slot)
         ? { kind: 'slot', path: at.path, slot: at.slot }
         : caretBefore;
     }
@@ -711,9 +703,9 @@ function relocateCaret(
         at.at === 'replaceRoot' ? [] : at.at === 'replaceSlot' ? [...at.path, at.slot] : [...at.path, at.index];
       const entered =
         at.at === 'replaceCell'
-          ? enteredThroughCell(caretBefore, at.path, at.index)
+          ? enteredVia(caretBefore, at.path, at.index)
           : at.at === 'replaceSlot'
-            ? enteredThrough(caretBefore, at.path, at.slot)
+            ? enteredVia(caretBefore, at.path, at.slot)
             : true; // replaceRoot always dives into the inserted subtree
       return (
         preservedTokenCaret(caretBefore, contentPath, op, before) ??

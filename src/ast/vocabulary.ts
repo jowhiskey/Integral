@@ -44,6 +44,9 @@ export function isUnitSymbolShape(name: string): boolean {
  *  constant before it could ever resolve it as a unit symbol (mathjs resolves
  *  imported names first, so `5 min` multiplies by the function `min` and
  *  throws, never reaching the unit `min`). Such strings cannot be units. */
+/** A trailing digit marks a derived unit variant (square/cube: `m2`, `s3`). */
+const TRAILING_DIGIT = /\d$/u;
+
 export function isParserShadowed(name: string): boolean {
   return math[name] !== undefined;
 }
@@ -85,7 +88,6 @@ function deriveDefaultUnits(): string[] {
   // digit-glued run (`mm2`) is an ordinary symbol like `Friction1`, never a
   // flat unit label. Only trailing digits are excluded; units with a digit
   // mid-string (`mmH2O`) stay units.
-  const TRAILING_DIGIT = /\d$/u;
   const units = new Set<string>();
   for (const [symbol, definition] of Object.entries(math.Unit.UNITS)) {
     if (!isParserShadowed(symbol) && !TRAILING_DIGIT.test(symbol)) units.add(symbol);
@@ -170,7 +172,7 @@ export function defineUnits(definitions: Readonly<Record<string, string>>): stri
     if (!isUnitSymbolShape(name)) {
       throw new Error(`defineUnits: ${JSON.stringify(name)} is not a unit symbol (identifier letters/digits only)`);
     }
-    if (/\d$/u.test(name)) {
+    if (TRAILING_DIGIT.test(name)) {
       throw new Error(
         `defineUnits: ${JSON.stringify(name)} ends in a digit — the square/cube convention is blocked as a unit (owner ruling 2026-12-12)`,
       );

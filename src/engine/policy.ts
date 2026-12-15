@@ -58,6 +58,7 @@ import { reportNoop } from './noop.js';
 import {
   refPosition,
   replacePosOfRef,
+  containerClosed,
   samePath,
   subLabelShapeOk,
   subOf as subJson,
@@ -133,10 +134,6 @@ const assignJson = (lhs: NodeJson | null, rhs: NodeJson | null): NodeJson =>
 
 /** The insert-position a ref addresses (an args cell fills its pending null). */
 const posOf = (ref: Ref): Position => refPosition(ref, 'fill');
-
-const replacePosOf = replacePosOfRef;
-
-const pathOf = pathOfRef;
 
 // ——— Ancestor walks (caret-path prefixes, deepest first) ———
 
@@ -296,9 +293,6 @@ export interface FenceRef {
   readonly path: Path;
   readonly side: FenceSide;
 }
-
-/** An fn renders its own close fence exactly when close !== false. */
-const containerClosed = (node: NodeJson): boolean => (node as { close?: boolean }).close !== false;
 
 /** The partner glyph of the fn's fence at `path`/`side`, or null when the
  *  side renders no glyph (a close side on a close:false fn). */
@@ -506,7 +500,7 @@ const place = (
       const rebuilt = { ...(owner as unknown as Record<string, unknown>) };
       delete rebuilt.mroot;
       rebuilt.index = node;
-      return applyPlace(ctx, { op: 'place', node: rebuilt as NodeJson, at: replacePosOf(refOfPath(at.path)), to }, opts);
+      return applyPlace(ctx, { op: 'place', node: rebuilt as NodeJson, at: replacePosOfRef(refOfPath(at.path)), to }, opts);
     }
   }
   return applyPlace(ctx, { op: 'place', node, at, to }, opts);
@@ -567,7 +561,7 @@ function pairCaret(base: Path, cell: number, newTok: NodeJson): Caret {
  *  fresh token's end (OA-token-end). (Post-rewire the void intercept wraps
  *  leaves in an expr first, so this is the bare-fill backstop.) */
 const voidPlace = (ctx: Ctx, station: VoidStation, payload: NodeJson): EditingState =>
-  place(ctx, payload, posOf(station.ref), tokenEndCaret(pathOf(station.ref), payload));
+  place(ctx, payload, posOf(station.ref), tokenEndCaret(pathOfRef(station.ref), payload));
 
 /** Pair the station's node with a freshly typed token (4b-1 OA-flank-stations),
  *  wrapped in ONE expr (v2): the ordinary after-station pairs node→token
@@ -579,7 +573,7 @@ function pairAgainst(
   newTok: NodeJson,
   caretAt: (cell: number) => Caret,
 ): EditingState {
-  const at = replacePosOf(station.ref);
+  const at = replacePosOfRef(station.ref);
   return station.before
     ? place(ctx, exprPair(newTok, station.node), at, caretAt(0))
     : place(ctx, exprPair(station.node, newTok), at, caretAt(1));
@@ -591,18 +585,18 @@ function pairAgainst(
 function juxtaposeToken(ctx: Ctx, station: TokenStation, newTok: NodeJson, side: 'before' | 'after' | 'split'): EditingState {
   const { node, ref, offset } = station;
   const text = stationText(station);
-  const base = pathOf(ref);
+  const base = pathOfRef(ref);
   if (side === 'split' && offset > 0 && offset < text.length) {
     const left = tokenHalf(node, text.slice(0, offset));
     const right = tokenHalf(node, text.slice(offset));
     if (left === null || right === null) return ctx.state;
-    return place(ctx, { type: 'expr', cells: [left, newTok, right] } as NodeJson, replacePosOf(ref), pairCaret(base, 1, newTok));
+    return place(ctx, { type: 'expr', cells: [left, newTok, right] } as NodeJson, replacePosOfRef(ref), pairCaret(base, 1, newTok));
   }
   const after = side === 'after' || (side === 'split' && offset === text.length);
   if (after) {
-    return place(ctx, exprPair(node, newTok), replacePosOf(ref), pairCaret(base, 1, newTok));
+    return place(ctx, exprPair(node, newTok), replacePosOfRef(ref), pairCaret(base, 1, newTok));
   }
-  return place(ctx, exprPair(newTok, node), replacePosOf(ref), pairCaret(base, 0, newTok));
+  return place(ctx, exprPair(newTok, node), replacePosOfRef(ref), pairCaret(base, 0, newTok));
 }
 
 /** One half of a split num/sym token text; null when unrepresentable. */
@@ -688,14 +682,14 @@ function unitGrowV2(
 ): EditingState {
   const value = (target.node as { value: NodeJson | null }).value;
   if (unitSetOf(ctx.state).has(grown)) {
-    return place(ctx, unitJson(value, grown), replacePosOf(refOfPath(target.path)), toKept);
+    return place(ctx, unitJson(value, grown), replacePosOfRef(refOfPath(target.path)), toKept);
   }
   if (value === null) {
     if (!isSymNameLegal(grown)) return ctx.state;
-    return place(ctx, symFromText(grown), replacePosOf(refOfPath(target.path)), toKept);
+    return place(ctx, symFromText(grown), replacePosOfRef(refOfPath(target.path)), toKept);
   }
   if (!isSymNameLegal(grown)) return ctx.state;
-  return place(ctx, exprPair(value, symFromText(grown)), replacePosOf(refOfPath(target.path)), toReverted);
+  return place(ctx, exprPair(value, symFromText(grown)), replacePosOfRef(refOfPath(target.path)), toReverted);
 }
 
 // ——— The non-expr typing surface (v2: stations outside expr rows are voids,
@@ -709,14 +703,14 @@ function nonExprLeaf(ctx: Ctx, station: Station, tok: NodeJson, text: string): E
       const { node, ref, offset } = station;
       const label = stationText(station);
       if (node.type === 'sym' && tok.type === 'sym' && !ctx.flagged) {
-        return place(ctx, symFromText(label.slice(0, offset) + text + label.slice(offset)), replacePosOf(ref), {
+        return place(ctx, symFromText(label.slice(0, offset) + text + label.slice(offset)), replacePosOfRef(ref), {
           kind: 'token', path: station.path, index: offset + text.length,
         });
       }
       if (node.type === 'num' && tok.type === 'num' && !ctx.flagged) {
         const next = numFromText(label.slice(0, offset) + text + label.slice(offset));
         if (next !== null) {
-          return place(ctx, next, replacePosOf(ref), { kind: 'token', path: station.path, index: offset + text.length });
+          return place(ctx, next, replacePosOfRef(ref), { kind: 'token', path: station.path, index: offset + text.length });
         }
         return ctx.state;
       }
@@ -725,13 +719,13 @@ function nonExprLeaf(ctx: Ctx, station: Station, tok: NodeJson, text: string): E
         return unitGrowV2(ctx, { node, path: station.path }, grown, {
           kind: 'token', path: station.path, index: offset + text.length,
         }, {
-          kind: 'token', path: [...pathOf(ref), 1], index: offset + text.length,
+          kind: 'token', path: [...pathOfRef(ref), 1], index: offset + text.length,
         });
       }
       if (node.type === 'sub' && !ctx.flagged && station.label !== undefined) {
         const grown = label.slice(0, offset) + text + label.slice(offset);
         if (subLabelShapeOk(station.label, grown)) {
-          return place(ctx, subWithLabel(node, station.label, grown), replacePosOf(ref), {
+          return place(ctx, subWithLabel(node, station.label, grown), replacePosOfRef(ref), {
             kind: 'token', path: station.path, index: offset + text.length, label: station.label,
           });
         }
@@ -740,7 +734,7 @@ function nonExprLeaf(ctx: Ctx, station: Station, tok: NodeJson, text: string): E
       return juxtaposeToken(ctx, station, tok, juxtaposeSide(offset, label.length));
     }
     case 'after':
-      return pairAgainst(ctx, station, tok, (cell) => tokenEndCaret([...pathOf(station.ref), cell], tok));
+      return pairAgainst(ctx, station, tok, (cell) => tokenEndCaret([...pathOfRef(station.ref), cell], tok));
     case 'seam': {
       const delegated = fnSeamType(ctx, station, { t: 'leaf', node: tok });
       if (delegated !== null) return delegated;
@@ -760,15 +754,15 @@ function nonExprDot(ctx: Ctx, station: Station): EditingState {
       if (text.includes('.')) return ctx.state; // second dot: silent no-op (S-013)
       const next = numFromText(text.slice(0, offset) + '.' + text.slice(offset));
       if (next === null) return ctx.state;
-      return place(ctx, next, replacePosOf(ref), { kind: 'token', path: station.path, index: offset + 1 });
+      return place(ctx, next, replacePosOfRef(ref), { kind: 'token', path: station.path, index: offset + 1 });
     }
     if (node.type === 'unit' && !ctx.flagged && (offset === 0 || offset === text.length)) {
       const value = slotValue(node, 'value');
       if (value !== null && value.type === 'num' && !tokenText(value).includes('.')) {
         const joined = numFromText(tokenText(value) + '.');
         if (joined !== null) {
-          return place(ctx, unitJson(joined, text), replacePosOf(ref), {
-            kind: 'token', path: [...pathOf(ref), 'value'], index: tokenText(joined).length,
+          return place(ctx, unitJson(joined, text), replacePosOfRef(ref), {
+            kind: 'token', path: [...pathOfRef(ref), 'value'], index: tokenText(joined).length,
           });
         }
       }
@@ -790,8 +784,8 @@ function nonExprGlyph(ctx: Ctx, station: Station, glyph: ExprGlyph): EditingStat
       const left = tokenHalf(node, text.slice(0, offset));
       const right = tokenHalf(node, text.slice(offset));
       if (left === null || right === null) return ctx.state;
-      return place(ctx, { type: 'expr', cells: [left, cell, right] } as NodeJson, replacePosOf(ref), {
-        kind: 'row', path: pathOf(ref), index: 2,
+      return place(ctx, { type: 'expr', cells: [left, cell, right] } as NodeJson, replacePosOfRef(ref), {
+        kind: 'row', path: pathOfRef(ref), index: 2,
       });
     }
     return juxtaposeToken(ctx, station, cell, juxtaposeSide(offset, text.length));
@@ -802,7 +796,7 @@ function nonExprGlyph(ctx: Ctx, station: Station, glyph: ExprGlyph): EditingStat
     return fnSeamSplice(ctx, station, cell);
   }
   if (station.kind === 'after') {
-    return pairAgainst(ctx, station, cell, (c) => ({ kind: 'row', path: pathOf(station.ref), index: c + 1 }));
+    return pairAgainst(ctx, station, cell, (c) => ({ kind: 'row', path: pathOfRef(station.ref), index: c + 1 }));
   }
   return voidPlace(ctx, station, cell); // unreachable post-intercept (voids wrap glyphs)
 }
@@ -831,7 +825,7 @@ function convertHead(ctx: Ctx, node: NodeJson, path: Path, ref: Ref): EditingSta
   return place(
     ctx,
     fnJson(tokenText(node), [null], !bare),
-    replacePosOf(ref),
+    replacePosOfRef(ref),
     { kind: 'row', path, index: 0 },
     { structural: true },
   );
@@ -869,7 +863,7 @@ function completeFence(ctx: Ctx, target: Ancestor): EditingState {
     edgeStation(after, target.path, 'right') ??
     exitStation(after, target.path, 'right') ??
     { kind: 'node', path: target.path };
-  return place(ctx, rebuilt, replacePosOf(ref), to);
+  return place(ctx, rebuilt, replacePosOfRef(ref), to);
 }
 
 /** `)` outside an expr: completes the innermost open fn ancestor first
@@ -886,7 +880,7 @@ function commaKey(ctx: Ctx): EditingState {
   const fn = nearestFnOf(ctx.env, ctx.caret);
   if (fn === null) return ctx.state; // outside any call: silent no-op
   const args = rowArgs(fn.node);
-  return place(ctx, rowClone(fn.node, [...args, null]), replacePosOf(refOfPath(fn.path)), {
+  return place(ctx, rowClone(fn.node, [...args, null]), replacePosOfRef(refOfPath(fn.path)), {
     kind: 'row', path: fn.path, index: args.length,
   });
 }
@@ -910,7 +904,7 @@ function placeSplitPow(
 ): EditingState {
   const powNode = { type: 'pow', base: exprWrap([unitJson(null, split.label)]), exp } as NodeJson;
   const expCaret = (powPath: Path): Caret => ({ kind: 'slot', path: powPath, slot: 'exp' });
-  return place(ctx, exprPair(split.value, powNode), replacePosOf(baseRef), expCaret([...pathOf(baseRef), 1]));
+  return place(ctx, exprPair(split.value, powNode), replacePosOfRef(baseRef), expCaret([...pathOfRef(baseRef), 1]));
 }
 
 function nonExprStructureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow'): EditingState {
@@ -922,7 +916,7 @@ function nonExprStructureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow')
   switch (station.kind) {
     case 'void':
       return place(ctx, mk(null, null), posOf(station.ref), {
-        kind: 'slot', path: pathOf(station.ref), slot: entrySlot,
+        kind: 'slot', path: pathOfRef(station.ref), slot: entrySlot,
       });
     case 'tok': {
       const { node, ref, offset } = station;
@@ -934,20 +928,20 @@ function nonExprStructureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow')
       }
       if ((node.type === 'unit' || node.type === 'sub') && (offset === 0 || offset === text.length)) {
         // whole-node grab at the edges; slots hold exprs (exprWrap)
-        const structPath = pathOf(ref);
+        const structPath = pathOfRef(ref);
         const struct = offset === 0 ? mk(null, exprWrap([node])) : mk(exprWrap([node]), null);
         const to: Caret = offset === 0
           ? { kind: 'row', path: [...structPath, rightSlot], index: 0 }
           : { kind: 'slot', path: structPath, slot: rightSlot };
-        return place(ctx, struct, replacePosOf(ref), to);
+        return place(ctx, struct, replacePosOfRef(ref), to);
       }
       const halves = exprTokenSplitAt(node, text, offset);
       if (halves === null) return ctx.state;
-      const structPath = pathOf(ref);
+      const structPath = pathOfRef(ref);
       const to: Caret = halves.right === null
         ? { kind: 'slot', path: structPath, slot: rightSlot }
         : { kind: 'row', path: [...structPath, rightSlot], index: 0 };
-      return place(ctx, mk(exprWrap(halves.left === null ? [] : [halves.left]), exprWrap(halves.right === null ? [] : [halves.right])), replacePosOf(ref), to);
+      return place(ctx, mk(exprWrap(halves.left === null ? [] : [halves.left]), exprWrap(halves.right === null ? [] : [halves.right])), replacePosOfRef(ref), to);
     }
     case 'after': {
       if (!station.before && kind === 'pow' && station.node.type === 'unit') {
@@ -955,11 +949,11 @@ function nonExprStructureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow')
         if (split !== null) return placeSplitPow(ctx, split, null, station.ref);
       }
       return station.before
-        ? place(ctx, mk(null, exprWrap([station.node])), replacePosOf(station.ref), {
-            kind: 'slot', path: pathOf(station.ref), slot: leftSlot,
+        ? place(ctx, mk(null, exprWrap([station.node])), replacePosOfRef(station.ref), {
+            kind: 'slot', path: pathOfRef(station.ref), slot: leftSlot,
           })
-        : place(ctx, mk(exprWrap([station.node]), null), replacePosOf(station.ref), {
-            kind: 'slot', path: pathOf(station.ref), slot: rightSlot,
+        : place(ctx, mk(exprWrap([station.node]), null), replacePosOfRef(station.ref), {
+            kind: 'slot', path: pathOfRef(station.ref), slot: rightSlot,
           });
     }
     case 'seam': {
@@ -968,11 +962,11 @@ function nonExprStructureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow')
       const left = station.index > 0 ? args[station.index - 1] : null;
       const right = station.index < args.length ? args[station.index] : null;
       if (left !== null) {
-        const at = replacePosOf(refOfPath([...station.path, station.index - 1]));
+        const at = replacePosOfRef(refOfPath([...station.path, station.index - 1]));
         return place(ctx, mk(left, null), at, { kind: 'slot', path: [...station.path, station.index - 1], slot: rightSlot });
       }
       if (right !== null) {
-        const at = replacePosOf(refOfPath([...station.path, station.index]));
+        const at = replacePosOfRef(refOfPath([...station.path, station.index]));
         return place(ctx, mk(null, right), at, { kind: 'row', path: [...station.path, station.index, rightSlot], index: 0 });
       }
       return place(ctx, mk(null, null), { at: 'row', path: station.path, index: station.index }, {
@@ -1069,7 +1063,7 @@ function underRadicand(caret: Caret, at: number): Caret {
 function grabCell(ctx: Ctx, targetPath: Path, mk: (radicand: NodeJson | null) => NodeJson): EditingState {
   const target = nodeAt(ctx.env, targetPath) as NodeJson;
   const entry = entryStation(ctx.env, targetPath, 'left') ?? { kind: 'node', path: targetPath };
-  return place(ctx, mk(target), replacePosOf(refOfPath(targetPath)), underRadicand(entry, targetPath.length));
+  return place(ctx, mk(target), replacePosOfRef(refOfPath(targetPath)), underRadicand(entry, targetPath.length));
 }
 
 /** The row-cell FORWARD of a ref (insertions at after-stations): the args
@@ -1098,13 +1092,13 @@ export function insertRoot(state: EditingState, opts: { readonly mroot?: boolean
   if (exprPath !== null) return insertRootInExpr(ctx, exprPath, station, rootOf);
   switch (station.kind) {
     case 'void':
-      return place(ctx, rootOf(null), posOf(station.ref), emptyInto(pathOf(station.ref)));
+      return place(ctx, rootOf(null), posOf(station.ref), emptyInto(pathOfRef(station.ref)));
     case 'tok': {
       const { node, ref, offset } = station;
       const text = stationText(station);
-      const base = pathOf(ref);
+      const base = pathOfRef(ref);
       if (offset === 0) {
-        return place(ctx, rootOf(exprWrap([node])), replacePosOf(ref), {
+        return place(ctx, rootOf(exprWrap([node])), replacePosOfRef(ref), {
           kind: 'row', path: [...base, 'radicand'], index: 0,
         });
       }
@@ -1112,11 +1106,11 @@ export function insertRoot(state: EditingState, opts: { readonly mroot?: boolean
         const left = tokenHalf(node, text.slice(0, offset));
         const right = tokenHalf(node, text.slice(offset));
         if (left === null || right === null) return ctx.state;
-        return place(ctx, exprPair(left, rootOf(exprWrap([right]))), replacePosOf(ref), {
+        return place(ctx, exprPair(left, rootOf(exprWrap([right]))), replacePosOfRef(ref), {
           kind: 'row', path: [...base, 1, 'radicand'], index: 0,
         });
       }
-      return place(ctx, exprPair(node, rootOf(null)), replacePosOf(ref), {
+      return place(ctx, exprPair(node, rootOf(null)), replacePosOfRef(ref), {
         kind: 'slot', path: [...base, 1], slot: 'radicand',
       });
     }
@@ -1131,8 +1125,8 @@ export function insertRoot(state: EditingState, opts: { readonly mroot?: boolean
         }
         return grabCell(ctx, [...fwd.path, fwd.index], rootOf);
       }
-      return place(ctx, exprPair(station.node, rootOf(null)), replacePosOf(station.ref), {
-        kind: 'slot', path: [...pathOf(station.ref), 1], slot: 'radicand',
+      return place(ctx, exprPair(station.node, rootOf(null)), replacePosOfRef(station.ref), {
+        kind: 'slot', path: [...pathOfRef(station.ref), 1], slot: 'radicand',
       });
     }
     case 'seam': {
@@ -1161,23 +1155,23 @@ export function insertSubscript(state: EditingState): EditingState {
   const scriptCaret = (path: Path): Caret => ({ kind: 'token', path, index: 0, label: 'sub' });
   switch (station.kind) {
     case 'void':
-      return place(ctx, empty, posOf(station.ref), baseCaret(pathOf(station.ref)));
+      return place(ctx, empty, posOf(station.ref), baseCaret(pathOfRef(station.ref)));
     case 'tok': {
       const { node, ref, offset } = station;
       if (node.type === 'sym' && subLabelShapeOk('base', tokenText(node))) {
-        return place(ctx, subJson(tokenText(node), ''), replacePosOf(ref), scriptCaret(station.path));
+        return place(ctx, subJson(tokenText(node), ''), replacePosOfRef(ref), scriptCaret(station.path));
       }
       return juxtaposeToken(ctx, station, empty, juxtaposeSide(offset, stationText(station).length));
     }
     case 'after':
       return pairAgainst(ctx, station, empty, (cell) => ({
-        kind: 'token', path: [...pathOf(station.ref), cell], index: 0, label: 'base',
+        kind: 'token', path: [...pathOfRef(station.ref), cell], index: 0, label: 'base',
       }));
     case 'seam': {
       const args = station.args;
       const left = station.index > 0 ? args[station.index - 1] : null;
       if (left !== null && left.type === 'sym' && subLabelShapeOk('base', (left as { name: string }).name)) {
-        return place(ctx, subJson((left as { name: string }).name, ''), replacePosOf(refOfPath([...station.path, station.index - 1])), scriptCaret([...station.path, station.index - 1]));
+        return place(ctx, subJson((left as { name: string }).name, ''), replacePosOfRef(refOfPath([...station.path, station.index - 1])), scriptCaret([...station.path, station.index - 1]));
       }
       return place(ctx, empty, { at: 'row', path: station.path, index: station.index }, baseCaret([...station.path, station.index]));
     }
@@ -1255,10 +1249,10 @@ export function insertSuggestion(state: EditingState, node: NodeJson, caret: Sug
       // the [num, sym] cells into one unit cell (the S-051 settle, in one op).
       const merged = exprUnitMerge(ctx, station, node);
       if (merged !== null) return merged;
-      return place(ctx, node, replacePosOf(station.ref), caretAt(station.path));
+      return place(ctx, node, replacePosOfRef(station.ref), caretAt(station.path));
     }
     case 'void': {
-      const base = pathOf(station.ref);
+      const base = pathOfRef(station.ref);
       // At a v2 void (root / structure slot / fn arg) the suggestion lands
       // wrapped in an expr, caret one step deeper (chunk 6 rewire).
       return place(ctx, { type: 'expr', cells: [node] } as NodeJson, posOf(station.ref), caretAt([...base, 0]));
@@ -1271,7 +1265,7 @@ export function insertSuggestion(state: EditingState, node: NodeJson, caret: Sug
           : { at: 'row', path: fwd.path, index: fwd.index };
         return place(ctx, node, at, caretAt([...fwd.path, fwd.index]));
       }
-      return place(ctx, exprPair(station.node, node), replacePosOf(station.ref), caretAt([...pathOf(station.ref), 1]));
+      return place(ctx, exprPair(station.node, node), replacePosOfRef(station.ref), caretAt([...pathOfRef(station.ref), 1]));
     }
     case 'seam': {
       // A fresh row cell: fn args and expr cells alike take the node directly
@@ -1343,7 +1337,7 @@ const replaceExprCells = (
   to: Caret,
   opts?: { readonly structural?: boolean },
 ): EditingState =>
-  place(ctx, { type: 'expr', cells: newCells } as NodeJson, replacePosOf(refOfPath(exprPath)), to, opts);
+  place(ctx, { type: 'expr', cells: newCells } as NodeJson, replacePosOfRef(refOfPath(exprPath)), to, opts);
 
 /** Place a grown symbol name as an expr cell: a run exactly matching a unit
  *  AUTOCONVERTS to a valueless unit (ruling 6); an illegal name (identifier
@@ -1351,10 +1345,10 @@ const replaceExprCells = (
  *  fromJSON gate would reject the op. */
 function placeExprSymCell(ctx: Ctx, ref: Ref, grown: string, to: Caret): EditingState {
   if (unitSetOf(ctx.state).has(grown)) {
-    return place(ctx, unitJson(null, grown), replacePosOf(ref), to);
+    return place(ctx, unitJson(null, grown), replacePosOfRef(ref), to);
   }
   if (!isSymNameLegal(grown)) return ctx.state;
-  return place(ctx, symFromText(grown), replacePosOf(ref), to);
+  return place(ctx, symFromText(grown), replacePosOfRef(ref), to);
 }
 
 /** Splice a fresh symbol cell at seam `at` (unit-autoconvert + legality gate
@@ -1385,13 +1379,13 @@ function exprUnitGrow(
   const value = unitNode?.value ?? null;
   const cellRef = refOfPath([...exprPath, cellIndex]);
   if (unitSetOf(ctx.state).has(grown)) {
-    return place(ctx, unitJson(value, grown), replacePosOf(cellRef), toKept);
+    return place(ctx, unitJson(value, grown), replacePosOfRef(cellRef), toKept);
   }
   if (value === null) {
     // a valueless unit whose grown label is unknown reverts to a bare sym cell
     // IN PLACE (same cell index — the caret stays on the cell, `toKept`)
     if (!isSymNameLegal(grown)) return ctx.state;
-    return place(ctx, symFromText(grown), replacePosOf(cellRef), toKept);
+    return place(ctx, symFromText(grown), replacePosOfRef(cellRef), toKept);
   }
   // a grown label that is not a legal sym name (e.g. a digit at the label's
   // offset 0: `50|mm` + `7` → `7mm`) is a silent no-op, never a ValidationError
@@ -1631,7 +1625,7 @@ function exprCommaKey(ctx: Ctx, exprPath: Path, station: Station): EditingState 
     ? { kind: 'row', path: ref.path, index: ref.index + 1 }
     : { kind: 'row', path: [...ref.path, ref.index + 1], index: 0 };
   // replace the FN node itself (the arg expr sits at cell ref.index of the fn's args row)
-  return place(ctx, rowClone(fn, newArgs), replacePosOf(refOfPath(ref.path)), to);
+  return place(ctx, rowClone(fn, newArgs), replacePosOfRef(refOfPath(ref.path)), to);
 }
 
 /** Root insertion inside an expr (chunk 5): the forward-grab takes the whole
@@ -1763,7 +1757,7 @@ function exprDigitKey(ctx: Ctx, exprPath: Path, station: Station, digits: string
       // below the typed length (the v1 growLeft path relies on the reducer's
       // token-caret clamp — the explicit caret here must clamp the same way)
       const at = Math.min(offset + digits.length, tokenText(next).length);
-      return place(ctx, next, replacePosOf(ref), { kind: 'token', path: station.path, index: at });
+      return place(ctx, next, replacePosOfRef(ref), { kind: 'token', path: station.path, index: at });
     }
     if (node.type === 'sym') {
       if (offset > 0 && !ctx.flagged) {
@@ -1798,7 +1792,7 @@ function exprDigitKey(ctx: Ctx, exprPath: Path, station: Station, digits: string
     if (left.type === 'num' && freeLeft) {
       const grown = numFromText(tokenText(left) + digits);
       if (grown !== null) {
-        return place(ctx, grown, replacePosOf(refOfPath([...exprPath, i - 1])), {
+        return place(ctx, grown, replacePosOfRef(refOfPath([...exprPath, i - 1])), {
           kind: 'token', path: [...exprPath, i - 1], index: tokenText(grown).length,
         });
       }
@@ -1811,7 +1805,7 @@ function exprDigitKey(ctx: Ctx, exprPath: Path, station: Station, digits: string
     // the chars land directly before the right number (text-editor merge)
     const merged = numFromText(digits + tokenText(right));
     if (merged !== null) {
-      return place(ctx, merged, replacePosOf(refOfPath([...exprPath, i])), {
+      return place(ctx, merged, replacePosOfRef(refOfPath([...exprPath, i])), {
         kind: 'token', path: [...exprPath, i], index: digits.length,
       });
     }
@@ -1899,15 +1893,15 @@ function exprDotKey(ctx: Ctx, exprPath: Path, station: Station): EditingState {
       if (text.includes('.')) return ctx.state; // second dot: silent no-op (S-013)
       const next = numFromText(text.slice(0, offset) + '.' + text.slice(offset));
       if (next === null) return ctx.state;
-      return place(ctx, next, replacePosOf(ref), { kind: 'token', path: station.path, index: offset + 1 });
+      return place(ctx, next, replacePosOfRef(ref), { kind: 'token', path: station.path, index: offset + 1 });
     }
     if (node.type === 'unit' && !ctx.flagged && (offset === 0 || offset === text.length)) {
       const value = slotValue(node, 'value');
       if (value !== null && value.type === 'num' && !tokenText(value).includes('.')) {
         const joined = numFromText(tokenText(value) + '.');
         if (joined !== null) {
-          return place(ctx, unitJson(joined, text), replacePosOf(ref), {
-            kind: 'token', path: [...pathOf(ref), 'value'], index: tokenText(joined).length,
+          return place(ctx, unitJson(joined, text), replacePosOfRef(ref), {
+            kind: 'token', path: [...pathOfRef(ref), 'value'], index: tokenText(joined).length,
           });
         }
       }
@@ -1921,7 +1915,7 @@ function exprDotKey(ctx: Ctx, exprPath: Path, station: Station): EditingState {
   if (!ctx.flagged && left !== null && left.type === 'num' && !tokenText(left).includes('.')) {
     const joined = numFromText(tokenText(left) + '.');
     if (joined !== null) {
-      return place(ctx, joined, replacePosOf(refOfPath([...exprPath, i - 1])), {
+      return place(ctx, joined, replacePosOfRef(refOfPath([...exprPath, i - 1])), {
         kind: 'token', path: [...exprPath, i - 1], index: tokenText(joined).length,
       });
     }

@@ -26,20 +26,19 @@
 import type { Envelope, NodeJson } from '../ast/json.js';
 import { fromJSON, toJSON } from '../ast/serialize.js';
 import type { StaticVocabulary } from '../ast/vocabulary.js';
-import {
-  hasSlot,
-  isRowNode,
-  nodeAt,
-  rowArgs,
-  setSlot,
-  slotValue,
-  type Caret,
-  type Path,
-  type SlotName,
-} from './caret.js';
+import { rowArgs, setSlot, slotValue, type Caret } from './caret.js';
 import { EngineError } from './errors.js';
 import { cloneEnvelope } from './internal.js';
-import { applyOp, envelopeOf, type EditingState, type Op, type Position, type ReplacePosition } from './ops.js';
+import {
+  applyOp,
+  envelopeOf,
+  requireRowParent,
+  requireSlotParent,
+  type EditingState,
+  type Op,
+  type Position,
+  type ReplacePosition,
+} from './ops.js';
 
 /** The reverse-step vocabulary (format v1, additive) — see the module header. */
 export type RevOp =
@@ -232,20 +231,4 @@ export function serializeOpLog(state: EditingState): OpLog {
     entries.push({ ops, before: entry.before, caretBefore: entry.caretBefore });
   }
   return { v: 2, entries };
-}
-
-function requireSlotParent(env: Envelope, path: Path, slot: SlotName): NodeJson {
-  const parent = nodeAt(env, path);
-  if (parent === null || !hasSlot(parent, slot)) {
-    throw new EngineError('unknown-position', `oplog: no node with slot '${slot}' at path [${path.join(',')}]`);
-  }
-  return parent;
-}
-
-function requireRowParent(env: Envelope, path: Path): NodeJson {
-  const parent = nodeAt(env, path);
-  if (parent === null || !isRowNode(parent)) {
-    throw new EngineError('unknown-position', `oplog: no args row at path [${path.join(',')}]`);
-  }
-  return parent;
 }

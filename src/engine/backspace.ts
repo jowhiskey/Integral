@@ -115,6 +115,7 @@ import {
 
 import { EngineError } from './errors.js';
 import {
+  containerClosed,
   refPosition,
   replacePosOfRef,
   samePath,
@@ -221,8 +222,7 @@ const isD5Structure = (node: NodeJson): boolean =>
 
 /** The close state of an fn: false = the closing paren is already gone
  *  (the open-ended chain continues inward). */
-const isClosed = (node: NodeJson): boolean =>
-  node.type !== 'fn' || (node as { close?: boolean }).close !== false;
+const isClosed = (node: NodeJson): boolean => node.type !== 'fn' || containerClosed(node);
 
 /** The D6 landing station: after a promotion the caret sits at the side of
  *  the promoted content that the deleted slot faced — the row seam
@@ -241,7 +241,19 @@ function spliceStation(after: Envelope, ref: Ref, facing: 'left' | 'right'): Car
 /** The D5 decision for a fenceless structure at `target`: the armed target
  *  (passed back through opts) confirms the deletion WITH content; any other
  *  press arms the highlight. Nothing logs on the highlight (U2). */
-function d5Gate(env: Envelope, target: Path, station: Caret, ctx: BsCtx): BackspaceDecision {
+/** A D5 first-press gate, shared by both directions: the armed target deletes
+ *  the structure with its content, anything else arms the highlight. */
+function d5Gate(
+  env: Envelope,
+  target: Path,
+  station: Caret,
+  ctx: { readonly highlighted?: Path | null },
+): {
+  readonly kind: 'delete-structure' | 'highlight';
+  readonly ops: readonly Op[];
+  readonly caret: Caret;
+  readonly target: Path;
+} {
   if (ctx.highlighted !== undefined && ctx.highlighted !== null && samePath(ctx.highlighted, target)) {
     // B-14/B-26: only the structure dies — at an args cell the cell becomes
     // the PENDING NULL so the neighboring operator keeps dangling.
@@ -1044,14 +1056,6 @@ const delNoop = (caret: Caret): DeleteDecision => ({ kind: 'noop', ops: [], care
  *  from the after-station; the confirming Del (the armed target passed back
  *  through opts) deletes the structure WITH its content — at an args cell the
  *  pending null stays (OA-pending-null). Nothing logs on the highlight (U2). */
-function d5GateFwd(env: Envelope, target: Path, station: Caret, ctx: { readonly highlighted?: Path | null }): DeleteDecision {
-  if (ctx.highlighted !== undefined && ctx.highlighted !== null && samePath(ctx.highlighted, target)) {
-    const death = tokenDeath(env, target);
-    return { kind: 'delete-structure', ops: death.ops, caret: death.caret, target };
-  }
-  return { kind: 'highlight', ops: [], caret: station, target };
-}
-
 /** Del's whole-token death: the D3-mirror freeing mechanics (identical to BS). */
 function delTokenDeath(env: Envelope, path: Path): DeleteDecision {
   const decision = tokenDeath(env, path);
@@ -1166,7 +1170,7 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
       // the same forward rules as the seam after the cell apply.
       const node = nodeAt(env, caret.path) as NodeJson;
       if (caret.side === 'left') {
-        if (isD5Structure(node)) return d5GateFwd(env, caret.path, caret, ctx);
+        if (isD5Structure(node)) return d5Gate(env, caret.path, caret, ctx);
         return delNoop(caret); // fn head atomic: named no-op
       }
       if (caret.side === 'right') {
@@ -1206,7 +1210,7 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
       // OA-del-highlight (rec-mwe0xrj1-0): Del at the seam facing a fenceless
       // 2D structure arms the D5 highlight (was the named no-op); rows and
       // fenced containers right-adjacent stay named no-ops.
-      if (isD5Structure(target)) return d5GateFwd(env, [...caret.path, caret.index], caret, ctx);
+      if (isD5Structure(target)) return d5Gate(env, [...caret.path, caret.index], caret, ctx);
       if (isRowNode(target) || target.type === 'fn') {
         return delNoop(caret); // rows/containers right-adjacent: unruled
       }

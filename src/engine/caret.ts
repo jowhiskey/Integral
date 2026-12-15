@@ -292,7 +292,7 @@ export function caretResolvesIn(env: Envelope, caret: Caret): boolean {
 // position that lived inside the deleted arg falls back to the seam (the
 // insertion point where the removal happened).
 
-const samePrefix = (path: Path, prefix: Path): boolean =>
+export const samePrefix = (path: Path, prefix: Path): boolean =>
   prefix.length <= path.length && prefix.every((step, i) => step === path[i]);
 
 /** The path a caret addresses a node through: the node itself for `node`, the
