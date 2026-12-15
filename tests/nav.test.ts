@@ -1,6 +1,6 @@
-// Navigation profiles + relative movement (arc session 2). Acceptance
-// criteria, mirrored here:
-//  1. registry completeness — a profile exists for each of the 10 types,
+// Navigation profiles + relative movement (arc session 2), v2 port
+// (2026-12-15 expr-node rework). Acceptance criteria, mirrored here:
+//  1. registry completeness — a profile exists for each of the v2 node types,
 //  2. type-blindness — swapping one type's profile data changes that type's
 //     movement behavior while the engine's movement code stays untouched,
 //  3. movement never logs — undo after moves undoes exactly the last
@@ -12,10 +12,15 @@
 //  7. the fraction pin: traversal enters the numerator and flows down into
 //     the denominator, never sideways,
 //  plus pins for the individual geography decisions (pow chain + vertical,
-//  root's filled-only index, gaps in args rows, deep climbs and jumps).
+//  root's filled-only index, gaps in fn args rows, deep climbs and jumps).
+//
+// v2 row geometry: op rows became expr rows whose glyph cells (+ - * etc.)
+// are cells of the row — a walk rests one press ON each glyph cell (a node
+// caret on the glyph) between the operands; fn args rows keep their null
+// gaps (expr cells are never null).
 
 import { describe, expect, it } from 'vitest';
-import type { NodeJson } from '../src/ast/index.js';
+import type { ExprGlyph, NodeJson } from '../src/ast/index.js';
 import {
   applyOp,
   caretResolves,
@@ -37,6 +42,9 @@ import {
 
 const num = (value: number): NodeJson => ({ type: 'num', value });
 const sym = (name: string): NodeJson => ({ type: 'sym', name });
+const glyph = (g: ExprGlyph): NodeJson => ({ type: 'glyph', glyph: g });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
+const fn = (name: string, args: (NodeJson | null)[]): NodeJson => ({ type: 'fn', name, args });
 const DIRS = ['left', 'right', 'up', 'down'] as const;
 
 const nodeCaret = (path: (number | string)[] = []): Caret => ({ kind: 'node', path });
@@ -48,59 +56,61 @@ const rowCaret = (path: (number | string)[] = [], index: number): Caret =>
 /** Movement corpus seeds: every node type, incomplete trees (empty slots,
  *  empty args rows, gaps, empty name channels), and the empty formula. */
 const SEEDS: Record<string, unknown> = {
-  empty: { v: 1, root: null },
-  num: { v: 1, root: num(42) },
-  emptyName: { v: 1, root: { type: 'sym', name: '' } },
-  sub: { v: 1, root: { type: 'sub', base: 'x', sub: 'max' } },
-  chain: { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b'), sym('c')] } },
-  gaps: { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), null, sym('b')] } },
-  doubleGap: { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), null, null] } },
-  emptyRow: { v: 1, root: { type: 'op', op: 'add', args: [] } },
-  zeroArgFn: { v: 1, root: { type: 'fn', name: 'f', args: [] } },
-  fnWithArgs: { v: 1, root: { type: 'fn', name: 'round', args: [sym('x'), num(7)] } },
+  empty: { v: 2, root: null },
+  num: { v: 2, root: num(42) },
+  emptyName: { v: 2, root: { type: 'sym', name: '' } },
+  sub: { v: 2, root: { type: 'sub', base: 'x', sub: 'max' } },
+  chain: { v: 2, root: expr(sym('a'), glyph('+'), sym('b'), glyph('+'), sym('c')) }, // a+b+c
+  gaps: { v: 2, root: fn('f', [sym('a'), null, sym('b')]) }, // f(a, □, b)
+  doubleGap: { v: 2, root: fn('f', [sym('a'), null, null]) },
+  emptyRow: { v: 2, root: fn('f', []) },
+  emptyExpr: { v: 2, root: expr() },
+  zeroArgFn: { v: 2, root: fn('f', []) },
+  fnWithArgs: { v: 2, root: fn('round', [sym('x'), num(7)]) },
   canonical: {
-    v: 1,
+    v: 2,
     root: {
       type: 'frac',
-      num: { type: 'group', parens: 'always', child: { type: 'op', op: 'add', args: [num(5), { type: 'op', op: 'multiply', args: [num(4), num(3)] }] } },
+      // v2: the v1 group(add[5, mul[4,3]]) flattens into ONE expr — the parens
+      // are glyph cells of the same row: (5+4*3)
+      num: expr(glyph('('), num(5), glyph('+'), num(4), glyph('*'), num(3), glyph(')')),
       den: num(2),
     },
   },
   allTypes: {
-    v: 1,
+    v: 2,
     root: {
       type: 'fn',
       name: 'round',
       args: [
-        {
-          type: 'op',
-          op: 'add',
-          args: [
-            { type: 'pow', base: num(2), exp: { type: 'frac', num: num(1), den: num(2) } },
-            { type: 'root', radicand: num(16), index: num(3) },
-            { type: 'sub', base: 'x', sub: 'max' },
-            { type: 'unit', value: num(50), unit: 'mm' },
-          ],
-        },
+        expr(
+          { type: 'pow', base: num(2), exp: { type: 'frac', num: num(1), den: num(2) } },
+          glyph('+'),
+          { type: 'root', radicand: num(16), index: num(3) },
+          glyph('+'),
+          { type: 'sub', base: 'x', sub: 'max' },
+          glyph('+'),
+          { type: 'unit', value: num(50), unit: 'mm' },
+        ),
       ],
     },
   },
   nestedRows: {
-    v: 1,
-    root: { type: 'frac', num: { type: 'op', op: 'add', args: [sym('a'), sym('b')] }, den: { type: 'op', op: 'add', args: [sym('c'), sym('d')] } },
+    v: 2,
+    root: { type: 'frac', num: expr(sym('a'), glyph('+'), sym('b')), den: expr(sym('c'), glyph('+'), sym('d')) },
   },
   fracInRow: {
-    v: 1,
-    root: { type: 'op', op: 'multiply', args: [sym('b'), { type: 'frac', num: num(1), den: num(2) }, sym('c')] },
+    v: 2,
+    root: expr(sym('b'), glyph('*'), { type: 'frac', num: num(1), den: num(2) }, glyph('*'), sym('c')),
   },
-  incompleteFrac: { v: 1, root: { type: 'frac', num: null, den: num(2) } },
-  fracBothEmpty: { v: 1, root: { type: 'frac', num: null, den: null } },
-  powEmptyExp: { v: 1, root: { type: 'pow', base: sym('x'), exp: null } },
-  powFracExp: { v: 1, root: { type: 'pow', base: sym('x'), exp: { type: 'frac', num: num(1), den: num(2) } } },
-  squareRoot: { v: 1, root: { type: 'root', radicand: num(9) } },
-  nthRoot: { v: 1, root: { type: 'root', radicand: num(9), index: num(3) } },
-  groupEmptyChild: { v: 1, root: { type: 'group', parens: 'always', child: null } },
-  unitIncomplete: { v: 1, root: { type: 'unit', value: null, unit: '' } },
+  incompleteFrac: { v: 2, root: { type: 'frac', num: null, den: num(2) } },
+  fracBothEmpty: { v: 2, root: { type: 'frac', num: null, den: null } },
+  powEmptyExp: { v: 2, root: { type: 'pow', base: sym('x'), exp: null } },
+  powFracExp: { v: 2, root: { type: 'pow', base: sym('x'), exp: { type: 'frac', num: num(1), den: num(2) } } },
+  squareRoot: { v: 2, root: { type: 'root', radicand: num(9) } },
+  nthRoot: { v: 2, root: { type: 'root', radicand: num(9), index: num(3) } },
+  mrootEmptyIndex: { v: 2, root: { type: 'root', radicand: num(9), mroot: true } },
+  unitIncomplete: { v: 2, root: { type: 'unit', value: null, unit: '' } },
 };
 
 const envOf = (seed: unknown): Envelope => envelopeOf(initSession(seed));
@@ -113,8 +123,9 @@ function stationsOf(root: NodeJson | null): Caret[] {
   const visit = (node: NodeJson | null, path: Path): void => {
     if (node === null) return;
     out.push({ kind: 'node', path });
-    if (node.type === 'op' || node.type === 'fn') {
-      const args = (node as unknown as { args: (NodeJson | null)[] }).args ?? [];
+    if (node.type === 'fn' || node.type === 'expr') {
+      const args = (node as unknown as { args?: (NodeJson | null)[]; cells?: (NodeJson | null)[] }).args
+        ?? (node as unknown as { cells?: (NodeJson | null)[] }).cells ?? [];
       for (let i = 0; i <= args.length; i += 1) out.push({ kind: 'row', path, index: i });
       args.forEach((arg, i) => visit(arg, [...path, i]));
       return;
@@ -132,11 +143,10 @@ function stationsOf(root: NodeJson | null): Caret[] {
 // ——— Criterion 1: registry completeness ———
 
 describe('nav profile registry', () => {
-  // 2026-11-11 (`=` session, rules A1–A7): the 12th node type `assign` joins the registry.
-  // 2026-12-15 (expr-node rework, chunk 1 — AST-only): `expr` + `glyph` join the
-  // registry with inert placeholder profiles; cell-level nav lands with the
-  // engine chunks.
-  const TYPES = ['num', 'sym', 'sub', 'op', 'fn', 'group', 'frac', 'pow', 'root', 'unit', 'fence', 'assign', 'expr', 'glyph'] as const;
+  // 2026-12-15 (expr-node rework, chunk 6b cutover): the registry carries the
+  // 11 v2 node types — `op`/`group`/`fence` are gone; `expr` (the flat row) and
+  // `glyph` (a leaf cell) join with their real profiles.
+  const TYPES = ['num', 'sym', 'sub', 'fn', 'frac', 'pow', 'root', 'unit', 'assign', 'expr', 'glyph'] as const;
 
   it('has exactly one profile per node type', () => {
     expect(Object.keys(NAV_PROFILES).sort()).toEqual([...TYPES].sort());
@@ -147,14 +157,11 @@ describe('nav profile registry', () => {
       num: 'leaf',
       sym: 'leaf',
       sub: 'leaf',
-      op: 'args',
       fn: 'args',
-      group: 'slots',
       frac: 'slots',
       pow: 'slots',
       root: 'slots',
       unit: 'slots',
-      fence: 'leaf',
       assign: 'slots',
       expr: 'args',
       glyph: 'leaf',
@@ -164,7 +171,6 @@ describe('nav profile registry', () => {
 
   it('only references slots the type owns, and filledOnly slots are in flow', () => {
     const probes: Record<string, NodeJson> = {
-      group: { type: 'group', parens: 'always', child: null },
       frac: { type: 'frac', num: null, den: null },
       pow: { type: 'pow', base: null, exp: null },
       root: { type: 'root', radicand: null, index: null },
@@ -236,7 +242,7 @@ describe('profile swaps change movement with the engine untouched', () => {
   });
 
   it('removing the pow chain edges by data changes pow traversal back to exit-only', () => {
-    const powEnv = envOf({ v: 1, root: { type: 'pow', base: sym('x'), exp: num(2) } });
+    const powEnv = envOf({ v: 2, root: { type: 'pow', base: sym('x'), exp: num(2) } });
     const onBase = nodeCaret(['base']);
     const stackedPow: NavProfile = { children: 'slots', flow: ['base', 'exp'] };
     const swapped: NavRegistry = { ...NAV_PROFILES, pow: stackedPow };
@@ -248,9 +254,9 @@ describe('profile swaps change movement with the engine untouched', () => {
     expect(resolveMove(powEnv, onBase, 'right', swapped)).toEqual({ kind: 'node', path: [], side: 'right' });
   });
 
-  it('reprofiling op as slot-less makes its geometry exit-only by data', () => {
-    const chainEnv = envOf(SEEDS.chain);
-    const swapped: NavRegistry = { ...NAV_PROFILES, op: { children: 'slots', flow: [] } };
+  it('reprofiling expr as slot-less makes its geometry exit-only by data', () => {
+    const chainEnv = envOf(SEEDS.chain); // a+b+c
+    const swapped: NavRegistry = { ...NAV_PROFILES, expr: { children: 'slots', flow: [] } };
     // 4a re-pin (OA-visual-trumps): entry into the first cell is its
     // in-token offset 0, not a station "on" the token.
     expect(resolveMove(chainEnv, nodeCaret(), 'right')).toEqual({ kind: 'token', path: [0], index: 0 });
@@ -302,7 +308,7 @@ describe('movement never enters the undo log', () => {
     let undone = undo(state); // pops the second insert
     expect(undone.caret).toEqual(slotCaret([], 'num')); // moveCaret-like: back in the emptied slot
     undone = undo(undone); // pops the first insert
-    expect(JSON.stringify(envelopeOf(undone))).toBe('{"v":1,"root":null}');
+    expect(JSON.stringify(envelopeOf(undone))).toBe('{"v":2,"root":null}');
     expect(undone.caret).toEqual({ kind: 'empty' });
   });
 });
@@ -361,18 +367,18 @@ describe('no-target movement is a defined no-op', () => {
   });
 
   it('the far ends of the root row collapse onto the content ends (4a re-pin: N3 + OA-visual-trumps)', () => {
-    const state = initSession(SEEDS.chain);
-    const atEnd = applyOp(state, { op: 'moveCaret', to: { kind: 'token', path: [2], index: 1 } });
+    const state = initSession(SEEDS.chain); // a+b+c
+    const atEnd = applyOp(state, { op: 'moveCaret', to: { kind: 'token', path: [4], index: 1 } });
     expect(applyOp(atEnd, moveOp('right'))).toBe(atEnd); // N3: the last token's end IS the formula end
     const atStart = applyOp(state, { op: 'moveCaret', to: { kind: 'token', path: [0], index: 0 } });
     expect(applyOp(atStart, moveOp('left'))).toBe(atStart); // N3 mirrors at the start
     // a structure boundary keeps its seam (the D5 after-station, OA-visual-trumps)
-    const fracRow = initSession({ v: 1, root: { type: 'op', op: 'add', args: [sym('x'), { type: 'frac', num: num(1), den: num(2) }] } });
-    const afterFrac = applyOp(fracRow, { op: 'moveCaret', to: { kind: 'row', path: [], index: 2 } });
+    const fracRow = initSession({ v: 2, root: expr(sym('x'), glyph('+'), { type: 'frac', num: num(1), den: num(2) }) });
+    const afterFrac = applyOp(fracRow, { op: 'moveCaret', to: { kind: 'row', path: [], index: 3 } });
     expect(applyOp(afterFrac, moveOp('right'))).toBe(afterFrac); // N3 at the seam
-    const insideDen = applyOp(fracRow, { op: 'moveCaret', to: { kind: 'token', path: [1, 'den'], index: 1 } });
+    const insideDen = applyOp(fracRow, { op: 'moveCaret', to: { kind: 'token', path: [2, 'den'], index: 1 } });
     const exited = applyOp(insideDen, moveOp('right')); // N4: the slot end exits to the row
-    expect(exited.caret).toEqual({ kind: 'row', path: [], index: 2 });
+    expect(exited.caret).toEqual({ kind: 'row', path: [], index: 3 });
   });
 
   it('a moved state is a new object carrying the same root and log references', () => {
@@ -394,7 +400,7 @@ describe('no-target movement is a defined no-op', () => {
 // ——— Criterion 7: the fraction pin ———
 
 describe('the fraction pin: enter the numerator, flow down, never sideways', () => {
-  const env = envOf({ v: 1, root: { type: 'frac', num: num(1), den: num(2) } });
+  const env = envOf({ v: 2, root: { type: 'frac', num: num(1), den: num(2) } });
 
   it('traversal enters the numerator (4a re-pin: OA-visual-trumps — the bench offset 0)', () => {
     expect(resolveMove(env, nodeCaret(), 'right')).toEqual({ kind: 'token', path: ['num'], index: 0 });
@@ -414,15 +420,15 @@ describe('the fraction pin: enter the numerator, flow down, never sideways', () 
     expect(resolveMove(env, nodeCaret(['den']), 'down')).toBe(null);
   });
 
-  it('right from the numerator exits to the fraction flank in a glyph zone, never into den (4b-1 re-pin, OA-flank-stations)', () => {
-    const rowEnv = envOf(SEEDS.fracInRow); // b * (1/2) * c — frac is cell 1
-    // 4b-1 (OA-flank-stations): the exits rest at the frac's edge stations —
-    // the spots directly against the structure in the glyph zones — before
-    // the neighbor cells' bench ends.
-    expect(resolveMove(rowEnv, nodeCaret([1, 'num']), 'right')).toEqual({ kind: 'node', path: [1], side: 'right' });
-    expect(resolveMove(rowEnv, { kind: 'node', path: [1], side: 'right' }, 'right')).toEqual({ kind: 'token', path: [2], index: 0 });
-    expect(resolveMove(rowEnv, nodeCaret([1, 'den']), 'left')).toEqual({ kind: 'node', path: [1], side: 'left' });
-    expect(resolveMove(rowEnv, { kind: 'node', path: [1], side: 'left' }, 'left')).toEqual({ kind: 'token', path: [0], index: 1 });
+  it('right from the numerator exits to the following glyph cell in the row, never into den (4b-1 re-pin; v2: the glyph cell IS the zone station)', () => {
+    const rowEnv = envOf(SEEDS.fracInRow); // b * (1/2) * c — frac is cell 2
+    // v2 expr rows carry the operator glyphs as cells: the frac cell's exits
+    // rest at the neighboring glyph cell's node caret (the flank analog),
+    // one press per visible spot, then the neighbor cell's bench.
+    expect(resolveMove(rowEnv, nodeCaret([2, 'num']), 'right')).toEqual({ kind: 'node', path: [3] });
+    expect(resolveMove(rowEnv, { kind: 'node', path: [3] }, 'right')).toEqual({ kind: 'token', path: [4], index: 0 });
+    expect(resolveMove(rowEnv, nodeCaret([2, 'den']), 'left')).toEqual({ kind: 'node', path: [1] });
+    expect(resolveMove(rowEnv, { kind: 'node', path: [1] }, 'left')).toEqual({ kind: 'token', path: [0], index: 1 });
   });
 
   it('backward traversal enters the fraction at the NUMERATOR end (4a re-pin: N5/S-094)', () => {
@@ -447,15 +453,15 @@ describe('empty slots are movement targets', () => {
     expect(resolveMove(env, slotCaret([], 'num'), 'right')).toEqual({ kind: 'node', path: [], side: 'right' });
   });
 
-  it('applies per type: group child, unit value, pow exp', () => {
-    expect(resolveMove(envOf(SEEDS.groupEmptyChild), nodeCaret(), 'right')).toEqual(slotCaret([], 'child'));
+  it('applies per type: the mroot □ index, unit value, pow exp (v2: the group child slot is gone)', () => {
+    expect(resolveMove(envOf(SEEDS.mrootEmptyIndex), nodeCaret(), 'right')).toEqual(slotCaret([], 'index'));
     expect(resolveMove(envOf(SEEDS.unitIncomplete), nodeCaret(), 'right')).toEqual(slotCaret([], 'value'));
     expect(resolveMove(envOf(SEEDS.powEmptyExp), nodeCaret(['base']), 'right')).toEqual(slotCaret([], 'exp'));
-    expect(resolveMove(envOf({ v: 1, root: { type: 'frac', num: num(1), den: null } }), nodeCaret(['num']), 'down')).toEqual(slotCaret([], 'den'));
+    expect(resolveMove(envOf({ v: 2, root: { type: 'frac', num: num(1), den: null } }), nodeCaret(['num']), 'down')).toEqual(slotCaret([], 'den'));
   });
 
-  it('gaps in args rows rest at the row caret — the only representable position of an empty cell', () => {
-    const env = envOf(SEEDS.gaps); // add[a, null, b]
+  it('gaps in fn args rows rest at the row caret — the only representable position of an empty cell (v2: expr cells are never null)', () => {
+    const env = envOf(SEEDS.gaps); // f(a, null, b)
     expect(resolveMove(env, nodeCaret([0]), 'right')).toEqual(rowCaret([], 1));
     expect(resolveMove(env, nodeCaret([2]), 'left')).toEqual(rowCaret([], 1));
   });
@@ -464,7 +470,7 @@ describe('empty slots are movement targets', () => {
 // ——— Geography pins per type (judgment calls, individually pinned) ———
 
 describe('pow: chained horizontally and vertical as a raised script', () => {
-  const env = envOf({ v: 1, root: { type: 'pow', base: sym('x'), exp: num(2) } });
+  const env = envOf({ v: 2, root: { type: 'pow', base: sym('x'), exp: num(2) } });
 
   it('right from the base flows into the exponent and back (4a: S-043/S-096 benches)', () => {
     expect(resolveMove(env, nodeCaret(['base']), 'right')).toEqual({ kind: 'token', path: ['exp'], index: 0 });
@@ -516,76 +522,76 @@ describe('root: the index participates only when the tree carries one', () => {
   });
 });
 
-describe('args rows: continuous flow, gaps stepwise, empty rows reachable', () => {
-  it('a flat chain is walked cell by cell; the border overflows rest at the row seams', () => {
-    const env = envOf(SEEDS.chain); // add[a, b, c]
+describe('rows: continuous flow, glyph cells as step stations, gaps stepwise, empty rows reachable', () => {
+  it('a flat chain is walked cell by cell incl. the glyph cells; the border overflows collapse onto the content ends', () => {
+    const env = envOf(SEEDS.chain); // a+b+c — cells a,+,b,+,c
     // 4a re-pins (OA-visual-trumps + N1/N2 + N3): entries/dive are bench
-    // stations; the tokens step char-wise; the border collapses (no dead-end
-    // seam, S-046's session-4 reading void) — one press = one visible move.
+    // stations; the tokens step char-wise; each glyph cell rests one press as
+    // a node caret on the glyph; the border collapses (no dead-end seam) —
+    // one press = one visible move.
     expect(resolveMove(env, nodeCaret(), 'right')).toEqual({ kind: 'token', path: [0], index: 0 });
-    expect(resolveMove(env, { kind: 'token', path: [0], index: 1 }, 'right')).toEqual({ kind: 'token', path: [1], index: 0 });
-    expect(resolveMove(env, { kind: 'token', path: [1], index: 1 }, 'right')).toEqual({ kind: 'token', path: [2], index: 0 });
-    expect(resolveMove(env, { kind: 'token', path: [2], index: 1 }, 'right')).toEqual({ kind: 'token', path: [2], index: 1 }); // N3: the boundary reproduces the origin (the op clamps no-op)
-    expect(resolveMove(env, { kind: 'token', path: [2], index: 0 }, 'left')).toEqual({ kind: 'token', path: [1], index: 1 });
+    expect(resolveMove(env, { kind: 'token', path: [0], index: 1 }, 'right')).toEqual({ kind: 'node', path: [1] });
+    expect(resolveMove(env, { kind: 'node', path: [1] }, 'right')).toEqual({ kind: 'token', path: [2], index: 0 });
+    expect(resolveMove(env, { kind: 'token', path: [2], index: 1 }, 'right')).toEqual({ kind: 'node', path: [3] });
+    expect(resolveMove(env, { kind: 'node', path: [3] }, 'right')).toEqual({ kind: 'token', path: [4], index: 0 });
+    expect(resolveMove(env, { kind: 'token', path: [4], index: 1 }, 'right')).toEqual({ kind: 'token', path: [4], index: 1 }); // N3: the boundary reproduces the origin (the op clamps no-op)
+    expect(resolveMove(env, { kind: 'token', path: [2], index: 0 }, 'left')).toEqual({ kind: 'node', path: [1] });
     expect(resolveMove(env, { kind: 'token', path: [0], index: 0 }, 'left')).toEqual({ kind: 'token', path: [0], index: 0 }); // N3 (the op clamps no-op)
   });
 
   it('a row caret (insertion boundary) participates in movement', () => {
     const env = envOf(SEEDS.chain);
-    expect(resolveMove(env, rowCaret([], 1), 'right')).toEqual({ kind: 'token', path: [1], index: 0 });
+    expect(resolveMove(env, rowCaret([], 1), 'right')).toEqual({ kind: 'node', path: [1] }); // the glyph cell at the seam
     expect(resolveMove(env, rowCaret([], 1), 'left')).toEqual({ kind: 'token', path: [0], index: 1 });
     expect(resolveMove(env, rowCaret([], 0), 'left')).toBe(null);
   });
 
   it('gaps are crossed stepwise and empty rows are entered at their insertion point', () => {
-    const gapEnv = envOf(SEEDS.gaps); // add[a, null, b]
+    const gapEnv = envOf(SEEDS.gaps); // f(a, null, b)
     expect(resolveMove(envOf(SEEDS.doubleGap), nodeCaret([0]), 'right')).toEqual(rowCaret([], 1));
     expect(resolveMove(envOf(SEEDS.doubleGap), rowCaret([], 1), 'right')).toEqual(rowCaret([], 2));
     expect(resolveMove(gapEnv, rowCaret([], 1), 'right')).toEqual({ kind: 'token', path: [2], index: 0 });
     expect(resolveMove(gapEnv, rowCaret([], 1), 'left')).toEqual({ kind: 'token', path: [0], index: 1 });
     expect(resolveMove(envOf(SEEDS.emptyRow), nodeCaret(), 'right')).toEqual(rowCaret([], 0));
-    expect(resolveMove(envOf(SEEDS.emptyRow), rowCaret([], 0), 'right')).toBe(null);
+    // an empty fn root's insertion point exits past its close fence to the border station
+    expect(resolveMove(envOf(SEEDS.emptyRow), rowCaret([], 0), 'right')).toEqual({ kind: 'node', path: [], side: 'right' });
+    // an empty expr row's insertion point is the formula end (N3 no-op at the root)
+    const emptyExpr = initSession(SEEDS.emptyExpr);
+    expect(applyOp(emptyExpr, moveOp('right'))).toBe(emptyExpr);
   });
 });
 
 describe('deep climbs and jumps through nested structures', () => {
-  const env = envOf(SEEDS.canonical); // (5 + 4·3) / 2
+  const env = envOf(SEEDS.canonical); // (5 + 4·3) / 2 — the parens are glyph cells of the numerator's expr
 
   it('horizontal flow walks continuously into nested containers; slot barriers rest the overflow at the innermost row seam', () => {
-    // 2026-12-14 testlog flags seq 13/15: entering the frac's group slot rests
-    // at the group's outside fence flank first (OA-fence-flank — the before-`(`
-    // spot was skipped); the next press dives to the numerator content.
-    expect(resolveMove(env, nodeCaret(), 'right')).toEqual({ kind: 'node', path: ['num'], side: 'left' });
-    expect(resolveMove(env, { kind: 'node', path: ['num'], side: 'left' }, 'right')).toEqual({ kind: 'token', path: ['num', 'child', 0], index: 0 });
-    expect(resolveMove(env, nodeCaret(['num', 'child', 0]), 'right')).toEqual({ kind: 'token', path: ['num', 'child', 1, 0], index: 0 });
-    // 4b-1 re-pin (OA-flank-stations/OA-fence-flank): the group's parens
-    // stop nothing — the content end exits to the post-`)` station INSIDE
-    // the numerator (the slot-level flank; the 4a note's "distinct from the
-    // after-) position" — that position now exists), one press per visible
-    // spot; the next exit leaves the fraction to its after-station.
-    expect(resolveMove(env, { kind: 'token', path: ['num', 'child', 1, 1], index: 1 }, 'right')).toEqual({ kind: 'node', path: ['num'], side: 'right' });
-    expect(resolveMove(env, { kind: 'node', path: ['num'], side: 'right' }, 'right')).toEqual({ kind: 'node', path: [], side: 'right' });
-    // S-094 + OA-vertical-default, re-pinned 2026-12-14 (testlog flag seq 15):
-    // ← into the fraction rests at the after-`)` fence flank first
-    // (OA-fence-flank), the next ← reaches the numerator's INTERIOR end —
-    // inside the fences, after the last content char (the `1/(a+b|)` station,
-    // distinct from the after-`)` position).
-    expect(resolveMove(env, nodeCaret(), 'left')).toEqual({ kind: 'node', path: ['num'], side: 'right' });
-    expect(resolveMove(env, { kind: 'node', path: ['num'], side: 'right' }, 'left')).toEqual({ kind: 'token', path: ['num', 'child', 1, 1], index: 1 });
+    // v2: entering the frac's num slot (an expr starting with `(`) benches at
+    // the '(' glyph cell — the pre-paren spot IS that cell's node caret.
+    expect(resolveMove(env, nodeCaret(), 'right')).toEqual({ kind: 'node', path: ['num', 0] });
+    expect(resolveMove(env, { kind: 'node', path: ['num'], side: 'left' }, 'right')).toEqual({ kind: 'node', path: ['num', 0] });
+    expect(resolveMove(env, { kind: 'node', path: ['num', 0] }, 'right')).toEqual({ kind: 'token', path: ['num', 1], index: 0 });
+    expect(resolveMove(env, { kind: 'token', path: ['num', 1], index: 1 }, 'right')).toEqual({ kind: 'node', path: ['num', 2] });
+    expect(resolveMove(env, { kind: 'node', path: ['num', 2] }, 'right')).toEqual({ kind: 'token', path: ['num', 3], index: 0 });
+    // the content end inside the parens exits to the ')' glyph cell, then out of the slot
+    expect(resolveMove(env, { kind: 'token', path: ['num', 5], index: 1 }, 'right')).toEqual({ kind: 'node', path: ['num', 6] });
+    expect(resolveMove(env, { kind: 'node', path: ['num', 6] }, 'right')).toEqual({ kind: 'node', path: [], side: 'right' });
+    // S-094 + the v2 paren walk: ← into the fraction rests at the ')' glyph
+    // cell first (the after-paren spot), the next ← reaches the content end.
+    expect(resolveMove(env, nodeCaret(), 'left')).toEqual({ kind: 'node', path: ['num', 6] });
+    expect(resolveMove(env, { kind: 'node', path: ['num', 6] }, 'left')).toEqual({ kind: 'token', path: ['num', 5], index: 1 });
   });
 
   it('vertical movement climbs out of rows and rests at the region content end (4a: OA-vertical-default)', () => {
-    expect(resolveMove(env, nodeCaret(['num', 'child', 0]), 'down')).toEqual({ kind: 'token', path: ['den'], index: 1 });
-    // diving through the group wrapper: INSIDE the fences, after the last
-    // content character (the ruled fenced-group arrival, never ON it)
-    expect(resolveMove(env, nodeCaret(['den']), 'up')).toEqual({ kind: 'token', path: ['num', 'child', 1, 1], index: 1 });
+    expect(resolveMove(env, nodeCaret(['num', 1]), 'down')).toEqual({ kind: 'token', path: ['den'], index: 1 });
+    // diving through the paren expr: INSIDE the fences, at the ')' glyph cell
+    expect(resolveMove(env, nodeCaret(['den']), 'up')).toEqual({ kind: 'node', path: ['num', 6] });
     expect(resolveMove(env, nodeCaret(['den']), 'right')).toEqual({ kind: 'node', path: [], side: 'right' });
   });
 
   it('nested rows: up from deep in the denominator reaches the numerator row (4a bench ends)', () => {
     const nested = envOf(SEEDS.nestedRows); // (a+b)/(c+d)
-    expect(resolveMove(nested, nodeCaret(['den', 1]), 'up')).toEqual({ kind: 'token', path: ['num', 1], index: 1 });
-    expect(resolveMove(nested, nodeCaret(['num', 0]), 'down')).toEqual({ kind: 'token', path: ['den', 1], index: 1 });
+    expect(resolveMove(nested, nodeCaret(['den', 2]), 'up')).toEqual({ kind: 'token', path: ['num', 2], index: 1 });
+    expect(resolveMove(nested, nodeCaret(['num', 0]), 'down')).toEqual({ kind: 'token', path: ['den', 2], index: 1 });
   });
 });
 
@@ -596,7 +602,7 @@ describe('leaf and string-channel types are exit-only', () => {
   });
 
   it('unit: the value is the left entry; the value/label boundary is ONE seam (OA-unit-single-seam re-pin, I-19)', () => {
-    const filled = envOf({ v: 1, root: { type: 'unit', value: num(50), unit: 'mm' } });
+    const filled = envOf({ v: 2, root: { type: 'unit', value: num(50), unit: 'mm' } });
     // 4a re-pin: entry benches at the value's in-token offset 0
     expect(resolveMove(filled, nodeCaret(), 'right')).toEqual({ kind: 'token', path: ['value'], index: 0 });
     // 4b-1 re-pin (I-19): the granular unit walks value → label — the

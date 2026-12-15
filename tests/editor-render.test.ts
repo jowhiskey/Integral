@@ -1,101 +1,104 @@
 // @vitest-environment jsdom
-// Editor renderer corpus: envelopes through fromJSON (all 10 node types, null
+// Editor renderer corpus: envelopes through fromJSON (all v2 node types, null
 // slots, empty-string fields, empty formula, omitted root index) → built DOM.
 // Pins: per-type structure, exactly one uid element per AST node, document-wide
-// uid uniqueness, unit mathvariant / fence="true" / placeholder conventions, and
-// the parity pin (editor DOM tags+text == parsed toMathML(root)).
+// uid uniqueness, unit mathvariant / fence="true" / placeholder conventions,
+// the expr seam marker at the gate's own indices, and the parity pin (editor
+// DOM tags+text == parsed toMathML(root)).
 
 import { describe, expect, it } from 'vitest';
 
-import { fromJSON, toMathML } from '../src/ast/index.js';
-import { buildMathML, caretKey, pathKey, ROOT_TRAILING_GAP } from '../src/editor/mathml-dom.js';
-import { countNodes, shape } from './editor-support.js';
+import { fromJSON, toMathML, type ExprGlyph, type NodeJson } from '../src/ast/index.js';
+import { buildMathML, caretKey, fenceRefKey, pathKey, ROOT_TRAILING_GAP } from '../src/editor/mathml-dom.js';
+import { shape } from './editor-support.js';
 
-const num = (value: number) => ({ type: 'num', value }) as const;
-const sym = (name: string) => ({ type: 'sym', name }) as const;
+const num = (value: number): NodeJson => ({ type: 'num', value });
+const sym = (name: string): NodeJson => ({ type: 'sym', name });
+const glyph = (g: ExprGlyph): NodeJson => ({ type: 'glyph', glyph: g });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
+const frac = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'frac', num: n, den: d });
+const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
+
+/** Count the AST nodes in an envelope root (NodeJson) — incl. expr cells. */
+function countNodes(node: unknown): number {
+  if (node === null || typeof node !== 'object' || Array.isArray(node)) return 0;
+  const n = node as Record<string, unknown>;
+  let count = 1;
+  for (const key of ['args', 'cells', 'num', 'den', 'base', 'exp', 'radicand', 'index', 'value', 'lhs', 'rhs'] as const) {
+    const v = n[key];
+    if (Array.isArray(v)) count += v.reduce((acc, a) => acc + countNodes(a), 0);
+    else count += countNodes(v);
+  }
+  return count;
+}
 
 const CORPUS: Record<string, unknown> = {
-  empty: { v: 1, root: null },
-  omittedRoot: { v: 1 },
-  num: { v: 1, root: num(42) },
-  negNum: { v: 1, root: num(-3.5) },
-  sym: { v: 1, root: sym('x') },
-  emptySym: { v: 1, root: sym('') },
-  hostileSym: { v: 1, root: sym('a<b&c') },
-  sub: { v: 1, root: { type: 'sub', base: 'x', sub: 'max' } },
-  emptySub: { v: 1, root: { type: 'sub', base: '', sub: '' } },
-  opAdd3: { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b'), sym('c')] } },
-  opWithNullCell: { v: 1, root: { type: 'op', op: 'add', args: [num(5), null] } },
-  emptyRow: { v: 1, root: { type: 'op', op: 'add', args: [] } },
-  unary: { v: 1, root: { type: 'op', op: 'unaryMinus', args: [sym('x')] } },
-  unaryEmpty: { v: 1, root: { type: 'op', op: 'unaryMinus', args: [null] } },
-  powOp: { v: 1, root: { type: 'op', op: 'pow', args: [sym('x'), num(2)] } },
-  powOpNullExp: { v: 1, root: { type: 'op', op: 'pow', args: [sym('x'), null] } },
-  fn: { v: 1, root: { type: 'fn', name: 'sin', args: [sym('x'), num(0.5)] } },
-  fnZeroArg: { v: 1, root: { type: 'fn', name: 'f', args: [] } },
-  fnNullArg: { v: 1, root: { type: 'fn', name: 'f', args: [null] } },
-  fnNullSecondArg: { v: 1, root: { type: 'fn', name: 'f', args: [sym('a'), null] } },
-  group: { v: 1, root: { type: 'group', parens: 'always', child: { type: 'op', op: 'add', args: [sym('a'), sym('b')] } } },
-  groupNull: { v: 1, root: { type: 'group', parens: 'always', child: null } },
-  groupUnit: { v: 1, root: { type: 'group', parens: 'always', child: { type: 'unit', value: num(50), unit: 'mm' } } },
+  empty: { v: 2, root: null },
+  omittedRoot: { v: 2 },
+  num: { v: 2, root: num(42) },
+  negNum: { v: 2, root: num(-3.5) },
+  sym: { v: 2, root: sym('x') },
+  emptySym: { v: 2, root: sym('') },
+  hostileSym: { v: 2, root: sym('a<b&c') },
+  sub: { v: 2, root: { type: 'sub', base: 'x', sub: 'max' } },
+  emptySub: { v: 2, root: { type: 'sub', base: '', sub: '' } },
+  exprAdd3: { v: 2, root: expr(sym('a'), glyph('+'), sym('b'), glyph('+'), sym('c')) },
+  emptyExpr: { v: 2, root: expr() },
+  unaryMinus: { v: 2, root: expr(glyph('-'), sym('x')) },
+  pow: { v: 2, root: { type: 'pow', base: sym('x'), exp: num(2) } },
+  powNullExp: { v: 2, root: { type: 'pow', base: sym('x'), exp: null } },
+  fn: { v: 2, root: { type: 'fn', name: 'sin', args: [sym('x'), num(0.5)] } },
+  fnZeroArg: { v: 2, root: { type: 'fn', name: 'f', args: [] } },
+  fnNullArg: { v: 2, root: { type: 'fn', name: 'f', args: [null] } },
+  fnNullSecondArg: { v: 2, root: { type: 'fn', name: 'f', args: [sym('a'), null] } },
+  parens: { v: 2, root: expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')) },
+  parensEmpty: { v: 2, root: expr(glyph('('), glyph(')')) },
+  parensUnit: { v: 2, root: expr(glyph('('), unit(num(50), 'mm'), glyph(')')) },
   frac: {
-    v: 1,
-    root: {
-      type: 'frac',
-      num: {
-        type: 'group',
-        parens: 'always',
-        child: { type: 'op', op: 'add', args: [num(5), { type: 'op', op: 'multiply', args: [num(4), num(3)] }] },
-      },
-      den: num(2),
-    },
+    v: 2,
+    root: frac(expr(glyph('('), num(5), glyph('+'), num(4), glyph('*'), num(3), glyph(')')), num(2)),
   },
-  fracNull: { v: 1, root: { type: 'frac', num: null, den: null } },
-  fracUnitNum: { v: 1, root: { type: 'frac', num: { type: 'unit', value: num(50), unit: 'mm' }, den: num(2) } },
-  pow: { v: 1, root: { type: 'pow', base: sym('x'), exp: null } },
-  root: { v: 1, root: { type: 'root', radicand: num(16) } },
-  rootIndex: { v: 1, root: { type: 'root', radicand: sym('x'), index: num(3) } },
-  rootNull: { v: 1, root: { type: 'root', radicand: null } },
-  unit: { v: 1, root: { type: 'unit', value: num(50), unit: 'mm' } },
-  unitEmptyName: { v: 1, root: { type: 'unit', value: num(50), unit: '' } },
-  unitNullValue: { v: 1, root: { type: 'unit', value: null, unit: 'mm' } },
-  unitInRow: { v: 1, root: { type: 'op', op: 'add', args: [{ type: 'unit', value: num(50), unit: 'mm' }, sym('a')] } },
-  implicitRow: { v: 1, root: { type: 'op', op: 'multiply', args: [num(5), sym('x')], implicit: true } },
-  implicitSeam: { v: 1, root: { type: 'op', op: 'multiply', args: [num(5), num(3)], implicit: true } },
-  leadingNull: { v: 1, root: { type: 'op', op: 'subtract', args: [null, sym('x')] } },
-  bareInterior: { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), null, sym('b')] } },
-  allNullRow: { v: 1, root: { type: 'op', op: 'add', args: [null, null] } },
-  groupNoClose: { v: 1, root: { type: 'group', parens: 'always', child: { type: 'op', op: 'add', args: [sym('a'), sym('b')] }, close: false } },
-  fnNoClose: { v: 1, root: { type: 'fn', name: 'sin', args: [sym('x')], close: false } },
-  danglingFence: { v: 1, root: { type: 'op', op: 'add', args: [sym('x'), { type: 'fence', side: 'close' }] } },
-  displacedFence: {
-    v: 1,
-    root: {
-      type: 'frac',
-      num: { type: 'group', parens: 'always', child: { type: 'op', op: 'add', args: [sym('a'), sym('b')] }, close: false },
-      den: { type: 'op', op: 'add', args: [num(2), { type: 'fence', side: 'close', open: ['num'] }] },
-    },
+  fracNull: { v: 2, root: frac(null, null) },
+  fracUnitNum: { v: 2, root: frac(unit(num(50), 'mm'), num(2)) },
+  root: { v: 2, root: { type: 'root', radicand: num(16) } },
+  rootIndex: { v: 2, root: { type: 'root', radicand: sym('x'), index: num(3) } },
+  rootNull: { v: 2, root: { type: 'root', radicand: null } },
+  unit: { v: 2, root: unit(num(50), 'mm') },
+  unitEmptyName: { v: 2, root: unit(num(50), '') },
+  unitNullValue: { v: 2, root: unit(null, 'mm') },
+  unitInExpr: { v: 2, root: expr(unit(num(50), 'mm'), glyph('+'), sym('a')) },
+  juxtLegal: { v: 2, root: expr(num(5), sym('x')) },
+  juxtSeam: { v: 2, root: expr(num(5), num(3)) },
+  danglingOpen: { v: 2, root: expr(glyph('('), sym('a'), glyph('+'), sym('b')) },
+  fnNoClose: { v: 2, root: { type: 'fn', name: 'sin', args: [sym('x')], close: false } },
+  danglingClose: { v: 2, root: expr(sym('x'), glyph('+'), glyph(')')) },
+  displacedParens: {
+    v: 2,
+    root: frac(expr(glyph('('), sym('a'), glyph('+'), sym('b')), expr(num(2), glyph('+'), glyph(')'))),
   },
-  mrootNullIndex: { v: 1, root: { type: 'root', radicand: num(2), mroot: true } },
-  plainRootNullIndex: { v: 1, root: { type: 'root', radicand: num(2), index: null } },
+  mrootNullIndex: { v: 2, root: { type: 'root', radicand: num(2), mroot: true } },
+  plainRootNullIndex: { v: 2, root: { type: 'root', radicand: num(2), index: null } },
+  assign: { v: 2, root: { type: 'assign', lhs: sym('x'), rhs: null } },
   allTypes: {
-    v: 1,
+    v: 2,
     root: {
       type: 'fn',
       name: 'round',
       args: [
-        {
-          type: 'op',
-          op: 'add',
-          args: [
-            { type: 'pow', base: num(2), exp: { type: 'frac', num: num(1), den: num(2) } },
-            { type: 'root', radicand: num(16), index: num(3) },
-            { type: 'unit', value: num(9.81), unit: 'm' },
-            { type: 'sub', base: 'x', sub: '1' },
-            { type: 'group', parens: 'always', child: sym('y') },
-          ],
-        },
-        { type: 'op', op: 'unaryMinus', args: [sym('z')] },
+        expr(
+          { type: 'pow', base: num(2), exp: frac(num(1), num(2)) },
+          glyph('+'),
+          { type: 'root', radicand: num(16), index: num(3) },
+          glyph('+'),
+          unit(num(9.81), 'm'),
+          glyph('+'),
+          { type: 'sub', base: 'x', sub: '1' },
+          glyph('+'),
+          glyph('('),
+          sym('y'),
+          glyph(')'),
+        ),
+        expr(glyph('-'), sym('z')),
       ],
     },
   },
@@ -124,37 +127,28 @@ describe('editor renderer: per-type pinned structure', () => {
     expect(shape(built('sub').math)).toBe('<math><msub><mi>#x</mi><mi>#max</mi></msub></math>');
   });
 
-  it('n-ary add → one mrow, args joined by separator mo (no ids on the mo\'s)', () => {
-    const r = built('opAdd3');
+  it('expr → one plain mrow; glyph cells are uid-carrying mo cells, NOT separators', () => {
+    // n-ary add ports to a flat expr: a + + b + + c — every cell (glyphs
+    // included) carries its own uid; the op-row separator map stays empty.
+    const r = built('exprAdd3');
     expect(shape(r.math)).toBe('<math><mrow><mi>#a</mi><mo>#+</mo><mi>#b</mi><mo>#+</mo><mi>#c</mi></mrow></math>');
-    expect(r.separators.size).toBe(2);
+    expect(r.separators.size).toBe(0);
+    expect(r.elementByPath.get(pathKey([1]))!.localName).toBe('mo');
+    expect(r.elementByPath.get(pathKey([3]))!.localName).toBe('mo');
+    expect(r.uidByPath.has(pathKey([1]))).toBe(true);
+    // an empty expr renders its empty mrow (one uid: the expr itself)
+    const e = built('emptyExpr');
+    expect(shape(e.math)).toBe('<math><mrow></mrow></math>');
+    expect(e.uidByPath.size).toBe(1);
   });
 
-  it('null op-row cell renders BARE (no placeholder) and registers a bare-cell anchor', () => {
-    // Re-pinned (contract T7 split): row-level missing operands show NO □ —
-    // □ is 2D-slot territory (frac/pow/root slots, fn args, group content).
-    const r = built('opWithNullCell');
-    expect(shape(r.math)).toBe('<math><mrow><mn>#5</mn><mo>#+</mo></mrow></math>');
-    expect([...r.placeholders.values()].some((c) => c.kind === 'row' && c.path.length === 0)).toBe(false);
-    const bare = r.bareAnchors.get(caretKey({ kind: 'row', path: [], index: 1 }));
-    expect(bare).toBeDefined();
-    expect(bare!.side).toBe('right'); // the preceding separator glyph's right edge
+  it('unary minus → mrow with a leading − glyph cell and the operand', () => {
+    expect(shape(built('unaryMinus').math)).toBe('<math><mrow><mo>#−</mo><mi>#x</mi></mrow></math>');
   });
 
-  it('unary minus → mrow with leading mo and operand', () => {
-    expect(shape(built('unary').math)).toBe('<math><mrow><mo>#−</mo><mi>#x</mi></mrow></math>');
-    // Re-pinned (T7 split): the null cell of a unary row renders BARE — the
-    // glyph stands alone; the caret anchors at its right edge.
-    expect(shape(built('unaryEmpty').math)).toBe('<math><mrow><mo>#−</mo></mrow></math>');
-    const r = built('unaryEmpty');
-    const bare = r.bareAnchors.get(caretKey({ kind: 'row', path: [], index: 0 }));
-    expect(bare).toBeDefined();
-    expect(bare!.side).toBe('right');
-  });
-
-  it('2-arg pow op → msup like PowerNode', () => {
-    expect(shape(built('powOp').math)).toBe('<math><msup><mi>#x</mi><mn>#2</mn></msup></math>');
-    expect(shape(built('powOpNullExp').math)).toBe('<math><msup><mi>#x</mi><mi>#□</mi></msup></math>');
+  it('pow → msup like the v1 pow op; a null exp renders the □ slot', () => {
+    expect(shape(built('pow').math)).toBe('<math><msup><mi>#x</mi><mn>#2</mn></msup></math>');
+    expect(shape(built('powNullExp').math)).toBe('<math><msup><mi>#x</mi><mi>#□</mi></msup></math>');
   });
 
   it('fn → mrow with name mi and fence="true" parens, commas between args', () => {
@@ -170,14 +164,23 @@ describe('editor renderer: per-type pinned structure', () => {
     expect(shape(r.math)).toBe('<math><mrow><mi>#f</mi><mo>#(</mo><mi>#a</mi><mo>#,</mo><mo>#)</mo></mrow></math>');
     expect(r.placeholders.size).toBe(0);
     expect(r.bareAnchors.get(caretKey({ kind: 'row', path: [], index: 1 }))).toBeDefined();
+    // the first arg keeps its □ (placeholder territory)
+    expect(shape(built('fnNullArg').math)).toBe('<math><mrow><mi>#f</mi><mo>#(</mo><mi>#□</mi><mo>#)</mo></mrow></math>');
   });
 
-  it('group → mrow with fence="true" parens; flat op child inlines (one mrow)', () => {
-    const r = built('group');
+  it('paren glyph cells → fence="true" mo cells inside the expr mrow, registered in the fence map by cell path', () => {
+    const r = built('parens');
     expect(shape(r.math)).toBe('<math><mrow><mo>#(</mo><mi>#a</mi><mo>#+</mo><mi>#b</mi><mo>#)</mo></mrow></math>');
     const fences = [...r.math.querySelectorAll('mo')].filter((m) => m.getAttribute('fence') === 'true');
     expect(fences.map((m) => m.textContent)).toEqual(['(', ')']);
-    expect(shape(built('groupNull').math)).toBe('<math><mrow><mo>#(</mo><mi>#□</mi><mo>#)</mo></mrow></math>');
+    // keyed by CELL path + side (ruling 4); the mo's carry their own cell uid
+    expect(r.fenceByRef.get(fenceRefKey({ path: [0], side: 'open' }))!.textContent).toBe('(');
+    expect(r.fenceByRef.get(fenceRefKey({ path: [4], side: 'close' }))!.textContent).toBe(')');
+    expect(r.fenceGlyphs.get(r.elementByPath.get(pathKey([0]))!)).toEqual({ path: [0], side: 'open' });
+    expect(shape(built('parensEmpty').math)).toBe('<math><mrow><mo>#(</mo><mo>#)</mo></mrow></math>');
+    expect(shape(built('parensUnit').math)).toBe(
+      '<math><mrow><mo>#(</mo><mn>#50</mn><mspace></mspace><mi>#mm</mi><mo>#)</mo></mrow></math>',
+    );
   });
 
   it('frac → mfrac with exactly one child element per slot', () => {
@@ -185,6 +188,9 @@ describe('editor renderer: per-type pinned structure', () => {
     const mfrac = built('frac').math.firstElementChild!;
     expect(mfrac.localName).toBe('mfrac');
     expect(mfrac.childElementCount).toBe(2);
+    expect(shape(mfrac)).toBe(
+      '<mfrac><mrow><mo>#(</mo><mn>#5</mn><mo>#+</mo><mn>#4</mn><mo>#×</mo><mn>#3</mn><mo>#)</mo></mrow><mn>#2</mn></mfrac>',
+    );
   });
 
   it('unit in a frac slot (multi-element fragment) → wrapped in a single mrow', () => {
@@ -193,8 +199,7 @@ describe('editor renderer: per-type pinned structure', () => {
     expect(mfrac.firstElementChild!.localName).toBe('mrow');
   });
 
-  it('pow → msup; root → msqrt (index omitted) / mroot (index present); null radicand → □', () => {
-    expect(shape(built('pow').math)).toBe('<math><msup><mi>#x</mi><mi>#□</mi></msup></math>');
+  it('root → msqrt (index omitted) / mroot (index present); null radicand → □', () => {
     expect(shape(built('root').math)).toBe('<math><msqrt><mn>#16</mn></msqrt></math>');
     expect(shape(built('rootIndex').math)).toBe('<math><mroot><mi>#x</mi><mn>#3</mn></mroot></math>');
     expect(shape(built('rootNull').math)).toBe('<math><msqrt><mi>#□</mi></msqrt></math>');
@@ -213,9 +218,9 @@ describe('editor renderer: per-type pinned structure', () => {
       expect(ext.first, name).toBe(rootEl);
       expect(ext.last, name).toBe(rootEl);
     }
-    // Row-cell context too (allTypes: fn arg 0 → add row arg 1).
+    // Expr-cell context too (allTypes: fn arg 0 → expr cell 2).
     const nested = built('allTypes');
-    const nestedRoot = nested.elementByPath.get(pathKey([0, 1]))!;
+    const nestedRoot = nested.elementByPath.get(pathKey([0, 2]))!;
     expect(nestedRoot.localName).toBe('mroot');
     expect(nestedRoot.getAttribute('style')).toBe(ROOT_TRAILING_GAP);
   });
@@ -235,25 +240,35 @@ describe('editor renderer: per-type pinned structure', () => {
     expect(empty.math.querySelector('mspace')).toBeNull();
     const label2 = [...empty.math.querySelectorAll('mi')].find((m) => m.getAttribute('mathvariant') === 'normal')!;
     expect(label2.textContent).toBe('');
+    // a valueless unit renders the BARE label (no □ — Fix 1)
+    expect(shape(built('unitNullValue').math)).toBe('<math><mi>#mm</mi></math>');
   });
 
-  it('unit as a row arg → loose siblings inside the row mrow (no extra wrap)', () => {
-    expect(shape(built('unitInRow').math)).toBe(
+  it('unit as an expr cell → loose siblings inside the row mrow (no extra wrap)', () => {
+    expect(shape(built('unitInExpr').math)).toBe(
       '<math><mrow><mn>#50</mn><mspace></mspace><mi>#mm</mi><mo>#+</mo><mi>#a</mi></mrow></math>',
     );
   });
 
-  it('contract state shapes (rework session 1): implicit rows, bare cells, fences, empty mroot index', () => {
-    // Implicit multiply: NO separator glyphs; the row's own mrow only.
-    const i5x = built('implicitRow');
-    expect(shape(i5x.math)).toBe('<math><mrow><mn>#5</mn><mi>#x</mi></mrow></math>');
-    expect(i5x.separators.size).toBe(0);
+  it('assign → inline lhs = rhs mrow; an empty slot renders the standing □; the `=` mo is the assign-glyph click target', () => {
+    const r = built('assign');
+    expect(shape(r.math)).toBe('<math><mrow><mi>#x</mi><mo>#=</mo><mi>#□</mi></mrow></math>');
+    const eq = [...r.math.querySelectorAll('mo')].find((m) => m.textContent === '=')!;
+    expect(r.assignGlyphs.get(eq)).toEqual([]);
+  });
+
+  it('contract state shapes (v2): legal juxtaposition renders NO seam, an illegal pair renders the classed marker, dangling parens are glyph cells', () => {
+    // A legal juxtaposition (num-sym implicit product): plain glyph-less spacing.
+    const legal = built('juxtLegal');
+    expect(shape(legal.math)).toBe('<math><mrow><mn>#5</mn><mi>#x</mi></mrow></math>');
+    expect(legal.math.querySelector('.integral-seam')).toBeNull();
+    expect(legal.seamGaps.size).toBe(0);
     // OA-seam-family (2) seam: the classed mspace renders between the two
     // numbers — VISIBLY WIDE + RED (inline style), mirroring the string
-    // renderer's SEAM_MARKER bytes; explicit height/depth (rework 2b-1 —
-    // mspace defaults to height 0, which paints nothing for a background).
-    // It is also registered as the gap's click target.
-    const seam = built('implicitSeam');
+    // renderer's SEAM_MARKER bytes; explicit height/depth (mspace defaults to
+    // height 0, which paints nothing for a background). It is also registered
+    // as the gap's click target.
+    const seam = built('juxtSeam');
     expect(shape(seam.math)).toBe('<math><mrow><mn>#5</mn><mspace></mspace><mn>#3</mn></mrow></math>');
     const seamEl = seam.math.querySelector('mspace')!;
     expect(seamEl.getAttribute('class')).toBe('integral-seam');
@@ -262,21 +277,17 @@ describe('editor renderer: per-type pinned structure', () => {
     expect(seamEl.getAttribute('depth')).toBe('0.2em');
     expect(seamEl.getAttribute('style')).toBe('background:#c62828');
     expect(seam.seamGaps.get(seamEl)).toEqual({ path: [], index: 1 });
-    // a legal pair renders NO seam element at all (plain glyph-less spacing)
-    expect(built('implicitRow').math.querySelector('.integral-seam')).toBeNull();
-    expect(built('implicitRow').seamGaps.size).toBe(0);
-    // Bare rows: null cells emit NO placeholder element, but get caret anchors.
-    expect(shape(built('leadingNull').math)).toBe('<math><mrow><mo>#−</mo><mi>#x</mi></mrow></math>');
-    expect(built('leadingNull').placeholders.size).toBe(0);
-    expect(built('leadingNull').bareAnchors.get(caretKey({ kind: 'row', path: [], index: 0 }))).toBeDefined();
-    expect(shape(built('bareInterior').math)).toBe('<math><mrow><mi>#a</mi><mo>#+</mo><mo>#+</mo><mi>#b</mi></mrow></math>');
-    expect(shape(built('allNullRow').math)).toBe('<math><mrow><mo>#+</mo></mrow></math>');
-    expect(built('allNullRow').bareAnchors.size).toBe(2);
-    // Movable fences: open rows stand open; close tokens are fenced mo's.
-    expect(shape(built('groupNoClose').math)).toBe('<math><mrow><mo>#(</mo><mi>#a</mi><mo>#+</mo><mi>#b</mi></mrow></math>');
+    expect(seam.gapBySeam.get(`${pathKey([])}/1`)).toBe(seamEl);
+    // Dangling parens: an open row stands open; a close glyph cell is a fenced
+    // mo carrying its own uid AND a fence-map entry (cell path, side close).
+    expect(shape(built('danglingOpen').math)).toBe('<math><mrow><mo>#(</mo><mi>#a</mi><mo>#+</mo><mi>#b</mi></mrow></math>');
     expect(shape(built('fnNoClose').math)).toBe('<math><mrow><mi>#sin</mi><mo>#(</mo><mi>#x</mi></mrow></math>');
-    expect(shape(built('danglingFence').math)).toBe('<math><mrow><mi>#x</mi><mo>#+</mo><mo>#)</mo></mrow></math>');
-    expect(shape(built('displacedFence').math)).toBe(
+    expect(built('fnNoClose').fencesMissingClose.get(pathKey([]))!.localName).toBe('mrow');
+    const dc = built('danglingClose');
+    expect(shape(dc.math)).toBe('<math><mrow><mi>#x</mi><mo>#+</mo><mo>#)</mo></mrow></math>');
+    expect(dc.fenceByRef.get(fenceRefKey({ path: [2], side: 'close' }))!.textContent).toBe(')');
+    expect(dc.uidByPath.has(pathKey([2]))).toBe(true);
+    expect(shape(built('displacedParens').math)).toBe(
       '<math><mfrac><mrow><mo>#(</mo><mi>#a</mi><mo>#+</mo><mi>#b</mi></mrow><mrow><mn>#2</mn><mo>#+</mo><mo>#)</mo></mrow></mfrac></math>',
     );
     // mroot keeps its index slot (with placeholder) when the index is empty.
@@ -316,12 +327,12 @@ describe('editor renderer: one uid element per AST node, document-wide unique id
     const host = document.createElement('div');
     document.body.appendChild(host);
     const r1 = buildMathML(fromJSON(CORPUS.allTypes), document);
-    const r2 = buildMathML(fromJSON(CORPUS.opAdd3), document);
+    const r2 = buildMathML(fromJSON(CORPUS.exprAdd3), document);
     host.appendChild(r1.math);
     host.appendChild(r2.math);
     const ids = [...host.querySelectorAll('[id]')].map((e) => e.getAttribute('id')!);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids.length).toBe(countNodes((CORPUS.allTypes as { root: unknown }).root) + countNodes((CORPUS.opAdd3 as { root: unknown }).root));
+    expect(ids.length).toBe(countNodes((CORPUS.allTypes as { root: unknown }).root) + countNodes((CORPUS.exprAdd3 as { root: unknown }).root));
   });
 });
 

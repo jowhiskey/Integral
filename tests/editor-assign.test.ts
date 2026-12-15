@@ -18,12 +18,11 @@ afterEach(() => vi.restoreAllMocks());
 
 const num = (value: number): NodeJson => ({ type: 'num', value });
 const sym = (name: string): NodeJson => ({ type: 'sym', name });
-const add = (...args: (NodeJson | null)[]): NodeJson => ({ type: 'op', op: 'add', args });
 const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
 const asg = (lhs: NodeJson | null, rhs: NodeJson | null): NodeJson => ({ type: 'assign', lhs, rhs });
 const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
 const glyph = (g: string): NodeJson => ({ type: 'glyph', glyph: g }) as NodeJson;
-const env = (root: NodeJson | null): Envelope => ({ v: 1, root });
+const env = (root: NodeJson | null): Envelope => ({ v: 2, root });
 const j = (x: unknown): string => JSON.stringify(x);
 
 function make(envelope: unknown): { controller: EditorController; container: HTMLDivElement } {
@@ -112,17 +111,20 @@ describe('A5 — an armed dead-^ pending + `=` discards the pending (an exponent
   });
 
   it('Dead then `=` mid-formula: pending discarded, the root row splits at the caret', () => {
-    const { controller, container } = make(env(add(sym('a'), sym('b'))));
+    const { controller, container } = make(env(expr(sym('a'), glyph('+'), sym('b'))));
     controller.placeCaret({ kind: 'row', path: [], index: 1 });
     press(container, 'Dead');
     press(container, '=');
-    expect(j(controller.getEnvelope().root)).toBe(j(asg(sym('a'), sym('b'))));
+    // the expr splits at the caret: cells before it become the lhs expr, the
+    // rest (the + glyph included) the rhs expr
+    expect(j(controller.getEnvelope().root)).toBe(j(asg(expr(sym('a')), expr(glyph('+'), sym('b')))));
+    expect(controller.getState().caret).toEqual({ kind: 'row', path: ['rhs'], index: 0 });
   });
 });
 
 describe('render + click surface (A3, surface 7)', () => {
   it('DOM parity: the assign renders like the string renderer; □ placeholders + the glyph map', () => {
-    const root = fromJSON(env(asg(null, add(num(5), num(3)))));
+    const root = fromJSON(env(asg(null, expr(num(5), glyph('+'), num(3)))));
     const rendered = buildMathML(root, document);
     const parser = new DOMParser();
     const parsed = parser.parseFromString(toMathML(root), 'text/html');
@@ -196,11 +198,14 @@ describe('controller integration — `=` inside an assign slot is a silent no-op
     expect(j(controller.getEnvelope())).toBe(j(env(asg(sym('x'), num(5)))));
   });
 
-  it('BS at the rhs start through the DOM removes the glyph (A4)', () => {
+  it('BS at the rhs start through the DOM splices lhs+rhs cells into ONE expr (A4)', () => {
     const { controller, container } = make(env(asg(sym('x'), num(5))));
     controller.placeCaret({ kind: 'token', path: ['rhs'], index: 0 });
     press(container, 'Backspace');
-    expect(j(controller.getEnvelope().root)).toBe(j(sym('x5'))); // merge-table fusion
+    // A4 (2026-12-15 cutover): the assign dissolves — lhs+rhs cells splice into
+    // one expr, caret at the lhs cell count (no v1 merge-table fusion)
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('x'), num(5))));
+    expect(controller.getState().caret).toEqual({ kind: 'row', path: [], index: 1 });
     press(container, 'z', { ctrl: true });
     expect(j(controller.getEnvelope().root)).toBe(j(asg(sym('x'), num(5))));
   });

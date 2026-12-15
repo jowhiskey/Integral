@@ -16,7 +16,7 @@
 /** Export/storage format marker (schema-stable: parse rejects anything else). */
 export const LOG_FORMAT = 'integral-testlog';
 /** Schema version of the bug file + storage blob. */
-export const LOG_VERSION = 1;
+export const LOG_VERSION = 2; // v1 testlogs wiped at the 2026-12-15 envelope-v2 cutover (owner ruling: no v1 reader)
 
 /** A container-relative rect (baked at capture time from real layout). */
 export interface Rect {

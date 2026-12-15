@@ -1,16 +1,22 @@
 // @vitest-environment jsdom
 // Consolidated cleanup session (2026-11-10) — the DOM/overlay halves of the
-// banked fix list: OA-glyph-click-halves, the K-08 background-snap fix, the
-// interior-seam / after-structure paint rules, and OA-undo-burst through the
-// real keyboard path. Every pin names its rule ID at the site.
+// banked fix list, ported to the v2 expr-node AST (2026-12-15 rework): operator
+// glyphs are uid-carrying glyph CELLS (clicks land on the cell as a node caret;
+// only fn commas remain separator glyphs), paren glyph cells click to their
+// flanking row seams, and legal-pair seams paint midway between the two cells
+// (the gate-rendered seam marker carries illegal splits only). Surviving
+// rulings re-pinned on v2 seeds: OA-glyph-click-halves, the K-08
+// background-snap fix, the seam/after-structure paint rules, OA-unit-seam-paint,
+// and OA-undo-burst through the real keyboard path. Every pin names its rule
+// ID at the site.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { fromJSON, type Envelope } from '../src/ast/index.js';
+import { fromJSON, type Envelope, type ExprGlyph, type NodeJson } from '../src/ast/index.js';
 import { caretResolvesIn, type Caret, type Path } from '../src/engine/index.js';
 import { caretFromHit, hitFromMouseEvent, type ClickHit } from '../src/editor/click.js';
 import { AFTER_STRUCTURE_SHIFT_PX, caretAnchor, seamAnchorSpec } from '../src/editor/caret-overlay.js';
-import { isTypingToken, KEYMAP } from '../src/editor/keys.js';
+import { isTypingToken } from '../src/editor/keys.js';
 import { EditorController } from '../src/editor/controller.js';
 import { buildMathML, pathKey, type RenderedMath } from '../src/editor/mathml-dom.js';
 import { stubRects, type Rect, type RectStub } from './editor-support.js';
@@ -18,11 +24,13 @@ import { stubRects, type Rect, type RectStub } from './editor-support.js';
 afterEach(() => vi.restoreAllMocks());
 
 const j = (x: unknown): string => JSON.stringify(x);
-const sym = (name: string) => ({ type: 'sym', name }) as const;
-const num = (value: number) => ({ type: 'num', value }) as const;
-const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
-const glyph = (g: string) => ({ type: 'glyph', glyph: g }) as const;
-const unit = (value: unknown, u: string) => ({ type: 'unit', value, unit: u }) as const;
+const sym = (name: string): NodeJson => ({ type: 'sym', name });
+const num = (value: number): NodeJson => ({ type: 'num', value });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
+const glyph = (g: ExprGlyph): NodeJson => ({ type: 'glyph', glyph: g });
+const frac = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'frac', num: n, den: d });
+const fn = (name: string, ...args: (NodeJson | null)[]): NodeJson => ({ type: 'fn', name, args });
+const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
 const row = (index: number, path: Path = []): Caret => ({ kind: 'row', path, index });
 const node = (path: Path, side?: 'left' | 'right'): Caret => ({ kind: 'node', path, ...(side ? { side } : {}) });
 const tok = (path: Path, index: number): Caret => ({ kind: 'token', path, index });
@@ -33,10 +41,9 @@ interface Fixture {
   stub: RectStub;
   rendered: RenderedMath;
   el: (path: string) => Element;
-  sep: (i: number) => Element;
 }
 
-function fixture(envelope: unknown, byPath: Record<string, Rect>, byCaret: Record<string, Caret> = {}): Fixture {
+function fixture(envelope: unknown, byPath: Record<string, Rect>): Fixture {
   const container = document.createElement('div');
   container.id = 'cleanup';
   document.body.appendChild(container);
@@ -45,10 +52,6 @@ function fixture(envelope: unknown, byPath: Record<string, Rect>, byCaret: Recor
   const controller = new EditorController(container, { envelope });
   const rendered = controller.getRendered()!;
   stub.syncPath(rendered, byPath);
-  for (const [k, r] of Object.entries(byCaret)) {
-    const el = rendered.placeholderByCaret.get(k);
-    if (el) stub.set(el, r);
-  }
   controller.updateCaret();
   return {
     controller,
@@ -56,14 +59,9 @@ function fixture(envelope: unknown, byPath: Record<string, Rect>, byCaret: Recor
     stub,
     rendered,
     el: (path: string) => rendered.elementByPath.get(path)!,
-    sep: (i: number) => [...rendered.separators.keys()][i],
   };
 }
 
-const clickF = (el: Element, f: number): void => {
-  const r = el.getBoundingClientRect();
-  el.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: r.left + f * r.width }));
-};
 const click = (el: Element, clientX: number): void => {
   el.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX }));
 };
@@ -73,160 +71,156 @@ const press = (container: HTMLElement, key: string, mods: { ctrl?: boolean; shif
   );
 };
 
-// x + 1/2 + y: row [0,60); x [0,10); sep+ [10,15); mfrac [15,45); sep+ [45,50); y [50,60)
-const MID_FRAC = { v: 1, root: { type: 'op', op: 'add', args: [sym('x'), { type: 'frac', num: num(12), den: num(34) }, sym('y')] } };
+// x + 1/2 + y (v2): expr cells [0]=x [1]='+' [2]=frac [3]=y
+// row mrow [0,60); x [0,10); + [12,17); mfrac [20,50); y [55,65)
+const MID_FRAC: Envelope = { v: 2, root: expr(sym('x'), glyph('+'), frac(num(12), num(34)), sym('y')) };
 const MID_FRAC_LAYOUT: Record<string, Rect> = {
-  '[]': { left: 0, top: 0, width: 60, height: 20 },
+  '[]': { left: 0, top: 0, width: 65, height: 20 },
   '[0]': { left: 0, top: 0, width: 10, height: 10 },
-  '[1]': { left: 15, top: 0, width: 30, height: 20 },
-  '[2]': { left: 50, top: 0, width: 10, height: 10 },
+  '[1]': { left: 12, top: 5, width: 5, height: 10 },
+  '[2]': { left: 20, top: 0, width: 30, height: 20 },
+  '[3]': { left: 55, top: 0, width: 10, height: 10 },
 };
-const midFrac = (): Fixture => {
-  const f = fixture(MID_FRAC, MID_FRAC_LAYOUT);
-  f.stub.set(f.sep(0), { left: 10, top: 5, width: 5, height: 10 });
-  f.stub.set(f.sep(1), { left: 45, top: 5, width: 5, height: 10 });
-  return f;
-};
+const midFrac = (): Fixture => fixture(MID_FRAC, MID_FRAC_LAYOUT);
 
-// x + sin(a) + y: row [0,60); x [0,10); sep [10,15); fn mrow [15,50); head [15,22); open [22,26); arg a [26,36); close [36,40); sep [45,50); y [50,60)
-const MID_FN = { v: 1, root: { type: 'op', op: 'add', args: [sym('x'), { type: 'fn', name: 'sin', args: [sym('a')] }, sym('y')] } };
+// x + sin(a) + y (v2): expr cells [0]=x [1]='+' [2]=fn [3]=y
+// row mrow [0,60); x [0,10); + [10,15); fn mrow [15,50); y [50,60)
+const MID_FN: Envelope = { v: 2, root: expr(sym('x'), glyph('+'), fn('sin', sym('a')), sym('y')) };
 const MID_FN_LAYOUT: Record<string, Rect> = {
   '[]': { left: 0, top: 0, width: 60, height: 10 },
   '[0]': { left: 0, top: 0, width: 10, height: 10 },
-  '[1]': { left: 15, top: 0, width: 35, height: 10 },
-  '[1,0]': { left: 26, top: 0, width: 10, height: 10 },
-  '[2]': { left: 50, top: 0, width: 10, height: 10 },
+  '[1]': { left: 10, top: 0, width: 5, height: 10 },
+  '[2]': { left: 15, top: 0, width: 35, height: 10 },
+  '[3]': { left: 50, top: 0, width: 10, height: 10 },
 };
-const midFn = (): Fixture => {
-  const f = fixture(MID_FN, MID_FN_LAYOUT);
-  f.stub.set(f.sep(0), { left: 10, top: 0, width: 5, height: 10 });
-  f.stub.set(f.sep(1), { left: 45, top: 0, width: 5, height: 10 });
-  return f;
-};
+const midFn = (): Fixture => fixture(MID_FN, MID_FN_LAYOUT);
 
-describe('cleanup — OA-glyph-click-halves (ruled 2026-11-10): left half of an operator glyph → before the glyph; right half keeps the shared gap', () => {
-  it('pure resolver: separator hit halves', () => {
-    const env = MID_FRAC as unknown as Envelope;
-    // right half (>= 0.5): today’s behind-the-glyph shared gap
-    expect(caretFromHit(env, { kind: 'separator', path: [], index: 1, fraction: 0.5 })).toEqual(row(1));
-    expect(caretFromHit(env, { kind: 'separator', path: [], index: 1, fraction: 0.9 })).toEqual(row(1));
-    // left half (< 0.5): the position BEFORE the glyph — the left cell’s right edge (x’s in-token end)
-    expect(caretFromHit(env, { kind: 'separator', path: [], index: 1, fraction: 0.2 })).toEqual(tok([0], 1));
-    // the second glyph’s left half: before it is the FRACTION’s right flank (a mid-row structure edge)
-    expect(caretFromHit(env, { kind: 'separator', path: [], index: 2, fraction: 0.2 })).toEqual(node([1], 'right'));
-    // 2026-12-08 (rec-mxf2rocm-4): a token right cell collapses the behind-the-glyph gap to that token's offset 0 (the seam twin)
-    expect(caretFromHit(env, { kind: 'separator', path: [], index: 2, fraction: 0.8 })).toEqual(tok([2], 0));
-    // the unary lead glyph (index 0) has no left cell; its right cell is a token → the same twin collapse
-    const unEnv: Envelope = { v: 1, root: { type: 'op', op: 'unaryMinus', args: [sym('x')] } };
-    expect(caretFromHit(unEnv, { kind: 'separator', path: [], index: 0, fraction: 0.1 })).toEqual(tok([0], 0));
+describe('cleanup — OA-glyph-click-halves (ruled 2026-11-10; v2: glyph cells are uid nodes — an operator glyph click lands ON the cell, a paren glyph click maps to its flanking row seams, fn commas keep the separator halves)', () => {
+  it('pure resolver: an operator glyph cell node-hit lands on the glyph cell at BOTH halves; a paren glyph cell maps halves to the flanking seams', () => {
+    expect(caretFromHit(MID_FRAC, { kind: 'node', path: [1], fraction: 0.2 })).toEqual(node([1]));
+    expect(caretFromHit(MID_FRAC, { kind: 'node', path: [1], fraction: 0.8 })).toEqual(node([1]));
+    const penv: Envelope = { v: 2, root: expr(glyph('('), sym('a'), glyph(')')) };
+    expect(caretFromHit(penv, { kind: 'node', path: [0], fraction: 0.2 })).toEqual(row(0)); // left half → the gap before `(`
+    expect(caretFromHit(penv, { kind: 'node', path: [0], fraction: 0.8 })).toEqual(row(1)); // right half → after `(`
+    expect(caretFromHit(penv, { kind: 'node', path: [2], fraction: 0.2 })).toEqual(row(2)); // before `)`
+    expect(caretFromHit(penv, { kind: 'node', path: [2], fraction: 0.8 })).toEqual(row(3)); // after `)`
   });
 
-  it('the before-glyph positions are existing restable+insertable states (no new caret kind)', () => {
-    const env = MID_FRAC as unknown as Envelope;
-    for (const c of [tok([0], 1), node([1], 'right')]) {
-      expect(caretResolvesIn(env, c)).toBe(true); // OA-glyph-click-halves — additive station extension only
+  it('pure resolver: the surviving separator (an fn comma) keeps the halves — left half before the glyph (the left arg’s in-token end), right half the right token’s offset-0 twin', () => {
+    const fnEnv: Envelope = { v: 2, root: fn('f', sym('a'), sym('b')) };
+    expect(caretFromHit(fnEnv, { kind: 'separator', path: [], index: 1, fraction: 0.2 })).toEqual(tok([0], 1));
+    expect(caretFromHit(fnEnv, { kind: 'separator', path: [], index: 1, fraction: 0.5 })).toEqual(tok([1], 0)); // rec-mxf2rocm-4 twin
+    expect(caretFromHit(fnEnv, { kind: 'separator', path: [], index: 1, fraction: 0.9 })).toEqual(tok([1], 0));
+  });
+
+  it('the glyph-cell node caret is an existing restable+insertable state (no new caret kind)', () => {
+    for (const c of [node([1]), row(1), tok([0], 1)]) {
+      expect(caretResolvesIn(MID_FRAC, c)).toBe(true);
     }
   });
 
-  it('through the real click path: clicking the left half of the first `+` lands before it; the right half keeps the gap', () => {
+  it('through the real click path: clicking either half of the `+` glyph cell lands ON the glyph cell', () => {
     const f = midFrac();
     f.container.focus();
-    clickF(f.sep(0), 0.2); // left half of the `+`
-    expect(f.controller.getState().caret).toEqual(tok([0], 1)); // OA-glyph-click-halves: before the glyph = x’s in-token end
-    // re-grab the separator from the CURRENT render after any rebuild
-    const sepNow = () => [...f.controller.getRendered()!.separators.keys()][0];
-    clickF(sepNow(), 0.8); // right half
-    expect(f.controller.getState().caret).toEqual(row(1)); // the shared gap behind the glyph (N2 corollary)
-    clickF(sepNow(), 0.2);
+    click(f.el('[1]'), 13); // fraction 0.2 of [12,17)
+    expect(f.controller.getState().caret).toEqual(node([1]));
+    click(f.el('[1]'), 16); // fraction 0.8
+    expect(f.controller.getState().caret).toEqual(node([1]));
+    // a token cell still clicks character-wise (C1): x’s right half → its in-token end
+    click(f.el('[0]'), 9);
     expect(f.controller.getState().caret).toEqual(tok([0], 1));
   });
 });
 
 describe('cleanup — K-08 fix (4b-2 (v)): a background click near a glyph snaps to the NEAREST element, not the formula-wide 50/50 split', () => {
-  it('clicking the background just left of sin in x + sin(a) + y resolves at the fn’s left zone — typing inserts before the fn', () => {
+  it('clicking the background in the `+` glyph’s span resolves ON the glyph cell — typing after it inserts there, not at the formula start', () => {
     const f = midFn();
     f.container.focus();
-    const math = f.rendered.math;
     f.stub.setMath({ left: 0, top: 0, width: 60, height: 10 });
-    click(math, 14); // in the `+` glyph’s span [10,15) — just left of the fn
-    expect(f.controller.getState().caret).toEqual(row(1)); // the shared gap before the fn (the sep’s right half) — NOT the formula start (K-08)
+    click(f.rendered.math, 14); // in the `+` glyph cell’s span [10,15) — nearest element wins (K-08)
+    expect(f.controller.getState().caret).toEqual(node([1])); // the glyph cell, NOT the formula start
     press(f.container, 'q');
-    // the letter glues into the left-adjacent symbol at the gap (the standing N2 seam rule) — the caret
-    // was at the gap before the fn, and typing behaves from there (previously the click landed at row [] #0)
+    // typing at the glyph cell’s node caret splices a fresh sym cell after the glyph (chunk 6: the node caret types into the flat row)
     expect(j(f.controller.getEnvelope().root)).toBe(
-      j({ type: 'op', op: 'add', args: [{ type: 'sym', name: 'xq' }, { type: 'fn', name: 'sin', args: [sym('a')] }, sym('y')] }),
+      j(expr(sym('x'), glyph('+'), sym('q'), fn('sin', sym('a')), sym('y'))),
     );
-    expect(f.controller.getState().caret).toEqual(row(1)); // the seam survives the glue (directly after the grown token’s gap)
-    // re-sync the stubbed rects onto the rebuilt render (and re-grab the math
-    // element — the rebuild replaceChild’d it), then click the fn’s left edge zone
-    f.stub.syncPath(f.controller.getRendered()!, MID_FN_LAYOUT);
+    expect(f.controller.getState().caret).toEqual(tok([2], 1));
+  });
+
+  it('clicking the background just left of the fn resolves at the fn’s left zone — the row seam before it', () => {
+    const f = midFn();
+    f.container.focus();
     f.stub.setMath({ left: 0, top: 0, width: 60, height: 10 });
-    click(f.controller.getRendered()!.math, 16); // inside the fn mrow’s left edge zone
-    expect(f.controller.getState().caret).toEqual(node([1], 'left')); // the head’s left-edge zone → the flank
+    click(f.rendered.math, 16); // inside the fn mrow’s left edge zone [15,50)
+    expect(f.controller.getState().caret).toEqual(row(2)); // the seam before the fn cell
+    press(f.container, 'q');
+    expect(j(f.controller.getEnvelope().root)).toBe(
+      j(expr(sym('x'), glyph('+'), sym('q'), fn('sin', sym('a')), sym('y'))),
+    ); // typing inserted before the fn
+    expect(f.controller.getState().caret).toEqual(tok([2], 1));
   });
 
   it('the pure none-hit keeps the canonical border stations (row-start twin collapsed) and the middle dive', () => {
-    const env = MID_FN as unknown as Envelope;
-    expect(caretFromHit(env, { kind: 'none', fraction: 0.04 })).toEqual(tok([0], 0)); // the canonical start (rowEndStation), not the raw row([],0) twin
-    expect(caretFromHit(env, { kind: 'none', fraction: 0.96 })).toEqual(tok([2], 1)); // the canonical end
-    expect(caretFromHit(env, { kind: 'none', fraction: 0.5 })).toEqual(tok([2], 1)); // middle-right: enter-from-side dive
+    expect(caretFromHit(MID_FN, { kind: 'none', fraction: 0.04 })).toEqual(tok([0], 0)); // the canonical start (rowEndStation), not the raw row([],0) twin
+    expect(caretFromHit(MID_FN, { kind: 'none', fraction: 0.96 })).toEqual(tok([3], 1)); // the canonical end
+    expect(caretFromHit(MID_FN, { kind: 'none', fraction: 0.5 })).toEqual(tok([3], 1)); // middle-right: enter-from-side dive
   });
 });
 
-describe('cleanup — paint rules: K-07/M-15 #5 interior seam anchors at the separator glyph; OA-after-structure-shift on the after-station', () => {
-  it('seamAnchorSpec: an interior row seam with a glyph on its left anchors at the separator (never the following cell’s extent)', () => {
-    const env = MID_FRAC as unknown as Envelope;
-    expect(seamAnchorSpec(env, row(1))).toEqual({ kind: 'separator', rowPath: [], index: 1 }); // K-07 / 4b-2 amendment
-    expect(seamAnchorSpec(env, row(2))).toEqual({ kind: 'separator', rowPath: [], index: 2 }); // M-15 #5
-    expect(seamAnchorSpec(env, row(0))).toEqual({ kind: 'element', path: [0] }); // the row start keeps the current element
-    expect(seamAnchorSpec(env, row(3))).toEqual({ kind: 'element', path: [2] }); // the end seam rides the last cell
+describe('cleanup — paint rules (v2): legal-pair seams paint MIDWAY between the two cells at the left cell’s height; the end seam rides the last cell; OA-after-structure-shift on the after-station', () => {
+  it('seamAnchorSpec on an expr row: interior seams anchor at the addressed cell (the glyph cell itself in a glyph zone); the end seam rides the last cell', () => {
+    expect(seamAnchorSpec(MID_FRAC, row(0))).toEqual({ kind: 'element', path: [0] });
+    expect(seamAnchorSpec(MID_FRAC, row(1))).toEqual({ kind: 'element', path: [1] }); // the `+` glyph cell
+    expect(seamAnchorSpec(MID_FRAC, row(2))).toEqual({ kind: 'element', path: [2] }); // M-15 #5 v2: the frac cell itself
+    expect(seamAnchorSpec(MID_FRAC, row(3))).toEqual({ kind: 'element', path: [3] });
+    expect(seamAnchorSpec(MID_FRAC, row(4))).toEqual({ kind: 'element', path: [3] }); // the end seam rides the last cell
+    // a structure flank’s spec: left side reads as the separator seam index, right side rides the structure
+    expect(seamAnchorSpec(MID_FRAC, node([2], 'left'))).toEqual({ kind: 'separator', rowPath: [], index: 2 });
+    expect(seamAnchorSpec(MID_FRAC, node([2], 'right'))).toEqual({ kind: 'element', path: [2] });
   });
 
-  it('caretAnchor: the interior seam paints at the glyph’s right edge with the glyph’s height (not the fraction’s full height)', () => {
+  it('caretAnchor: a legal-pair row seam paints MIDWAY between the two cells at the LEFT cell’s height (glyphs never seam — x|+ and +|1/2 are legal pairs)', () => {
     const f = midFrac();
-    const env = MID_FRAC as unknown as Envelope;
-    const a = caretAnchor(env, row(1), f.rendered)!;
-    expect(a.x).toBe(15); // the `+` glyph’s right edge (M-15 #5 — not the mfrac’s left edge at 15... the glyph edge wins)
-    expect(a.height).toBe(10); // the glyph’s text height — not the fraction’s 20 (K-07)
-    expect(a.y).toBe(5);
-    // the row start keeps the current element’s extent
-    const a0 = caretAnchor(env, row(0), f.rendered)!;
-    expect(a0.x).toBe(0);
-    expect(a0.height).toBe(10); // x’s height
+    expect(caretAnchor(MID_FRAC, row(0), f.rendered)).toEqual({ x: 0, y: 0, height: 10 }); // the row start: x’s left edge
+    expect(caretAnchor(MID_FRAC, row(1), f.rendered)).toEqual({ x: 11, y: 0, height: 10 }); // midway (10+12)/2, x’s height — not the frac’s 20
+    expect(caretAnchor(MID_FRAC, row(2), f.rendered)).toEqual({ x: 18.5, y: 5, height: 10 }); // midway (17+20)/2 at the glyph’s height
+    expect(caretAnchor(MID_FRAC, row(3), f.rendered)).toEqual({ x: 52.5, y: 0, height: 20 }); // midway (50+55)/2, the frac’s full height
+    expect(caretAnchor(MID_FRAC, row(4), f.rendered)).toEqual({ x: 65, y: 0, height: 10 }); // the end seam: y’s right edge
+    // the token twins of a legal-pair seam paint at the same midway x
+    expect(caretAnchor(MID_FRAC, tok([0], 1), f.rendered)).toEqual({ x: 11, y: 0, height: 10 });
+    // a node caret ON the glyph cell anchors at the glyph’s own extent
+    expect(caretAnchor(MID_FRAC, node([1]), f.rendered)).toEqual({ x: 12, y: 5, height: 10 });
   });
 
   it('caretAnchor: the after-structure station paints with the small right shift (OA-after-structure-shift, M-18)', () => {
     const f = midFrac();
-    const env = MID_FRAC as unknown as Envelope;
-    const a = caretAnchor(env, node([1], 'right'), f.rendered)!;
-    expect(a.x).toBe(45 + AFTER_STRUCTURE_SHIFT_PX); // the mfrac extent’s right edge + the ruled shift
+    const a = caretAnchor(MID_FRAC, node([2], 'right'), f.rendered)!;
+    expect(a.x).toBe(50 + AFTER_STRUCTURE_SHIFT_PX); // the mfrac extent’s right edge + the ruled shift
     expect(a.height).toBe(20); // the structure’s own full height (the right flank rides the structure)
     // the radicand-end vs after-structure pair at a root (M-18’s shape) shares the x — the shift separates them
-    const m18 = { v: 1, root: { type: 'op', op: 'add', args: [sym('x'), { type: 'root', radicand: sym('a'), mroot: true } as never] } };
+    const m18: Envelope = { v: 2, root: expr(sym('x'), { type: 'root', radicand: sym('a'), mroot: true } as never) };
     const g = fixture(m18, { '[]': { left: 0, top: 0, width: 40, height: 20 }, '[0]': { left: 0, top: 0, width: 10, height: 10 }, '[1]': { left: 15, top: 0, width: 25, height: 20 } });
-    const env18 = m18 as unknown as Envelope;
-    const after = caretAnchor(env18, node([1], 'right'), g.rendered)!;
+    const after = caretAnchor(m18, node([1], 'right'), g.rendered)!;
     expect(after.x).toBe(40 + AFTER_STRUCTURE_SHIFT_PX);
   });
 
   it('OA-unit-seam-paint (I-22, ruled live 2026-11-10): the unit-seam caret paints MID-WAY between value and label — both seam states, incl. after digit growth at the seam', () => {
-    const U = { v: 1, root: { type: 'unit', value: num(50), unit: 'mm' } };
+    const U: Envelope = { v: 2, root: unit(num(50), 'mm') };
     const f = fixture(U, {
       '["value"]': { left: 100, top: 50, width: 10, height: 10 }, // value mn: 100..110
       '[]': { left: 114, top: 50, width: 6, height: 10 }, // label mi: 114..120 (the mspace gap is 110..114)
     });
-    const env = U as unknown as Envelope;
     // the seam (label@0) and its twin (the value's end) BOTH paint at the
     // midway x = (110 + 114) / 2 = 112 — not snug at either side
-    expect(caretAnchor(env, tok([], 0), f.rendered)).toEqual({ x: 112, y: 50, height: 10 });
-    expect(caretAnchor(env, tok(['value'], 2), f.rendered)).toEqual({ x: 112, y: 50, height: 10 });
+    expect(caretAnchor(U, tok([], 0), f.rendered)).toEqual({ x: 112, y: 50, height: 10 });
+    expect(caretAnchor(U, tok(['value'], 2), f.rendered)).toEqual({ x: 112, y: 50, height: 10 });
     // label interiors still interpolate within the label element (S-104)
-    expect(caretAnchor(env, tok([], 1), f.rendered)).toEqual({ x: 117, y: 50, height: 10 });
-    expect(caretAnchor(env, tok([], 2), f.rendered)).toEqual({ x: 120, y: 50, height: 10 });
-    // through the real keyboard path: a digit typed at the seam lands at the
-    // value's end — the seam's twin state paints midway too (consistent)
+    expect(caretAnchor(U, tok([], 1), f.rendered)).toEqual({ x: 117, y: 50, height: 10 });
+    expect(caretAnchor(U, tok([], 2), f.rendered)).toEqual({ x: 120, y: 50, height: 10 });
+    // through the real keyboard path: a digit typed at the seam (the value’s end
+    // station) grows the value — the seam’s twin state paints midway too
     f.container.focus();
-    f.controller.placeCaret(tok([], 0));
+    f.controller.placeCaret(tok(['value'], 2));
     press(f.container, '5');
     expect(f.controller.getState().caret).toEqual(tok(['value'], 3)); // OA-unit-single-seam: the value channel
     f.stub.syncPath(f.controller.getRendered()!, {
@@ -255,7 +249,7 @@ describe('cleanup — OA-undo-burst (ruled 2026-11-10): every operator press is 
   });
 
   it('through the keyboard path: `a++b` is FOUR units ([a],[+],[+],[b]) — consecutive operators never coalesce', () => {
-    const f = fixture({ v: 1, root: null }, {});
+    const f = fixture({ v: 2, root: null }, {});
     f.container.focus();
     for (const ch of ['a', '+', '+', 'b']) press(f.container, ch);
     expect(f.controller.getState().log.map((e) => e.ops.length)).toEqual([1, 1, 1, 1]); // OA-undo-burst
@@ -277,7 +271,7 @@ describe('cleanup — OA-undo-burst (ruled 2026-11-10): every operator press is 
   });
 
   it('`50mm` + `+` keeps the [2,3,1] trace (the pair-birth split + the settle joined into the mm run + the operator unit) — OA-undo-burst re-pin', () => {
-    const f = fixture({ v: 1, root: null }, {});
+    const f = fixture({ v: 2, root: null }, {});
     f.container.focus();
     for (const ch of ['5', '0', 'm', 'm']) press(f.container, ch);
     press(f.container, '+');
@@ -287,19 +281,29 @@ describe('cleanup — OA-undo-burst (ruled 2026-11-10): every operator press is 
   });
 });
 
-describe('cleanup — hitFromMouseEvent carries the separator fraction (OA-glyph-click-halves plumbing)', () => {
-  it('a raw separator event maps to a separator hit WITH the click fraction', () => {
-    const f = midFrac();
-    const rendered = buildMathML(fromJSON(MID_FRAC), document);
-    f.stub.syncPath(rendered, MID_FRAC_LAYOUT);
-    f.stub.set([...rendered.separators.keys()][0], { left: 10, top: 5, width: 5, height: 10 });
-    const sep = [...rendered.separators.keys()][0];
+describe('cleanup — hitFromMouseEvent carries the click fraction (the halves plumbing)', () => {
+  it('a raw fn-comma separator event maps to a separator hit WITH the click fraction; an expr glyph cell maps to a node hit WITH its fraction', () => {
+    const stub = stubRects();
+    // the surviving separator: an fn comma
+    const fnRendered = buildMathML(fromJSON({ v: 2, root: fn('f', sym('a'), sym('b')) }), document);
+    document.body.appendChild(fnRendered.math);
+    const sep = [...fnRendered.separators.keys()][0];
+    stub.set(sep, { left: 10, top: 0, width: 5, height: 10 });
     const ev = { target: sep, clientX: 11 } as unknown as MouseEvent;
-    const hit = hitFromMouseEvent(ev, rendered) as Extract<ClickHit, { kind: 'separator' }>;
+    const hit = hitFromMouseEvent(ev, fnRendered) as Extract<ClickHit, { kind: 'separator' }>;
     expect(hit.kind).toBe('separator');
     expect(hit.index).toBe(1);
     expect(hit.fraction).toBeCloseTo(0.2); // (11-10)/5
-    // and the resolver maps the left half to before-the-glyph
-    expect(caretFromHit(MID_FRAC as unknown as Envelope, hit)).toEqual(tok([0], 1));
+    // and the resolver maps the left half to before-the-comma (the left arg’s in-token end)
+    expect(caretFromHit({ v: 2, root: fn('f', sym('a'), sym('b')) }, hit)).toEqual(tok([0], 1));
+    // an expr glyph cell carries its own uid → a node hit with the click fraction
+    const rendered = buildMathML(fromJSON(MID_FRAC), document);
+    document.body.appendChild(rendered.math);
+    stub.syncPath(rendered, MID_FRAC_LAYOUT);
+    const gEl = rendered.elementByPath.get(pathKey([1]))!;
+    const gHit = hitFromMouseEvent({ target: gEl, clientX: 13 } as unknown as MouseEvent, rendered) as Extract<ClickHit, { kind: 'node' }>;
+    expect(gHit.kind).toBe('node');
+    expect(gHit.path).toEqual([1]);
+    expect(gHit.fraction).toBeCloseTo(0.2); // (13-12)/5
   });
 });

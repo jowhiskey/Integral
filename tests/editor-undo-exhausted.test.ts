@@ -21,10 +21,12 @@ afterEach(() => vi.restoreAllMocks());
 
 const num = (value: number) => ({ type: 'num', value }) as const;
 const sym = (name: string) => ({ type: 'sym', name }) as const;
-const SEED_A = { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b')] } };
+const glyph = (g: string) => ({ type: 'glyph', glyph: g }) as const;
+const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
+const SEED_A = { v: 2, root: expr(sym('a'), glyph('+'), sym('b')) };
 
 /** One insert at the root row's end — one undo unit per controller.apply. */
-const rowEnd = (node: NodeJson): Op => ({ op: 'insert', node, at: { at: 'row', path: [], index: 2 } });
+const rowEnd = (node: NodeJson): Op => ({ op: 'insert', node, at: { at: 'row', path: [], index: 3 } });
 
 function make(options: Omit<EditorControllerOptions, 'envelope'> = {}): { controller: EditorController; container: HTMLDivElement } {
   const container = document.createElement('div');
@@ -103,7 +105,7 @@ describe('onUndoExhausted: the emptying edge', () => {
     const { controller } = make({ onUndoExhausted });
     controller.apply(rowEnd(num(7)));
     expect(controller.getState().log.length).toBe(1);
-    controller.reset({ v: 1, root: null });
+    controller.reset({ v: 2, root: null });
     expect(controller.getState().log.length).toBe(0);
     expect(onUndoExhausted).not.toHaveBeenCalled();
   });
@@ -135,6 +137,6 @@ describe('onUndoExhausted: the emptying edge', () => {
     controller.apply(rowEnd(num(7)));
     controller.undo();
     expect(logLenAtFire).toBe(0);
-    expect(envelopeAtFire).toBe(JSON.stringify({ v: 1, root: SEED_A.root })); // the pre-insert content
+    expect(envelopeAtFire).toBe(JSON.stringify({ v: 2, root: SEED_A.root })); // the pre-insert content
   });
 });

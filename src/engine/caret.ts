@@ -3,15 +3,16 @@
 // The spec owns the representation decision: "Caret = path into the tree
 // (node + index), owned by the editing engine; no UIDs, no caret state in
 // JSON." A path is a list of steps from the root — a numeric step indexes an
-// n-ary args row (op/fn), a string step names a fixed-arity slot by its JSON
-// field name. Everything here works on the JSON envelope (NodeJson), not on
-// node class instances: the reducer transforms envelopes and validates here,
-// so no second tree-walking implementation ever duplicates fromJSON's parse.
+// args row (fn args, or an expr's cells), a string step names a fixed-arity
+// slot by its JSON field name. Everything here works on the JSON envelope
+// (NodeJson), not on node class instances: the reducer transforms envelopes
+// and validates here, so no second tree-walking implementation ever
+// duplicates fromJSON's parse.
 
 import type { Envelope, NodeJson } from '../ast/json.js';
 
 /** Fixed-arity child slots by their JSON field name. */
-export type SlotName = 'child' | 'num' | 'den' | 'base' | 'exp' | 'radicand' | 'index' | 'value' | 'lhs' | 'rhs';
+export type SlotName = 'num' | 'den' | 'base' | 'exp' | 'radicand' | 'index' | 'value' | 'lhs' | 'rhs';
 
 /** One step down the tree: an args-row index (number) or a slot name (string). */
 export type Step = number | SlotName;
@@ -24,20 +25,16 @@ export type Path = readonly Step[];
 const SLOTS: Readonly<Record<NodeJson['type'], readonly SlotName[]>> = {
   num: [],
   sym: [],
-  op: [],
   fn: [],
-  group: ['child'],
   frac: ['num', 'den'],
   pow: ['base', 'exp'],
   root: ['radicand', 'index'],
   sub: [],
   unit: ['value'],
-  fence: [], // a close-fence glyph token is a leaf (session 1, additive)
   // assign (2026-11-11, the `=` key): lhs/rhs slots, each any single node or null
   assign: ['lhs', 'rhs'],
   // expr/glyph (2026-12-15 rework): an expr's cells are addressed by numeric
-  // steps (like an args row — chunk 2 makes it a row container), so it owns
-  // no named slots; a glyph cell is a leaf.
+  // steps (like an args row), so it owns no named slots; a glyph cell is a leaf.
   expr: [],
   glyph: [],
 };
@@ -60,9 +57,9 @@ const SLOTS: Readonly<Record<NodeJson['type'], readonly SlotName[]>> = {
  *               glyph zones and slot/root boundaries (4a's lone-root
  *               border ruling); never serialized.
  * - `slot`    — in an empty fixed slot of the node at `path`.
- * - `row`     — insertion point into a row (op/fn args, or an expr's cells):
+ * - `row`     — insertion point into a row (fn args, or an expr's cells):
  *               index 0..row.length (row.length = after the last cell). A
- *               null entry in an op/fn row is not addressed by this — it is
+ *               null entry in an fn row is not addressed by this — it is
  *               an empty slot like any other, addressed structurally by
  *               index when an op targets it. Expr cells are never null.
  * - `token`   — inside a text-like token: on the node at `path`, at character
@@ -198,15 +195,15 @@ export function setSlot(node: NodeJson, slot: SlotName, content: NodeJson | null
   (node as JsonRecord)[slot] = content;
 }
 
-/** True iff the node is an n-ary row container (op, fn — and expr, whose
+/** True iff the node is an n-ary row container (fn args — and expr, whose
  *  flat cells are addressed by numeric steps exactly like an args row;
  *  2026-12-15 rework, chunk 2). */
 export function isRowNode(node: NodeJson): boolean {
-  return node.type === 'op' || node.type === 'fn' || node.type === 'expr';
+  return node.type === 'fn' || node.type === 'expr';
 }
 
 /** The child row of a row container, as a mutable array (working copy):
- *  an op/fn's `args`, an expr's `cells` (never null entries there — expr
+ *  an fn's `args`, an expr's `cells` (never null entries there — expr
  *  cells are never empty slots, so a `fill` position always rejects). */
 export function rowArgs(node: NodeJson): (NodeJson | null)[] {
   const args = node.type === 'expr' ? (node as JsonRecord).cells : (node as JsonRecord).args;
@@ -247,14 +244,14 @@ export function caretResolvesIn(env: Envelope, caret: Caret): boolean {
       const node = nodeAt(env, caret.path);
       if (node === null) return false;
       // The additive border side (4a, extended in 4b-1): guarded to whole
-      // containers — group/fn (fenced) + frac/pow/root (fenceless 2D) +
+      // containers — fn (fenced) + frac/pow/root (fenceless 2D) +
       // `sub` (rework 4b-1, OA-flank-stations: a mid-row subscript's edges
       // are ruled flank stations; a lone sub never PRODUCES one, so the
       // 4a lone-root behavior stands). Tokens and rows are addressed
       // in-token / by their own seams.
       if (caret.side !== undefined) {
         const t = node.type;
-        return t === 'group' || t === 'fn' || t === 'frac' || t === 'pow' || t === 'root' || t === 'sub';
+        return t === 'fn' || t === 'frac' || t === 'pow' || t === 'root' || t === 'sub';
       }
       return true;
     }

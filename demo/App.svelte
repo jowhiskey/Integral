@@ -334,7 +334,7 @@
   onMount(() => {
     if (!caseContainer) return;
     controller = new EditorController(caseContainer, {
-      envelope: { v: 1, root: null },
+      envelope: { v: 2, root: null },
       contextual: DEMO_CONTEXTUAL,
       onStateChange: refresh,
     });
@@ -355,7 +355,7 @@
       setTimeout(() => {
         if (inspectingNow) return;
         const active = container.ownerDocument.activeElement;
-        if (active instanceof Node && loggerCol !== undefined && loggerCol.contains(active)) return;
+        if (active instanceof Node && loggerCol != null && loggerCol.contains(active)) return;
         const ctl = controller;
         if (!ctl) return;
         const committed = ctl.commit();

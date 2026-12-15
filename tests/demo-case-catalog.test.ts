@@ -85,7 +85,7 @@ describe('demo case catalog — structure and hygiene', () => {
 
   it('the globally FIRST case is the empty starting point (empty formula, caret at start)', () => {
     expect(CASES[0].id).toBe('E-01');
-    expect(CASES[0].envelope).toEqual({ v: 1, root: null });
+    expect(CASES[0].envelope).toEqual({ v: 2, root: null });
     expect(CASES[0].caret).toEqual({ kind: 'empty' });
   });
 });

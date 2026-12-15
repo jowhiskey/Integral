@@ -3,8 +3,8 @@
 // layer as one node, parsed by mathjs at projection time with structure cells
 // spliced as `_i<n>` placeholders. Pins the 13/13 recon-spike parity set, the
 // pairwise seam gate, the fromJSON boundary rules (glyph/cell/sym restrictions,
-// budgets, pow-base wrap), isEvaluable, and the plain-<mrow> MathML. Old v1
-// nodes are untouched and still compile/evaluate.
+// budgets, pow-base wrap), isEvaluable, and the plain-<mrow> MathML. The v1
+// op/group/fence tags and the v1 envelope are rejected outright (no v1 reader).
 
 import { describe, expect, it } from 'vitest';
 import { parse } from 'mathjs';
@@ -46,7 +46,7 @@ const frac = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'fra
 const pow = (b: NodeJson | null, e: NodeJson | null): NodeJson => ({ type: 'pow', base: b, exp: e });
 const fn = (name: string, ...args: NodeJson[]): NodeJson => ({ type: 'fn', name, args });
 const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
-const env = (root: NodeJson | null): Envelope => ({ v: 1, root });
+const env = (root: NodeJson | null): Envelope => ({ v: 2, root });
 const load = (root: NodeJson): MathNode => fromJSON(env(root)) as MathNode;
 const evalOf = (node: MathNode): unknown => node.toMathNode().evaluate();
 const evalIn = (node: MathNode, scope: Record<string, number>): unknown => {
@@ -172,14 +172,16 @@ describe('fromJSON boundary (expr cells, sym names, budgets, pow-base rule)', ()
     expect(() => fromJSON(env(expr(glyph('^' as ExprGlyph))))).toThrow(/not a flat glyph/);
   });
 
-  it('op/group/fence/expr/assign are not legal expr cells; null cells reject', () => {
-    for (const bad of [
+  it('v1 op/group/fence tags reject anywhere (unknown type tag); expr/assign are not legal expr cells; null cells reject', () => {
+    for (const dead of [
       { type: 'op', op: 'add', args: [num(1), num(2)] },
       { type: 'group', parens: 'always', child: num(1) },
       { type: 'fence', side: 'close' },
-      expr(num(1)),
-      { type: 'assign', lhs: sym('x'), rhs: num(1) },
-    ] as NodeJson[]) {
+    ] as unknown as NodeJson[]) {
+      expect(() => fromJSON(env(dead))).toThrow(/unknown type tag/); // rejected at the root too
+      expect(() => fromJSON(env(expr(num(1), dead)))).toThrow(/unknown type tag/);
+    }
+    for (const bad of [expr(num(1)), { type: 'assign', lhs: sym('x'), rhs: num(1) }] as NodeJson[]) {
       expect(() => fromJSON(env(expr(num(1), bad)))).toThrow(/not legal as an expr cell/);
     }
     expect(() => fromJSON(env({ type: 'expr', cells: [num(1), null] }))).toThrow(/must not be null/);
@@ -192,7 +194,7 @@ describe('fromJSON boundary (expr cells, sym names, budgets, pow-base rule)', ()
     expect(() => fromJSON(env(expr(sym('_i0'))))).toThrow(/not a legal expr symbol name/);
     // nested inside a structure cell of an expr — the reservation must hold there too
     expect(() => fromJSON(env(expr(frac(sym('_i0'), num(2)))))).toThrow(/not a legal expr symbol name/);
-    // outside exprs the v1 sym gate is unchanged (old nodes untouched)
+    // outside exprs the plain sym gate is unchanged (no flat identifier pattern there)
     expect(() => fromJSON(env(sym('a<b&c')))).not.toThrow();
   });
 
@@ -216,10 +218,11 @@ describe('fromJSON boundary (expr cells, sym names, budgets, pow-base rule)', ()
     expect(toJSON(fromJSON(e))).toEqual(e);
   });
 
-  it('old v1 shapes are untouched and still evaluate', () => {
-    const node = load({ type: 'op', op: 'add', args: [num(1), num(2)] });
-    expect(evalOf(node)).toBe(3);
-    expect(isEvaluable(node)).toBe(true);
+  it('v1 envelope and v1 node tags are rejected at the boundary (no v1 reader, no migration)', () => {
+    expect(() => fromJSON({ v: 1, root: num(1) } as unknown as Envelope)).toThrow(ValidationError);
+    expect(() => fromJSON({ v: 1, root: num(1) } as unknown as Envelope)).toThrow(/unsupported envelope version/);
+    expect(() => fromJSON(env({ type: 'op', op: 'add', args: [num(1), num(2)] } as unknown as NodeJson))).toThrow(/unknown type tag/);
+    expect(() => fromJSON(env({ type: 'fence', side: 'close' } as unknown as NodeJson))).toThrow(/unknown type tag/);
   });
 });
 

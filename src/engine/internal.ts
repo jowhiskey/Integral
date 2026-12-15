@@ -15,37 +15,6 @@ import type { Position } from './ops.js';
 export const samePath = (a: Path, b: Path): boolean =>
   a.length === b.length && a.every((step, i) => step === b[i]);
 
-// ——— row predicates ———
-
-/** True iff the node is a glyph-less (implicit) multiply row. */
-export const isImplicitRow = (node: NodeJson): boolean =>
-  node.type === 'op' && (node as { implicit?: boolean }).implicit === true;
-
-/** Envelope-level mirror of the AST's `implicitPairLegal` (src/ast/nodes.ts):
- *  the same predicate the gate and the fold share — left num|group, right
- *  non-num — for the engine's JSON-level seam consumption (OA-seam-family). */
-export const pairLegalJson = (left: NodeJson, right: NodeJson): boolean =>
-  (left.type === 'num' || left.type === 'group') && right.type !== 'num';
-
-/** The visually adjacent content of the node at `from` on `side` — op rows
- *  are transparent at their edges (descend to the last/first cell). */
-export function edgeCell(
-  env: Envelope,
-  from: Path,
-  side: 'first' | 'last',
-): { readonly node: NodeJson | null; readonly path: Path } {
-  let path = from;
-  for (;;) {
-    const node = nodeAt(env, path) as NodeJson | null;
-    if (node === null || node.type !== 'op') return { node, path };
-    const args = rowArgs(node);
-    if (args.length === 0) return { node: null, path };
-    const idx = side === 'last' ? args.length - 1 : 0;
-    if (args[idx] === null) return { node: null, path };
-    path = [...path, idx];
-  }
-}
-
 // ——— positions ———
 
 /** The insert-position a ref addresses (`cellAt`: `fill` a pending null
@@ -100,9 +69,6 @@ export const symOf = (name: string): NodeJson => ({ type: 'sym', name }) as Node
 export const unitOf = (value: NodeJson | null, unit: string): NodeJson => ({ type: 'unit', value, unit }) as NodeJson;
 
 export const subOf = (base: string, sub: string): NodeJson => ({ type: 'sub', base, sub }) as NodeJson;
-
-/** The movable close-fence glyph token. */
-export const closeFenceToken: NodeJson = { type: 'fence', side: 'close' };
 
 // ——— sub labels (T9) ———
 

@@ -2,11 +2,13 @@
 // Caret geometry: given caret states + stubbed element rects, the caret anchor
 // (and the overlay div's coordinates inside the container) match pinned values
 // per caret kind: node / slot / row (seam before a cell, after the last cell,
-// empty cell placeholder, empty row) / empty formula.
+// empty row) / token / empty formula. v2: expr rows carry glyph cells, so row
+// seams at legal juxtapositions paint midway between the two cells (the gate
+// read via pairSeamGap); bare cells survive only on fn args beyond the first.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { fromJSON, toJSON, type Envelope } from '../src/ast/index.js';
+import { fromJSON, toJSON, type Envelope, type ExprGlyph, type NodeJson } from '../src/ast/index.js';
 import type { Caret } from '../src/engine/index.js';
 import { caretAnchor, updateCaretOverlay } from '../src/editor/caret-overlay.js';
 import { EditorController } from '../src/editor/controller.js';
@@ -15,13 +17,15 @@ import { asDomRect, stubRects, type Rect } from './editor-support.js';
 
 afterEach(() => vi.restoreAllMocks());
 
-const sym = (name: string) => ({ type: 'sym', name }) as const;
-const num = (value: number) => ({ type: 'num', value }) as const;
+const sym = (name: string): NodeJson => ({ type: 'sym', name });
+const num = (value: number): NodeJson => ({ type: 'num', value });
+const glyph = (g: ExprGlyph): NodeJson => ({ type: 'glyph', glyph: g });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
 
 describe('caretAnchor per caret kind (stubbed rects)', () => {
   it('node caret → left edge of the node extent; slot caret → placeholder; empty → math element', () => {
     // frac(5, □)
-    const env: Envelope = { v: 1, root: { type: 'frac', num: num(5), den: null } };
+    const env: Envelope = { v: 2, root: { type: 'frac', num: num(5), den: null } };
     const rendered = buildMathML(fromJSON(env), document);
     const stub = stubRects();
     stub.setMath({ left: 100, top: 50, width: 40, height: 30 });
@@ -37,43 +41,56 @@ describe('caretAnchor per caret kind (stubbed rects)', () => {
     expect(caretAnchor(env, { kind: 'node', path: ['num'] }, rendered)).toEqual({ x: 110, y: 58, height: 8 });
     expect(caretAnchor(env, { kind: 'slot', path: [], slot: 'den' }, rendered)).toEqual({ x: 110, y: 70, height: 8 });
 
-    const emptyEnv: Envelope = { v: 1, root: null };
+    const emptyEnv: Envelope = { v: 2, root: null };
     const emptyRendered = buildMathML(null, document);
     expect(caretAnchor(emptyEnv, { kind: 'empty' }, emptyRendered)).toEqual({ x: 100, y: 50, height: 30 });
   });
 
-  it('row caret → left edge of the addressed cell, right edge after the last cell, bare cell at the flanking glyph, empty row', () => {
-    // add(a, □, b) — re-pinned (T7 split): the op row's null cell has NO
-    // placeholder element; the caret anchors at the PRECEDING separator
-    // glyph's right edge (the anchor fallback for bare cells).
-    const env: Envelope = { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), null, sym('b')] } };
+  it('row caret on an expr → left edge of the addressed cell, the end seam at the last cell\'s right edge, legal-pair seams paint MIDWAY (the gate read)', () => {
+    // a + b — cells [0]=a, [1]='+', [2]=b; row mrow [0,35), a [0,10), + [14,19), b [25,35)
+    const env: Envelope = { v: 2, root: expr(sym('a'), glyph('+'), sym('b')) };
     const rendered = buildMathML(fromJSON(env), document);
     const stub = stubRects();
     stub.syncPath(rendered, {
       '[]': { left: 0, top: 0, width: 35, height: 10 },
       '[0]': { left: 0, top: 0, width: 10, height: 10 },
+      '[1]': { left: 14, top: 0, width: 5, height: 10 },
       '[2]': { left: 25, top: 0, width: 10, height: 10 },
     });
-    const sep1 = [...rendered.separators.entries()].find(([, s]) => s.index === 1)![0];
-    const sep2 = [...rendered.separators.entries()].find(([, s]) => s.index === 2)![0];
-    stub.set(sep1, { left: 10, top: 0, width: 5, height: 10 });
-    stub.set(sep2, { left: 20, top: 0, width: 5, height: 10 });
 
     expect(caretAnchor(env, { kind: 'row', path: [], index: 0 }, rendered)).toEqual({ x: 0, y: 0, height: 10 });
-    expect(caretAnchor(env, { kind: 'row', path: [], index: 1 }, rendered)).toEqual({ x: 15, y: 0, height: 10 });
-    expect(caretAnchor(env, { kind: 'row', path: [], index: 2 }, rendered)).toEqual({ x: 25, y: 0, height: 10 });
+    // the seam between a and the '+' glyph: a legal pair (glyphs never seam)
+    // → the midway paint between cell 0's right edge (10) and cell 1's left (14)
+    expect(caretAnchor(env, { kind: 'row', path: [], index: 1 }, rendered)).toEqual({ x: 12, y: 0, height: 10 });
+    // the seam between '+' and b — also a legal pair → midway (19+25)/2 = 22
+    expect(caretAnchor(env, { kind: 'row', path: [], index: 2 }, rendered)).toEqual({ x: 22, y: 0, height: 10 });
+    // the end seam → the last cell's right edge
     expect(caretAnchor(env, { kind: 'row', path: [], index: 3 }, rendered)).toEqual({ x: 35, y: 0, height: 10 });
+    // the token twins of a legal-pair seam paint at the same midway x
+    expect(caretAnchor(env, { kind: 'token', path: [2], index: 0 }, rendered)).toEqual({ x: 22, y: 0, height: 10 });
+    expect(caretAnchor(env, { kind: 'token', path: [0], index: 1 }, rendered)).toEqual({ x: 12, y: 0, height: 10 });
 
-    // empty row: the seam anchors at the row owner's own element
-    const emptyRowEnv: Envelope = { v: 1, root: { type: 'op', op: 'add', args: [] } };
+    // an ILLEGAL pair keeps both edge stations (no midway paint across the red gap)
+    const seamEnv: Envelope = { v: 2, root: expr(num(5), num(3)) };
+    const sr = buildMathML(fromJSON(seamEnv), document);
+    stub.syncPath(sr, {
+      '[0]': { left: 0, top: 0, width: 10, height: 10 },
+      '[1]': { left: 20, top: 0, width: 10, height: 10 },
+    });
+    expect(caretAnchor(seamEnv, { kind: 'row', path: [], index: 1 }, sr)).toEqual({ x: 20, y: 0, height: 10 }); // left edge of the right cell
+    expect(caretAnchor(seamEnv, { kind: 'token', path: [1], index: 0 }, sr)).toEqual({ x: 20, y: 0, height: 10 });
+    expect(caretAnchor(seamEnv, { kind: 'token', path: [0], index: 1 }, sr)).toEqual({ x: 10, y: 0, height: 10 });
+
+    // empty expr row: the seam anchors at the row owner's own element
+    const emptyRowEnv: Envelope = { v: 2, root: expr() };
     const emptyRow = buildMathML(fromJSON(emptyRowEnv), document);
     stub.syncPath(emptyRow, { '[]': { left: 3, top: 4, width: 10, height: 12 } });
     expect(caretAnchor(emptyRowEnv, { kind: 'row', path: [], index: 0 }, emptyRow)).toEqual({ x: 3, y: 4, height: 12 });
   });
 
-  it('2026-12-13 (rec-mxls1ktq-3 + rec-mxlslofl-8): a bare null cell in an implicit row renders the gap marker and anchors AT it — the marker’s right edge when it flanks the cell’s left (the gap’s end); the end seam behind a trailing null anchors at that marker’s right edge too (was: the last filled cell’s edge / no paint); an all-null row (no marker) keeps the row-left fallback', () => {
-    // jmp(x, null) — the trailing pending null renders the gap marker at boundary 1
-    const env: Envelope = { v: 1, root: { type: 'op', op: 'multiply', args: [sym('x'), null], implicit: true } };
+  it('a bare fn arg beyond the first anchors at its flanking comma (B-23); the end seam behind it anchors at the last filled cell\'s right edge; the FIRST arg keeps its □', () => {
+    // f(a, □-bare) — the trailing empty arg renders no element; the comma carries it
+    const env: Envelope = { v: 2, root: { type: 'fn', name: 'f', args: [sym('a'), null] } };
     const rendered = buildMathML(fromJSON(env), document);
     const stub = stubRects();
     stub.setMath({ left: 0, top: 0, width: 30, height: 10 });
@@ -81,35 +98,22 @@ describe('caretAnchor per caret kind (stubbed rects)', () => {
       '[]': { left: 0, top: 0, width: 30, height: 10 },
       '[0]': { left: 0, top: 0, width: 10, height: 10 },
     });
-    const gap1 = [...rendered.seamGaps.entries()].find(([, g]) => g.index === 1)![0];
-    stub.set(gap1, { left: 10, top: 0, width: 5, height: 10 });
-    expect(caretAnchor(env, { kind: 'row', path: [], index: 1 }, rendered)).toEqual({ x: 15, y: 0, height: 10 }); // the gap marker's right edge
-    expect(caretAnchor(env, { kind: 'row', path: [], index: 2 }, rendered)).toEqual({ x: 15, y: 0, height: 10 }); // end seam behind the trailing null: same marker edge
+    const comma = [...rendered.separators.entries()].find(([, s]) => s.index === 1)![0];
+    stub.set(comma, { left: 10, top: 0, width: 5, height: 10 });
+    // the bare cell's caret anchors at the comma's right edge
+    expect(caretAnchor(env, { kind: 'row', path: [], index: 1 }, rendered)).toEqual({ x: 15, y: 0, height: 10 });
+    // the end seam behind the trailing bare arg: the last FILLED cell's right edge
+    expect(caretAnchor(env, { kind: 'row', path: [], index: 2 }, rendered)).toEqual({ x: 10, y: 0, height: 10 });
 
-    // a middle null anchors at the marker flanking its left
-    const env2: Envelope = { v: 1, root: { type: 'op', op: 'multiply', args: [sym('x'), null, sym('y')], implicit: true } };
+    // f(□, …): the FIRST empty arg is placeholder territory — the □ anchors
+    const env2: Envelope = { v: 2, root: { type: 'fn', name: 'f', args: [null, sym('b')] } };
     const r2 = buildMathML(fromJSON(env2), document);
-    stub.syncPath(r2, {
-      '[]': { left: 0, top: 0, width: 40, height: 10 },
-      '[0]': { left: 0, top: 0, width: 10, height: 10 },
-      '[2]': { left: 30, top: 0, width: 10, height: 10 },
-    });
-    const m1 = [...r2.seamGaps.entries()].find(([, g]) => g.index === 1)![0];
-    const m2 = [...r2.seamGaps.entries()].find(([, g]) => g.index === 2)![0];
-    stub.set(m1, { left: 10, top: 0, width: 5, height: 10 });
-    stub.set(m2, { left: 20, top: 0, width: 5, height: 10 });
-    expect(caretAnchor(env2, { kind: 'row', path: [], index: 1 }, r2)).toEqual({ x: 15, y: 0, height: 10 });
-
-    // all-null row: no marker renders — the glyph-less fallback (row owner's left edge) stands
-    const env3: Envelope = { v: 1, root: { type: 'op', op: 'multiply', args: [null, null], implicit: true } };
-    const r3 = buildMathML(fromJSON(env3), document);
-    expect(r3.seamGaps.size).toBe(0);
-    stub.syncPath(r3, { '[]': { left: 3, top: 4, width: 10, height: 12 } });
-    expect(caretAnchor(env3, { kind: 'row', path: [], index: 0 }, r3)).toEqual({ x: 3, y: 0, height: 10 });
+    stub.syncCaret(r2, { [caretKey({ kind: 'row', path: [], index: 0 })]: { left: 6, top: 0, width: 6, height: 10 } });
+    expect(caretAnchor(env2, { kind: 'row', path: [], index: 0 }, r2)).toEqual({ x: 6, y: 0, height: 10 });
   });
 
   it('unit node caret → left edge of the whole fragment (value first), not the label', () => {
-    const env: Envelope = { v: 1, root: { type: 'unit', value: num(50), unit: 'mm' } };
+    const env: Envelope = { v: 2, root: { type: 'unit', value: num(50), unit: 'mm' } };
     const rendered = buildMathML(fromJSON(env), document);
     const stub = stubRects();
     stub.syncPath(rendered, {
@@ -121,7 +125,7 @@ describe('caretAnchor per caret kind (stubbed rects)', () => {
   });
 
   it('unit LABEL token carets interpolate within the label element (S-104), not the whole unit extent; the seam paints midway (OA-unit-seam-paint, I-22)', () => {
-    const env: Envelope = { v: 1, root: { type: 'unit', value: num(50), unit: 'mm' } };
+    const env: Envelope = { v: 2, root: { type: 'unit', value: num(50), unit: 'mm' } };
     const rendered = buildMathML(fromJSON(env), document);
     const stub = stubRects();
     stub.syncPath(rendered, {
@@ -143,7 +147,7 @@ describe('caretAnchor per caret kind (stubbed rects)', () => {
   });
 
   it('sub LABEL token carets anchor within their own label element (T9), base and script separately', () => {
-    const env: Envelope = { v: 1, root: { type: 'sub', base: 'x', sub: 'max' } };
+    const env: Envelope = { v: 2, root: { type: 'sub', base: 'x', sub: 'max' } };
     const rendered = buildMathML(fromJSON(env), document);
     const stub = stubRects();
     const labels = rendered.subLabels.get('[]')!;
@@ -167,7 +171,7 @@ describe('updateCaretOverlay: the overlay div is positioned relative to the cont
     const stub = stubRects({ container: { left: 100, top: 50, width: 300, height: 40 } });
     stub.setMath({ left: 100, top: 50, width: 300, height: 40 });
 
-    const env: Envelope = { v: 1, root: { type: 'frac', num: num(5), den: null } };
+    const env: Envelope = { v: 2, root: { type: 'frac', num: num(5), den: null } };
     const controller = new EditorController(container, { envelope: env });
     container.focus(); // OA-caret-focus re-pin (rec-mwes87dv-3): the caret paints only while focused
     const rendered = controller.getRendered()!;
@@ -205,7 +209,7 @@ describe('updateCaretOverlay: the overlay div is positioned relative to the cont
     document.body.appendChild(container);
     const stub = stubRects({ container: { left: 100, top: 50, width: 300, height: 40 } });
     stub.setMath({ left: 102, top: 54, width: 0, height: 24 });
-    const controller = new EditorController(container, { envelope: { v: 1, root: null } });
+    const controller = new EditorController(container, { envelope: { v: 2, root: null } });
     container.focus(); // OA-caret-focus re-pin (rec-mwes87dv-3): the caret paints only while focused
     controller.updateCaret();
     const caretDiv = container.querySelector('.integral-caret') as HTMLElement;
@@ -219,7 +223,7 @@ describe('updateCaretOverlay: the overlay div is positioned relative to the cont
     document.body.appendChild(container);
     stubRects();
     const caretDiv = document.createElement('div');
-    const env: Envelope = { v: 1, root: num(1) };
+    const env: Envelope = { v: 2, root: num(1) };
     const rendered = buildMathML(fromJSON(env), document);
     updateCaretOverlay(caretDiv, container, env, { kind: 'node', path: [7] }, rendered); // not in the maps
     expect(caretDiv.style.display).toBe('none');
@@ -230,7 +234,7 @@ describe('updateCaretOverlay: the overlay div is positioned relative to the cont
 
 describe('2026-11-13: glyph-aware token caret + empty-formula caret + focus-gated visibility', () => {
   it('OA-token-glyph-paint (rec-mwes18zj-1): with range layout available, the in-token caret paints at the per-CHARACTER boundary (Range rect), not the even interpolation', () => {
-    const env: Envelope = { v: 1, root: sym('smmm') };
+    const env: Envelope = { v: 2, root: sym('smmm') };
     const rendered = buildMathML(fromJSON(env), document);
     const stub = stubRects();
     stub.syncPath(rendered, { '[]': { left: 11, top: 12, width: 58.5, height: 20 } });
@@ -260,7 +264,7 @@ describe('2026-11-13: glyph-aware token caret + empty-formula caret + focus-gate
   });
 
   it('OA-empty-caret (rec-mwes87dv-3): a 0-height empty <math> rect still paints a full caret line from the computed font metrics (em box centered in the line box)', () => {
-    const env: Envelope = { v: 1, root: null };
+    const env: Envelope = { v: 2, root: null };
     const rendered = buildMathML(null, document);
     const stub = stubRects();
     stub.setMath({ left: 102, top: 54, width: 0, height: 0 }); // the degenerate empty-math rect
@@ -289,7 +293,7 @@ describe('2026-11-13: glyph-aware token caret + empty-formula caret + focus-gate
     document.body.appendChild(container);
     const stub = stubRects({ container: { left: 100, top: 50, width: 300, height: 40 } });
     stub.setMath({ left: 100, top: 50, width: 300, height: 40 });
-    const controller = new EditorController(container, { envelope: { v: 1, root: num(5) } });
+    const controller = new EditorController(container, { envelope: { v: 2, root: num(5) } });
     const caretDiv = container.querySelector('.integral-caret') as HTMLElement;
     expect(caretDiv.style.display).toBe('none'); // unfocused: hidden from the initial render on
     container.focus();
@@ -299,60 +303,52 @@ describe('2026-11-13: glyph-aware token caret + empty-formula caret + focus-gate
   });
 });
 
-// ——— 2026-12-14 testlog round (bucket-2, flag seq 260, rec ses-mxni3gbs-0) ———
+// ——— 2026-12-14 testlog round (bucket-2, flag seq 260, rec ses-mxni3gbs-0), ported
+// to v2: the left flank of a fenced container paints LEFT of the open paren —
+// in v2 the fenced shapes at a cell path are the fn (head leads, no pad) and
+// the expr PAREN GLYPH CELL (its left edge IS the open paren → padded) ———
 
-describe('2026-12-14 testlog (bucket-2, flag seq 260): the left flank of a fenced container paints LEFT of the open paren (padding)', () => {
+describe('2026-12-14 testlog (bucket-2, flag seq 260): the left flank of a fenced cell paints LEFT of the open paren glyph (padding)', () => {
   const openFenceOf = (rendered: ReturnType<typeof buildMathML>, key: string): Element =>
     [...rendered.fenceGlyphs.entries()].find(([, f]) => f.side === 'open' && pathKey(f.path) === key)![0];
 
-  it('node side=left on a mid-row group: x pads left of the open fence glyph (never under it); height from the left-adjacent separator; side=right keeps the after-structure shift', () => {
-    // 5 + (a) — the flagged shape (seq 260: node [1] side=left painted at x=37.4, view-blocked by the '(')
-    const env: Envelope = {
-      v: 1,
-      root: { type: 'op', op: 'add', args: [num(5), { type: 'group', parens: 'always', child: sym('a') }] },
-    };
+  it('node side=left on an expr paren glyph cell: x pads left of the open paren glyph (never under it); side=right keeps the after-structure shift', () => {
+    // 5 + (a) — flat: cells [0]=5, [1]='+', [2]='(', [3]=a, [4]=')'
+    // (seq 260's flagged shape: a left flank painted at x=37.4 was view-blocked by the '(')
+    const env: Envelope = { v: 2, root: expr(num(5), glyph('+'), glyph('('), sym('a'), glyph(')')) };
     const rendered = buildMathML(fromJSON(env), document);
     const stub = stubRects();
     stub.syncPath(rendered, {
       '[]': { left: 0, top: 0, width: 60, height: 15 },
       '[0]': { left: 0, top: 0, width: 8, height: 15 },
-      '[1]': { left: 37.4, top: 0, width: 20, height: 15 }, // the group mrow — its left edge IS the '('
+      '[2]': { left: 37.4, top: 0, width: 4, height: 15 }, // the '(' glyph cell — its left edge IS the extent's left
     });
-    stub.set(rendered.separatorBySeam.get('[]/1')!, { left: 20, top: 0, width: 6, height: 15 }); // the '+' glyph: the height anchor
-    stub.set(openFenceOf(rendered, '[1]'), { left: 37.4, top: 0, width: 4, height: 15 });
+    stub.set(openFenceOf(rendered, '[2]'), { left: 37.4, top: 0, width: 4, height: 15 });
     // red before the fix: x = 37.4 (under the paren); fixed: padded 2px left of the glyph
-    expect(caretAnchor(env, { kind: 'node', path: [1], side: 'left' }, rendered)).toEqual({ x: 35.4, y: 0, height: 15 });
+    expect(caretAnchor(env, { kind: 'node', path: [2], side: 'left' }, rendered)).toEqual({ x: 35.4, y: 0, height: 15 });
     // the right flank keeps the after-structure shift (unchanged pin)
-    expect(caretAnchor(env, { kind: 'node', path: [1], side: 'right' }, rendered)).toEqual({ x: 59.4, y: 0, height: 15 });
+    expect(caretAnchor(env, { kind: 'node', path: [2], side: 'right' }, rendered)).toEqual({ x: 43.4, y: 0, height: 15 });
   });
 
   it('a fn left flank is NOT padded (the head name is the left edge; the open paren sits past it), and neither is a fenceless container (frac cell)', () => {
-    const envFn: Envelope = {
-      v: 1,
-      root: { type: 'op', op: 'add', args: [num(5), { type: 'fn', name: 'sin', args: [sym('a')] }] },
-    };
+    const envFn: Envelope = { v: 2, root: expr(num(5), glyph('+'), { type: 'fn', name: 'sin', args: [sym('a')] }) };
     const rFn = buildMathML(fromJSON(envFn), document);
     const stub = stubRects();
     stub.syncPath(rFn, {
       '[]': { left: 0, top: 0, width: 70, height: 15 },
       '[0]': { left: 0, top: 0, width: 8, height: 15 },
-      '[1]': { left: 37, top: 0, width: 30, height: 15 }, // fn mrow: head 'sin' first, then '('
+      '[2]': { left: 37, top: 0, width: 30, height: 15 }, // fn mrow: head 'sin' first, then '('
     });
-    stub.set(rFn.separatorBySeam.get('[]/1')!, { left: 20, top: 0, width: 6, height: 15 });
-    stub.set(openFenceOf(rFn, '[1]'), { left: 50, top: 0, width: 4, height: 15 }); // past the head: not the left boundary
-    expect(caretAnchor(envFn, { kind: 'node', path: [1], side: 'left' }, rFn)).toEqual({ x: 37, y: 0, height: 15 });
+    stub.set(openFenceOf(rFn, '[2]'), { left: 50, top: 0, width: 4, height: 15 }); // past the head: not the left boundary
+    expect(caretAnchor(envFn, { kind: 'node', path: [2], side: 'left' }, rFn)).toEqual({ x: 37, y: 0, height: 15 });
 
-    const envFrac: Envelope = {
-      v: 1,
-      root: { type: 'op', op: 'add', args: [num(5), { type: 'frac', num: num(1), den: num(2) }] },
-    };
+    const envFrac: Envelope = { v: 2, root: expr(num(5), glyph('+'), { type: 'frac', num: num(1), den: num(2) }) };
     const rFrac = buildMathML(fromJSON(envFrac), document);
     stub.syncPath(rFrac, {
       '[]': { left: 0, top: 0, width: 70, height: 30 },
       '[0]': { left: 0, top: 0, width: 8, height: 15 },
-      '[1]': { left: 37, top: 0, width: 12, height: 30 }, // frac mrow: no fence glyph at all
+      '[2]': { left: 37, top: 0, width: 12, height: 30 }, // frac cell: no fence glyph at all
     });
-    stub.set(rFrac.separatorBySeam.get('[]/1')!, { left: 20, top: 0, width: 6, height: 15 });
-    expect(caretAnchor(envFrac, { kind: 'node', path: [1], side: 'left' }, rFrac)).toEqual({ x: 37, y: 0, height: 15 });
+    expect(caretAnchor(envFrac, { kind: 'node', path: [2], side: 'left' }, rFrac)).toEqual({ x: 37, y: 0, height: 30 });
   });
 });

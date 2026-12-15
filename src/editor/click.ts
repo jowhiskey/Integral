@@ -63,7 +63,6 @@ import {
   type Path,
   type SubLabel,
 } from '../engine/index.js';
-import { isImplicitRow, pairLegalJson } from '../engine/internal.js';
 
 import { pathKey, type RenderedMath } from './mathml-dom.js';
 
@@ -330,18 +329,6 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
       const args = row !== null && isRowNode(row) ? rowArgs(row) : [];
       const left = hit.index > 0 ? args[hit.index - 1] : null;
       const right = hit.index < args.length ? args[hit.index] : null;
-      if (row !== null && isImplicitRow(row) && left !== null && right !== null) {
-        const rightEdge: Caret = isTokenNode(right)
-          ? { kind: 'token', path: [...hit.path, hit.index], index: 0 }
-          : { kind: 'row', path: hit.path, index: hit.index };
-        if (pairLegalJson(left, right)) {
-          caret = firstResolving(env, [rightEdge, { kind: 'row', path: hit.path, index: hit.index }]) ?? fallback;
-          break;
-        }
-        const leftEdge = entryStation(env, [...hit.path, hit.index - 1], 'right', registry) ?? rightEdge;
-        caret = firstResolving(env, clickHalves(hit.fraction, leftEdge, rightEdge)) ?? fallback;
-        break;
-      }
       // 2026-12-15 rework: an expr's seam marker is always an ILLEGAL split —
       // the same two edge stations across the wide red gap (left half → the
       // left cell's right edge, right half → the right cell's left edge).
@@ -443,8 +430,8 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
         caret = { kind: 'token', path: hit.path, index: tokenIndex(hit.fraction, tokenText(node).length) };
         break;
       }
-      if (node.type === 'fence') {
-        // a movable close-glyph token leaf: the shared gaps flanking the glyph
+      if (node.type === 'glyph' && (node.glyph === '(' || node.glyph === ')')) {
+        // a paren glyph cell: the shared gaps flanking the glyph
         const last = hit.path.length > 0 ? hit.path[hit.path.length - 1] : null;
         caret =
           typeof last === 'number'
@@ -481,7 +468,7 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
             // a row's own edge zone parks at its canonical border seam
             // (rowEndStation — the OA-visual-trumps border collapse) before
             // the exit/dive fallbacks
-            ...(isRowNode(node) && node.type === 'op' && hit.path.length === 0 ? [rowEndStation(env, hit.path, side, registry)] : []),
+            ...(isRowNode(node) && hit.path.length === 0 ? [rowEndStation(env, hit.path, side, registry)] : []),
             edgeStation(env, hit.path, side),
             exitStation(env, hit.path, side, registry),
             enterSide(env, hit.path, hit.fraction < 0.5 ? 'left' : 'right', registry),

@@ -33,7 +33,7 @@ const R = (x: number, y = 0, w = 10, h = 20) => ({ x, y, w, h });
 const snap = (over: Partial<Snapshot> = {}): Snapshot => ({
   caret: { kind: 'empty' },
   caretRect: R(0, 0, 2, 20),
-  ast: { v: 1, root: null },
+  ast: { v: 2, root: null },
   mathml: '',
   rects: { math: R(0, 0, 100, 20) },
   styles: { math: { display: 'block', color: 'rgb(0, 0, 0)' } },
@@ -110,7 +110,7 @@ describe('logger-core — unified diff rule', () => {
     expect(diffSnapshots(a, b)).toEqual({ caret: b.caret });
     const c = snap({ caretRect: R(14, 0, 2, 20) });
     expect(diffSnapshots(a, c)).toEqual({ caretRect: c.caretRect });
-    const d = snap({ ast: { v: 1, root: { type: 'num', value: 5 } } });
+    const d = snap({ ast: { v: 2, root: { type: 'num', value: 5 } } });
     expect(diffSnapshots(a, d)).toEqual({ ast: d.ast });
     const e = snap({ mathml: '<math><mn>5</mn></math>' });
     expect(diffSnapshots(a, e)).toEqual({ mathml: e.mathml });
@@ -177,7 +177,7 @@ describe('logger-core — mechanical no-op flag (derived, pure, injected rects)'
 
   it('any tree/mathml/rects/styles/paint diff alongside caret → NOT flagged', () => {
     const caret = { kind: 'empty' };
-    expect(deriveMechanicalNoop({ caret, ast: { v: 1, root: null } })).toBe(false);
+    expect(deriveMechanicalNoop({ caret, ast: { v: 2, root: null } })).toBe(false);
     expect(deriveMechanicalNoop({ caret, mathml: '<math/>' })).toBe(false);
     expect(deriveMechanicalNoop({ caret, rects: { math: R(1) } })).toBe(false);
     expect(deriveMechanicalNoop({ caret, styles: { math: { color: 'red' } } })).toBe(false);
@@ -202,7 +202,7 @@ describe('logger-core — resolveAt (state in effect at entry N)', () => {
     input: { kind: 'key', type: 'keydown', key: '5', code: 'Digit5', mods: '' },
     caret: { kind: 'token', path: [0], index: 1 },
     caretRect: R(14),
-    ast: { v: 1, root: { type: 'num', value: 5 } },
+    ast: { v: 2, root: { type: 'num', value: 5 } },
     mathml: '<math><mn>5</mn></math>',
     rects: { math: R(0, 0, 100, 20), '[]': R(2, 0, 8, 20), 'gone': null },
     styles: { '[]': { color: 'rgb(5, 5, 5)' } },

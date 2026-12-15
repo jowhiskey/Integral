@@ -4,9 +4,10 @@
 // as glyph cells, juxtaposition is plain adjacency (no implicit rows, no
 // pending nulls), and closeKey never mints fence tokens inside an expr. The
 // seam is rendered from the gate (exprSeamIndices), parens pair by a local
-// stack-scan per expr (parenPartnerOf / parenAtCaret). v1 stations outside
-// exprs are untouched. Every intermediate state is pinned fromJSON-legal
-// with a resolving caret.
+// stack-scan per expr (parenPartnerOf / parenAtCaret). Outside an expr the
+// host token wraps into an expr first — closeKey splices a ')' glyph cell
+// there too and never mints a fence token anywhere. Every intermediate state
+// is pinned fromJSON-legal with a resolving caret.
 
 import { describe, expect, it } from 'vitest';
 
@@ -35,10 +36,10 @@ const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
 const frac = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'frac', num: n, den: d });
 const fn = (name: string, ...args: (NodeJson | null)[]): NodeJson => ({ type: 'fn', name, args });
 const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
-const env = (root: NodeJson | null): Envelope => ({ v: 1, root });
+const env = (root: NodeJson | null): Envelope => ({ v: 2, root });
 
 const wrap = (x: unknown): unknown =>
-  x !== null && typeof x === 'object' && !Array.isArray(x) && (x as { v?: unknown }).v === 1 ? x : { v: 1, root: x };
+  x !== null && typeof x === 'object' && !Array.isArray(x) && (x as { v?: unknown }).v === 2 ? x : { v: 2, root: x };
 const at = (seed: unknown, caret: Caret): EditingState => ({ ...initSession(wrap(seed)), caret });
 
 const row = (path: readonly (number | string)[], index: number): Caret => ({ kind: 'row', path, index });
@@ -214,12 +215,17 @@ describe('glyph typing: operators, parens, comma (chunk 2)', () => {
     expect(JSON.stringify(envelopeOf(s3))).not.toContain('"fence"');
     expect(s3.caret).toEqual(row([], 4));
   });
-  it('v1 closeKey outside an expr still mints the fence token (old surface untouched)', () => {
+  it('closeKey outside an expr wraps the host token into an expr and splices a \')\' glyph cell — never a fence token', () => {
     const s1 = typeToken(at(num(2), token([], 1)), { t: 'groupClose' });
     legal(s1);
-    const r = rootOf(s1);
-    expect(r.type).toBe('op'); // implicit pair [2, fence]
-    expect((r as { args: NodeJson[] }).args[1].type).toBe('fence');
+    expect(rootOf(s1)).toEqual(expr(num(2), glyph(')')));
+    expect(JSON.stringify(envelopeOf(s1))).not.toContain('"fence"');
+    expect(s1.caret).toEqual(row([], 2));
+    // at the empty root closeKey mints the expr root carrying the dangling glyph
+    const s3 = typeToken(initSession(env(null)), { t: 'groupClose' });
+    legal(s3);
+    expect(rootOf(s3)).toEqual(expr(glyph(')')));
+    expect(s3.caret).toEqual(row([], 1));
   });
   it('comma splits a direct fn arg expr into two expr args (chunk 5); elsewhere a silent no-op', () => {
     const s0 = at(fn('f', expr(num(1))), row([0], 1));
@@ -296,7 +302,7 @@ describe('the seam rendered from the gate (ruling 5)', () => {
     expect(seams(expr(sym('x'), num(3)))).toEqual([1]); // sym-num refuses
     expect(seams(expr(num(5), glyph('+'), num(3)))).toEqual([]);
     expect(seams(expr(num(5), glyph(')')))).toEqual([]); // fence never seams
-    expect(seams(expr(glyph('('), num(5), glyph('+')))).toEqual([]); // unmatched open: fence token
+    expect(seams(expr(glyph('('), num(5), glyph('+')))).toEqual([]); // unmatched open paren glyph
     expect(seams(expr(num(5), sym('x'), num(3)))).toEqual([2]); // num-sym legal, sym-num seams
   });
   it('paren spans are atomic units; structure cells are one unit each', () => {

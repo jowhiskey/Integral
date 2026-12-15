@@ -10,6 +10,8 @@ import * as editor from '../src/editor/index.js';
 import type { Caret } from '../src/engine/index.js';
 
 const sym = (name: string) => ({ type: 'sym', name }) as const;
+const glyph = (g: string) => ({ type: 'glyph', glyph: g }) as const;
+const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
 
 describe('./editor entry point', () => {
   it('exports the builder, overlay, click mapping, controller, and the component', () => {
@@ -30,7 +32,7 @@ describe('./editor entry point', () => {
     const app = mount(editor.IntegralEditor, {
       target,
       props: {
-        envelope: { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b')] } },
+        envelope: { v: 2, root: expr(sym('a'), glyph('+'), sym('b')) },
         oncaret,
       },
     });
@@ -40,14 +42,14 @@ describe('./editor entry point', () => {
     expect(container).not.toBeNull();
     const math = container.querySelector('math');
     expect(math).not.toBeNull();
-    expect(math!.querySelectorAll('[id]').length).toBe(3); // op row + a + b
+    expect(math!.querySelectorAll('[id]').length).toBe(4); // the expr mrow + a + the + glyph cell + b
     const caretDiv = container.querySelector('.integral-caret');
     expect(caretDiv).not.toBeNull();
 
     // click the right half of b → b's in-token end (C1 nearest-edge, 4b-2 re-pin — was the row seam after b)
     const b = [...math!.querySelectorAll('[id]')].find((e) => e.textContent === 'b')!;
     b.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 999 }));
-    expect(oncaret).toHaveBeenCalledWith({ kind: 'token', path: [1], index: 1 });
+    expect(oncaret).toHaveBeenCalledWith({ kind: 'token', path: [2], index: 1 }); // b is cell 2 (the + glyph is cell 1)
 
     await unmount(app);
   });

@@ -19,26 +19,24 @@ afterEach(() => vi.restoreAllMocks());
 
 const num = (value: number) => ({ type: 'num', value }) as const;
 const sym = (name: string) => ({ type: 'sym', name }) as const;
+const glyph = (g: string) => ({ type: 'glyph', glyph: g }) as const;
 const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
+const frac = (n: unknown, d: unknown) => ({ type: 'frac', num: n, den: d }) as const;
 const j = (x: unknown): string => JSON.stringify(x);
 
 const nod = (path: Path, side: 'left' | 'right' = 'right'): Caret => ({ kind: 'node', path, side });
 const rowc = (path: Path, index: number): Caret => ({ kind: 'row', path, index });
 const sl = (path: Path, slot: SlotName): Caret => ({ kind: 'slot', path, slot });
 
-const SEED_A = { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b')] } };
-const SEED_B = { v: 1, root: { type: 'frac', num: num(1), den: num(2) } };
+const SEED_A = { v: 2, root: expr(sym('a'), glyph('+'), sym('b')) };
+const SEED_B = { v: 2, root: frac(num(1), num(2)) };
 // incomplete tree: the mount caret pends in the first empty station (the den slot)
-const SEED_PEND = { v: 1, root: { type: 'frac', num: num(1), den: null } };
-// an op row with a fenceless structure at [1]: BS at the row end arms the D5 highlight
-const SEED_HL = { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), { type: 'frac', num: num(1), den: num(2) }] } };
+const SEED_PEND = { v: 2, root: frac(num(1), null) };
+// an expr row with a fenceless structure at the last cell: BS at the row end arms the D5 highlight
+const SEED_HL = { v: 2, root: expr(sym('a'), glyph('+'), frac(num(1), num(2))) };
 const FRAC = {
-  v: 1,
-  root: {
-    type: 'frac',
-    num: { type: 'op', op: 'add', args: [sym('x'), sym('y')] },
-    den: { type: 'op', op: 'add', args: [sym('c'), sym('d')] },
-  },
+  v: 2,
+  root: frac(expr(sym('x'), glyph('+'), sym('y')), expr(sym('c'), glyph('+'), sym('d'))),
 };
 
 function make(
@@ -122,11 +120,11 @@ describe('reset: validation through the versioned envelope path (loud typed reje
     const stateBefore = controller.getState();
     const envBefore = j(controller.getEnvelope());
     const bad: [string, unknown][] = [
-      ['unknown version', { v: 2, root: null }],
+      ['unknown version (v1, wiped at the 2026-12-15 cutover)', { v: 1, root: null }],
       ['missing version', { root: null }],
-      ['unknown node tag', { v: 1, root: { type: 'bogus' } }],
+      ['unknown node tag', { v: 2, root: { type: 'bogus' } }],
       ['string payload', 'not an envelope'],
-      ['non-finite number', { v: 1, root: { type: 'num', value: Number.NaN } }],
+      ['non-finite number', { v: 2, root: { type: 'num', value: Number.NaN } }],
     ];
     for (const [label, payload] of bad) {
       let caught: unknown;
@@ -144,7 +142,7 @@ describe('reset: validation through the versioned envelope path (loud typed reje
   it('a budget overrun throws ValidationLimitError (a ValidationError subclass), still with content unchanged', () => {
     const { controller } = make(SEED_A);
     const envBefore = j(controller.getEnvelope());
-    const fat = { v: 1, root: { type: 'op', op: 'add', args: Array.from({ length: 501 }, () => num(1)) } };
+    const fat = { v: 2, root: expr(...Array.from({ length: 501 }, () => num(1))) };
     let caught: unknown;
     try {
       controller.reset(fat);
@@ -162,7 +160,7 @@ describe('reset: validation through the versioned envelope path (loud typed reje
 
 describe('reset: pinned internal-state semantics', () => {
   it('clears the undo log and the redo list, and the reset itself is not undoable (stale before-snapshots address the replaced document)', () => {
-    const { controller } = make({ v: 1, root: null });
+    const { controller } = make({ v: 2, root: null });
     controller.apply({ op: 'insert', node: num(5), at: { at: 'root' } });
     controller.undo(); // log 0 / redo 1
     controller.apply({ op: 'insert', node: sym('a'), at: { at: 'root' } }); // log 1 / redo cleared by the new op
@@ -171,10 +169,10 @@ describe('reset: pinned internal-state semantics', () => {
     expect(controller.getState().log).toEqual([]);
     expect(controller.getState().redo).toEqual([]);
     controller.undo(); // defined no-op — the reset is not a log step
-    expect(j(controller.getEnvelope())).toBe(j({ v: 1, root: SEED_B.root }));
+    expect(j(controller.getEnvelope())).toBe(j({ v: 2, root: SEED_B.root }));
     expect(controller.getState().log.length).toBe(0);
     controller.redo(); // nothing to redo either
-    expect(j(controller.getEnvelope())).toBe(j({ v: 1, root: SEED_B.root }));
+    expect(j(controller.getEnvelope())).toBe(j({ v: 2, root: SEED_B.root }));
   });
 
   it('the caret after reset is the mount-equivalent initial caret of the new document (pend and complete shapes)', () => {
@@ -208,7 +206,7 @@ describe('reset: pinned internal-state semantics', () => {
 
     // D5 highlight: BS at the row end before the fenceless frac arms the paint
     const hl = make(SEED_HL);
-    hl.controller.placeCaret(rowc([], 2));
+    hl.controller.placeCaret(rowc([], 3)); // the row end (cell 2 is the frac; cell 1 the + glyph)
     hl.container.focus();
     press(hl.container, 'Backspace');
     expect(hl.container.querySelector('.integral-highlight')).not.toBeNull();
@@ -216,7 +214,7 @@ describe('reset: pinned internal-state semantics', () => {
     expect(hl.container.querySelector('.integral-highlight')).toBeNull(); // the armed highlight is gone
 
     // pending dead-key: a Dead press arms the pending power; after reset the next key types plainly
-    const dk = make({ v: 1, root: null });
+    const dk = make({ v: 2, root: null });
     dk.container.focus();
     press(dk.container, 'Dead', { code: 'Backquote' });
     dk.controller.reset(); // empty formula
@@ -228,7 +226,7 @@ describe('reset: pinned internal-state semantics', () => {
   it('omitted envelope resets to the empty formula, mirroring mount', () => {
     const { controller } = make(SEED_A);
     controller.reset();
-    expect(j(controller.getEnvelope())).toBe('{"v":1,"root":null}');
+    expect(j(controller.getEnvelope())).toBe('{"v":2,"root":null}'); // the empty-formula envelope is v2 since the cutover
     expect(controller.getState().caret).toEqual({ kind: 'empty' });
     expect(controller.getState().log).toEqual([]);
   });

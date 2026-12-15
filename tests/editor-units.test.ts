@@ -48,7 +48,7 @@ function typeRun(container: HTMLElement): void {
 
 describe('controller — S-051 leave triggers (the unit-run conversion)', () => {
   it('letters alone convert nothing: the run stays an ordinary symbol pair', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     typeRun(container);
     // the letter run autoconverts to a valueless unit CELL (ruling 6); the
@@ -57,7 +57,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
   });
 
   it('an arrow key leaves the run: the conversion lands (one op; the caret maps to the label edge)', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     typeRun(container);
     const logBefore = controller.getState().log.length;
@@ -72,7 +72,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
   });
 
   it('a non-letter key leaves the run BEFORE its own action: `50mm` + `+` wraps the unit', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     typeRun(container);
     press(container, '+');
@@ -80,7 +80,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
   });
 
   it('`^` after the settled 50mm squares ONLY the unit — 50·mm², never (50mm)² (HARD RULE 2026-12-12)', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     typeRun(container);
     press(container, '^'); // leaves the run: the settle fires first, then the power grabs the unit
@@ -92,7 +92,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
   });
 
   it('blur leaves the run (the host reads a converted envelope)', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     typeRun(container);
     container.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
@@ -105,7 +105,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     container.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, cancelable: true }));
 
   it('undo/redo keys do NOT fire the settle (history commands are not content keys); mid-run Ctrl+Z removes the symbol run wholesale, keeping the value — and Ctrl+Y replays it (OA-undo-units)', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     typeRun(container);
     // the pair birth split the run: [`50`] [`mm`] — two undo units
@@ -130,7 +130,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
   });
 
   it('a settled unit undoes wholesale via the merged run unit — and redo restores the UNIT, not a symbol', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     typeRun(container);
     press(container, 'ArrowRight'); // the settle: joins the open run's unit, no new entry
@@ -155,7 +155,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
   });
 
   it('`50mm+8` (the `+` settles mm): Ctrl+Z ×3 → `50`, then Ctrl+Y → `50mm` as a unit again', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     for (const ch of ['5', '0', 'm', 'm', '+', '8']) press(container, ch);
     const u = unit(num(50), 'mm');
@@ -173,7 +173,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
   });
 
   it('`50mm` + Backspace (the BS leaves the run: settle + peel) → `50m`; Ctrl+Z restores `50mm`', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     typeRun(container);
     press(container, 'Backspace');
@@ -185,7 +185,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
   });
 
   it('`50abc+8` (abc is not a unit — no settle): Ctrl+Z removes 8, +, then the abc SYMBOL first, then 50', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     for (const ch of ['5', '0', 'a', 'b', 'c', '+', '8']) press(container, ch);
     const pair = expr(num(50), sym('abc'));
@@ -202,7 +202,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
   });
 
   it('a bare modifier key does NOT leave the run (no settle on a lone Control press — rec-mxaikeka-0)', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     typeRun(container);
     const logBefore = controller.getState().log.length;
@@ -220,7 +220,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
   });
 
   it('a non-unit run: the letters stay a symbol; undo removes the symbol node first, then the value', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     for (const ch of ['5', '0', 'x', 'y']) press(container, ch);
     expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), sym('xy'))));
@@ -237,13 +237,12 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
   it('rec-mxaiewgi-0 replay: a reseeded settled session (empty log) — Ctrl+Z is a no-op walkback that fires the exhaustion signal, so the outer ledger engages', () => {
     const onUndoExhausted = vi.fn();
     const seed = {
-      v: 1,
+      v: 2,
       root: {
         type: 'assign',
         lhs: {
-          type: 'op',
-          op: 'add',
-          args: [
+          type: 'expr',
+          cells: [
             { type: 'unit', value: num(50), unit: 'mm' },
             { type: 'unit', value: num(60), unit: 'mm' },
           ],
@@ -267,19 +266,16 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
   });
 
   it('regression 2026-12-11 (offsheet undo wedges at a unit): commit() on a reseeded session with an empty log commits the seed VERBATIM — a walked-back pair is not re-settled', () => {
-    const pairRoot = {
-      type: 'op',
-      op: 'multiply',
-      args: [num(50), sym('mm')],
-      implicit: true,
-    };
-    const { controller, container } = make({ v: 1, root: null });
+    // v2: the walked-back pre-settle pair is the flat [num, sym] expr cells
+    // (juxtaposition is plain cell adjacency — no implicit flag)
+    const pairRoot = expr(num(50), sym('mm'));
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     typeRun(container);
     press(container, 'ArrowRight'); // the settle: 50mm -> unit cell, joined into the run's unit
     expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(unit(num(50), 'mm'))));
     // the host undo walk-back lands the pre-settle pair and reseeds the session
-    controller.reset({ v: 1, root: pairRoot });
+    controller.reset({ v: 2, root: pairRoot });
     expect(controller.getState().log.length).toBe(0);
     // the cross-over/blur commit must not re-settle the pair into a unit and log it
     const committed = controller.commit();
@@ -288,7 +284,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
   });
 
   it('commit() after real typing still settles the open run (K2/K3 blur-commit unchanged)', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     typeRun(container); // run open, two undo units, no settle yet
     const committed = controller.commit();
@@ -299,31 +295,28 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
 
 describe('controller — T9 vocabulary methods (the palette/suggestion surface)', () => {
   it('insertRoot at a mid-token caret: the forward grab, typed continuation afterwards', () => {
-    const { controller, container } = make({ v: 1, root: { type: 'num', value: 123 } });
+    const { controller, container } = make({ v: 2, root: { type: 'num', value: 123 } });
     controller.placeCaret({ kind: 'token', path: [], index: 1 });
     controller.insertRoot();
+    // v2: the host token wraps into an expr — the 1 stays a cell, the root
+    // takes the forward grab (23) in its radicand slot (which holds an expr)
     expect(j(envelopeOf(controller.getState()).root)).toBe(
-      j({ type: 'op', op: 'multiply', args: [num(1), { type: 'root', radicand: num(23) }], implicit: true }),
+      j(expr(num(1), { type: 'root', radicand: expr(num(23)) })),
     );
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: [1, 'radicand'], index: 0 } satisfies Caret);
+    expect(controller.getState().caret).toEqual({ kind: 'row', path: [1, 'radicand'], index: 0 } satisfies Caret);
   });
 
   it('insertRoot mroot: the empty □ index rides along (index omitted, flag emitted)', () => {
-    const { controller } = make({ v: 1, root: { type: 'num', value: 123 } });
+    const { controller } = make({ v: 2, root: { type: 'num', value: 123 } });
     controller.placeCaret({ kind: 'token', path: [], index: 1 });
     controller.insertRoot({ mroot: true });
     expect(j(envelopeOf(controller.getState()).root)).toBe(
-      j({
-        type: 'op',
-        op: 'multiply',
-        args: [num(1), { type: 'root', radicand: num(23), mroot: true }],
-        implicit: true,
-      }),
+      j(expr(num(1), { type: 'root', radicand: expr(num(23)), mroot: true })),
     );
   });
 
   it('insertSubscript converts the symbol into the base; typing fills the script label', () => {
-    const { controller, container } = make({ v: 1, root: { type: 'sym', name: 'x' } });
+    const { controller, container } = make({ v: 2, root: { type: 'sym', name: 'x' } });
     controller.placeCaret({ kind: 'node', path: [] });
     controller.insertSubscript();
     expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'sub', base: 'x', sub: '' }));
@@ -374,7 +367,7 @@ describe('the IME / dead-key event logger (the standing demo tool)', () => {
 
 describe('chunk 1 (2026-12-12): digit-glue at the run end (the 50mm2 reorder fix) + the square/cube block', () => {
   it('typing 50mm2: the digit glues into the run (one symbol mm2) — NO settle-first, no 502mm reorder', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     for (const ch of ['5', '0', 'm', 'm', '2']) press(container, ch);
     expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), sym('mm2'))));
@@ -382,13 +375,13 @@ describe('chunk 1 (2026-12-12): digit-glue at the run end (the 50mm2 reorder fix
   });
 
   it('50mm2 + an arrow: mm2 is BLOCKED as a unit, so the leave-settle converts nothing — the pair stays 50·mm2 (a legal num·sym juxtaposition, like 50·Friction1)', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     for (const ch of ['5', '0', 'm', 'm', '2']) press(container, ch);
     press(container, 'ArrowRight');
     expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), sym('mm2'))));
     // operators still settle-first: 50mm + wraps the unit
-    const c2 = make({ v: 1, root: null });
+    const c2 = make({ v: 2, root: null });
     c2.container.focus();
     typeRun(c2.container);
     press(c2.container, '+');
@@ -396,14 +389,14 @@ describe('chunk 1 (2026-12-12): digit-glue at the run end (the 50mm2 reorder fix
   });
 
   it('the settled path: 50mm + arrow (settle → unit) + a digit at the label edge lands AT THE CARET — every digit glues into the label (blocked as a unit → symbol pair); only 2/3 open the band (pow alias), other digits are legal names with the band closed (2026-12-14 testlog flag seq 23)', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     typeRun(container);
     press(container, 'ArrowRight'); // settles: expr[unit{50, mm}], caret at the label end
     press(container, '2');
     expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), sym('mm2'))));
     expect(controller.suggestionOpen()).toBe(true); // prefix "mm2" — the pow-unit alias match
-    const c2 = make({ v: 1, root: null });
+    const c2 = make({ v: 2, root: null });
     c2.container.focus();
     typeRun(c2.container);
     press(c2.container, 'ArrowRight');

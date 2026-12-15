@@ -17,7 +17,7 @@
 // ID scheme: <CATEGORY>-<NN>, zero-padded, stable — struck IDs are retired, never
 // reused. The globally FIRST case (E-01) is the empty starting point.
 
-import type { Envelope, NodeJson } from '../src/ast/index.js';
+import type { Envelope, ExprGlyph, NodeJson } from '../src/ast/index.js';
 import type { Caret, Path, SlotName } from '../src/engine/index.js';
 
 export interface CatalogCategory {
@@ -42,7 +42,7 @@ export interface CatalogCase {
    * (docs/context/interaction.md), not here.
    */
   readonly rules: readonly string[];
-  /** Seed AST (envelope v1). */
+  /** Seed AST (envelope v2). */
   readonly envelope: Envelope;
   /** Seed caret — must resolve in the seed envelope. */
   readonly caret: Caret;
@@ -51,19 +51,44 @@ export interface CatalogCase {
 }
 
 // ——— compact node builders (dev-only) ———
+// v2 (2026-12-15 expr-node rework): a flat row is ONE expr node whose cells
+// interleave operands with glyph cells; nested rows splice flat into the
+// parent (precedence comes from mathjs at projection); juxtaposition is plain
+// cell adjacency; a paren pair is `(`/`)` glyph cells around the spliced
+// content; a dangling close is a bare `)` glyph cell. Structure slots
+// (frac/pow/root/unit/fn args/assign) hold whole exprs — only a DIRECT expr
+// cell may not be an expr/assign.
 
 const num = (value: number): NodeJson => ({ type: 'num', value });
 const sym = (name: string): NodeJson => ({ type: 'sym', name });
-const op = (name: string, ...args: (NodeJson | null)[]): NodeJson => ({ type: 'op', op: name, args });
+const glyph = (g: ExprGlyph): NodeJson => ({ type: 'glyph', glyph: g });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
+/** The cells a row argument contributes: an expr splices flat, anything else
+ *  is one cell, null contributes nothing (expr cells are never null — a
+ *  dangling operator is just the trailing glyph cell). */
+const cellsOf = (node: NodeJson | null): NodeJson[] =>
+  node === null ? [] : node.type === 'expr' ? node.cells : [node];
+const OP_GLYPH: Readonly<Record<string, ExprGlyph>> = { add: '+', subtract: '-', multiply: '*' };
+/** An operator row: the args interleaved with the separator glyph cells. */
+const op = (name: string, ...args: (NodeJson | null)[]): NodeJson => {
+  if (name === 'unaryMinus') return expr(glyph('-'), ...args.flatMap(cellsOf));
+  const cells: NodeJson[] = [];
+  args.forEach((arg, i) => {
+    if (i > 0) cells.push(glyph(OP_GLYPH[name] ?? '+'));
+    cells.push(...cellsOf(arg));
+  });
+  return expr(...cells);
+};
 const fn = (name: string, ...args: (NodeJson | null)[]): NodeJson => ({ type: 'fn', name, args });
+/** A paren pair: `(`/`)` glyph cells around the child's spliced cells
+ *  (close=false: the dangling open paren). */
 const group = (child: NodeJson | null, close = true): NodeJson =>
-  close ? { type: 'group', parens: 'always', child } : { type: 'group', parens: 'always', child, close: false };
-/** Glyph-less juxtaposition (Owner amendment): a multiply row carrying the
- *  additive implicit marker — renders without × glyphs. */
-const jmp = (...args: (NodeJson | null)[]): NodeJson => ({ type: 'op', op: 'multiply', args, implicit: true });
-/** A movable close-fence glyph token (dangling, or paired via the open path). */
-const fence = (open?: (number | string)[]): NodeJson =>
-  open === undefined ? { type: 'fence', side: 'close' } : { type: 'fence', side: 'close', open };
+  close ? expr(glyph('('), ...cellsOf(child), glyph(')')) : expr(glyph('('), ...cellsOf(child));
+/** Juxtaposition: plain cell adjacency (no × glyph). */
+const jmp = (...args: (NodeJson | null)[]): NodeJson => expr(...args.flatMap(cellsOf));
+/** A dangling close paren: a bare `)` glyph cell (the v1 movable-fence token
+ *  and its open-path pairing are gone at the v2 cutover). */
+const fence = (_open?: (number | string)[]): NodeJson => glyph(')');
 const frac = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'frac', num: n, den: d });
 const pow = (b: NodeJson | null, e: NodeJson | null): NodeJson => ({ type: 'pow', base: b, exp: e });
 const root = (radicand: NodeJson | null, index?: NodeJson | null): NodeJson =>
@@ -73,8 +98,8 @@ const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', v
 /** Assignment (the `=` key, 2026-11-11): lhs/rhs slots, each any single node or null. */
 const asg = (lhs: NodeJson | null, rhs: NodeJson | null): NodeJson => ({ type: 'assign', lhs, rhs });
 
-const EMPTY_ENV: Envelope = { v: 1, root: null };
-const env = (rootNode: NodeJson | null): Envelope => ({ v: 1, root: rootNode });
+const EMPTY_ENV: Envelope = { v: 2, root: null };
+const env = (rootNode: NodeJson | null): Envelope => ({ v: 2, root: rootNode });
 
 // ——— caret builders ———
 
@@ -100,7 +125,7 @@ export const CATEGORIES: readonly CatalogCategory[] = [
   { key: 'U', title: 'Undo/redo walk-backs' },
   { key: 'R', title: 'Real-world formulas (typed + prebuilt to edit)' },
   { key: 'P', title: 'Known-suspect probes' },
-  { key: 'V', title: 'Contract rendering states (rework session 1: bare rows, implicit juxtaposition, movable fences)' },
+  { key: 'V', title: 'Contract rendering states (v2: glyph cells, juxtaposition seams, dangling parens)' },
   { key: 'A', title: 'Assignment — the `=` key (rules A1–A7, 2026-11-11)' },
   { key: 'G', title: 'Suggestion band + box (T9 keyboard path, 2026-12-12)' },
 ];
@@ -163,7 +188,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b (binary op row)',
     stress: 'Op row, caret on the interior seam (the `+` glyph position) — type `*`, arrows across, click the `+` separator mo.',
     envelope: env(op('add', sym('a'), sym('b'))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'N-04',
@@ -172,7 +197,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b + c (n-ary chain)',
     stress: 'Flat n-ary row, caret on the last interior seam — type `+`, Backspace at the seam.',
     envelope: env(op('add', sym('a'), sym('b'), sym('c'))),
-    caret: rw([], 2),
+    caret: rw([], 4),
   },
   {
     id: 'N-05',
@@ -181,7 +206,7 @@ export const CASES: readonly CatalogCase[] = [
     label: '−x (unary op row)',
     stress: 'Unary op row, caret after the operand — type `+`, Backspace twice.',
     envelope: env(op('unaryMinus', sym('x'))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'N-06',
@@ -196,10 +221,10 @@ export const CASES: readonly CatalogCase[] = [
     id: 'N-07',
     rules: ['T6', 'C4', 'D8'],
     category: 'N',
-    label: '(a + b) (group alone)',
-    stress: 'Group with a flat row child, caret on the group — type `)`, Left/Right, click the right edge zone of the group.',
+    label: '(a + b) (paren row alone)',
+    stress: 'Paren row, caret at the row end — type `)`, Left/Right, click the right edge zone.',
     envelope: env(group(op('add', sym('a'), sym('b')))),
-    caret: { kind: 'node', path: [], side: 'right' }, // 4a reseed: the whole-structure after-station
+    caret: rw([], 5), // v2: the paren row's end seam (the whole-structure after-station)
   },
   {
     id: 'N-08',
@@ -268,10 +293,10 @@ export const CASES: readonly CatalogCase[] = [
     id: 'N-15',
     rules: ['T7', 'OA-projection', 'D2'],
     category: 'N',
-    label: 'a + (row with a trailing empty cell — renders BARE, no □)',
-    stress: 'Op row with a null cell, caret in the cell — type `b`, Backspace, Ctrl+Backspace.',
+    label: 'a + (dangling trailing + glyph cell)',
+    stress: 'Row ending in a dangling + glyph, caret after it — type `b`, Backspace, Ctrl+Backspace.',
     envelope: env(op('add', sym('a'), null)),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
 
   // ——— X: nesting combinations ———
@@ -288,10 +313,10 @@ export const CASES: readonly CatalogCase[] = [
     id: 'X-02',
     rules: ['T6', 'T7', 'N2'],
     category: 'X',
-    label: '((a+b) + x)/y (group in a row inside a fraction)',
-    stress: 'Group as a row operand inside a numerator, caret on the seam — type `*` at the seam, Left, Down.',
+    label: '((a+b) + x)/y (paren span in a row inside a fraction)',
+    stress: 'Paren span as a row operand inside a numerator, caret on the seam — type `*` at the seam, Left, Down.',
     envelope: env(frac(op('add', group(op('add', sym('a'), sym('b'))), sym('x')), sym('y'))),
-    caret: rw(['num'], 1),
+    caret: rw(['num'], 6),
   },
   {
     id: 'X-03',
@@ -329,7 +354,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b + c, interior seam (index 1)',
     stress: 'Interior seam over the first `+` glyph — arrows, type `−` at the seam.',
     envelope: env(op('add', sym('a'), sym('b'), sym('c'))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'C-03',
@@ -338,7 +363,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b, row end seam (index 2)',
     stress: 'Filled end seam after the last operand — Right, type `^`, type `+`.',
     envelope: env(op('add', sym('a'), sym('b'))),
-    caret: rw([], 2),
+    caret: rw([], 3),
   },
   {
     id: 'C-04',
@@ -362,10 +387,10 @@ export const CASES: readonly CatalogCase[] = [
     id: 'C-06',
     rules: ['T7', 'OA-projection'],
     category: 'C',
-    label: 'a + (bare empty cell), caret on the row container itself',
-    stress: 'Self-on-container caret on a row with a pending cell — type `+`, Left/Right.',
+    label: 'a + (dangling +), caret at the row end after it',
+    stress: 'Row-end caret after the dangling + — type `+`, Left/Right.',
     envelope: env(op('add', sym('a'), null)),
-    caret: rw([], 1), // 4a reseed: the pending cell — the row's natural continue
+    caret: rw([], 2), // v2: after the dangling + glyph — the row's natural continue
   },
 
   // ——— T: typing from empty (instruction cases; seed = empty formula) ———
@@ -545,10 +570,10 @@ export const CASES: readonly CatalogCase[] = [
     id: 'I-02',
     rules: ['T1', 'T3', 'OA-projection'],
     category: 'I',
-    label: 'a + (bare empty cell — renders `a+`), caret in the null row cell',
-    stress: 'Null args cell — type `b`.',
+    label: 'a + (dangling + — renders `a+`), caret at the row end',
+    stress: 'Row end after the dangling + — type `b`.',
     envelope: env(op('add', sym('a'), null)),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'I-03',
@@ -557,16 +582,16 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + 5, end seam after the trailing number',
     stress: 'Filled end seam after a number operand — type `6`.',
     envelope: env(op('add', sym('x'), num(5))),
-    caret: rw([], 2),
+    caret: rw([], 3),
   },
   {
     id: 'I-04',
     rules: ['T1', 'OA-projection'],
     category: 'I',
-    label: 'a + (bare empty cell — renders `a+`), caret in the null row cell (operators)',
-    stress: 'Operand-expected cell — type `*`, then `-`.',
+    label: 'a + (dangling +), caret at the row end (operators)',
+    stress: 'Row end after the dangling + — type `*`, then `-`.',
     envelope: env(op('add', sym('a'), null)),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'I-05',
@@ -575,7 +600,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b, caret on b (last operand)',
     stress: 'Held last operand — type `(`, then `)`.',
     envelope: env(op('add', sym('a'), sym('b'))),
-    caret: tk([1], 1), // 4a reseed (OA-token-end)
+    caret: tk([2], 1), // v2: cell 2 (OA-token-end)
   },
   {
     id: 'I-06',
@@ -603,7 +628,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a+b+c, caret between the second `+` and `c`',
     stress: 'Operators insert alongside — type `+` (the `a+b++c` doubled-operator state and its projection reading).',
     envelope: env(op('add', sym('a'), sym('b'), sym('c'))),
-    caret: rw([], 2),
+    caret: rw([], 4),
   },
   {
     id: 'I-09',
@@ -612,7 +637,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a×b, caret at the × glyph seam',
     stress: 'A glyph before an existing operator — type `-` at the seam (the typed glyph inserts before the ×).',
     envelope: env(op('multiply', sym('a'), sym('b'))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'I-10',
@@ -621,7 +646,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x+y, caret at the end seam',
     stress: 'A digit at the shared gap after a symbol — digit-glue joins the left name (`y3`).',
     envelope: env(op('add', sym('x'), sym('y'))),
-    caret: rw([], 2),
+    caret: rw([], 3),
   },
   {
     id: 'I-11',
@@ -630,7 +655,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x+50, caret at the end seam',
     stress: 'A letter after a number — type `z` (the glyph-less 50·z juxtaposition pair).',
     envelope: env(op('add', sym('x'), num(50))),
-    caret: rw([], 2),
+    caret: rw([], 3),
   },
   {
     id: 'I-12',
@@ -639,7 +664,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a+5, caret at the end seam',
     stress: 'A decimal point after a number — type `.` (the `5.` trailing-dot state).',
     envelope: env(op('add', sym('a'), num(5))),
-    caret: rw([], 2),
+    caret: rw([], 3),
   },
   {
     id: 'I-13',
@@ -666,7 +691,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a+b, seam after b',
     stress: 'Structure key at a row seam — press `/`, then undo (Ctrl+Z): only the b is grabbed, and one undo returns it to the row with the caret restored.',
     envelope: env(op('add', sym('a'), sym('b'))),
-    caret: rw([], 2),
+    caret: rw([], 3),
   },
   {
     id: 'I-16',
@@ -675,7 +700,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'the group (a+b), caret on it',
     stress: 'A caret directly after a complete group — press `/`: the grab reads the whole group as one node.',
     envelope: env(group(op('add', sym('a'), sym('b')))),
-    caret: { kind: 'node', path: [], side: 'right' }, // 4a reseed: the after-group station
+    caret: rw([], 5), // v2: the paren row's end seam (the after-station)
   },
   {
     id: 'I-17',
@@ -742,7 +767,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b×c, seam on the +',
     stress: 'Mid-row seam in a mixed-precedence row — type `*` at the seam.',
     envelope: env(op('add', sym('a'), op('multiply', sym('b'), sym('c')))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'S-02',
@@ -750,10 +775,10 @@ export const CASES: readonly CatalogCase[] = [
     category: 'S',
     label: 'a×(b + c), seam on the ×',
     stress: 'Mid-row seam with a nested row as the right operand — type `+` at the seam.',
-    // 2026-12-13 operand hard rule: an unfenced add row can no longer stand as
-    // the multiplier — the parens (group) are the required fence.
+    // v2 operand rule: a multi-cell row operand must be paren-wrapped —
+    // the paren glyph span is the required fence.
     envelope: env(op('multiply', sym('a'), group(op('add', sym('b'), sym('c'))))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'S-03',
@@ -762,7 +787,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b + c, seam on the first + (same operator retyped)',
     stress: 'Mid-row seam — type `+` at the seam (the same operator), then Ctrl+Z.',
     envelope: env(op('add', sym('a'), sym('b'), sym('c'))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'S-04',
@@ -771,7 +796,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b + c, seam on the second +',
     stress: 'Second seam of a 3-operand row — type `*` at seam 2.',
     envelope: env(op('add', sym('a'), sym('b'), sym('c'))),
-    caret: rw([], 2),
+    caret: rw([], 4),
   },
   {
     id: 'S-05',
@@ -780,7 +805,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b + c, caret on b (mid-row operand)',
     stress: 'Node caret on a mid-row operand — type `-` while standing on b.',
     envelope: env(op('add', sym('a'), sym('b'), sym('c'))),
-    caret: tk([1], 1), // 4a reseed
+    caret: tk([2], 1), // v2: cell 2
   },
   {
     id: 'S-06',
@@ -789,7 +814,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b, seam on the + (structure token)',
     stress: 'Mid-row seam — type `/` at the seam.',
     envelope: env(op('add', sym('a'), sym('b'))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'S-07',
@@ -827,7 +852,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + y, end seam',
     stress: 'End seam with a node left of it — Backspace.',
     envelope: env(op('add', sym('x'), sym('y'))),
-    caret: rw([], 2),
+    caret: rw([], 3),
   },
   {
     id: 'B-04',
@@ -842,8 +867,8 @@ export const CASES: readonly CatalogCase[] = [
     id: 'B-05',
     rules: ['T7', 'OA-projection', 'D2'],
     category: 'B',
-    label: 'all-empty op row with ONE cell (renders nothing — degenerate, flagged), caret in the cell',
-    stress: 'Op row whose only cell is empty — Backspace in the cell.',
+    label: 'zero-cell expr row (degenerate), caret at its only seam',
+    stress: 'An expr with no cells at all — Backspace at its seam.',
     envelope: env(op('add', null)),
     caret: rw([], 0),
   },
@@ -883,16 +908,16 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + 50mm in a row, end seam',
     stress: 'Unit tail at the row end — Backspace through the label, watch the value follow.',
     envelope: env(op('add', sym('x'), unit(num(50), 'mm'))),
-    caret: rw([], 2),
+    caret: rw([], 3),
   },
   {
     id: 'B-10',
     rules: ['D2', 'S-066'],
     category: 'B',
-    label: '−x+ (leading negation with a nested trailing plus)',
+    label: '−x+ (leading − glyph, dangling trailing +)',
     stress: 'The dangling trailing operator — Backspace at the row end, then continue into x.',
     envelope: env(op('subtract', null, op('add', sym('x'), null))),
-    caret: rw([1], 1),
+    caret: rw([], 3),
   },
   {
     id: 'B-11',
@@ -901,7 +926,7 @@ export const CASES: readonly CatalogCase[] = [
     label: '2−−3 doubled interior, caret between the minuses',
     stress: 'BS between the two minus glyphs, then again from the other station.',
     envelope: env(op('subtract', num(2), null, num(3))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'B-12',
@@ -919,7 +944,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + abc, shared gap',
     stress: 'Backspace at the gap — the + glyph deletes and the operands juxtapose (the binding-glyph rule); Ctrl+Backspace does the same.',
     envelope: env(op('add', sym('x'), sym('abc'))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'B-14',
@@ -928,7 +953,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + 1/2, end seam after the fraction',
     stress: 'Backspace (the red highlight), Backspace again (the whole fraction with content goes; the + stays dangling) — then Ctrl+Z.',
     envelope: env(op('add', sym('x'), frac(num(1), num(2)))),
-    caret: rw([], 2),
+    caret: rw([], 3),
   },
   {
     id: 'B-15',
@@ -937,7 +962,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + 1/2, shared gap BEFORE the fraction',
     stress: 'Backspace at the gap left of the fraction — the + glyph deletes, x juxtaposes with the fraction; NO red highlight fires from this side.',
     envelope: env(op('add', sym('x'), frac(num(1), num(2)))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'B-16',
@@ -955,7 +980,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + □/2, caret in the empty numerator',
     stress: 'Backspace at the numerator □ — the denominator promotes inline, caret at the splice point.',
     envelope: env(op('add', sym('x'), frac(null, num(2)))),
-    caret: sl([1], 'num'),
+    caret: sl([2], 'num'),
   },
   {
     id: 'B-18',
@@ -964,7 +989,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'mroot ∛a with its empty index slot + an a^□ power (both unwrap shapes)',
     stress: 'Backspace at the mroot index □ — the radicand a promotes inline with the caret IN FRONT of it (x + |a); load again and Backspace at the exponent □.',
     envelope: env(op('add', sym('x'), { type: 'root', radicand: sym('a'), mroot: true } as NodeJson)),
-    caret: sl([1], 'index'),
+    caret: sl([2], 'index'),
   },
   {
     id: 'B-19',
@@ -973,7 +998,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a with an empty script label (x + a□ in a row)',
     stress: 'Backspace at the empty script — the sub dies, the base stays a plain symbol.',
     envelope: env(op('add', sym('x'), sub('a', ''))),
-    caret: { kind: 'token', path: [1], index: 0, label: 'sub' },
+    caret: { kind: 'token', path: [2], index: 0, label: 'sub' },
   },
   {
     id: 'B-20',
@@ -1015,28 +1040,28 @@ export const CASES: readonly CatalogCase[] = [
     id: 'B-24',
     rules: ['D8', 'S-076'],
     category: 'B',
-    label: '(a+b), caret after the group',
-    stress: 'Backspace (the close paren), then the letter-wise rundown to the open fence and the whole-group death.',
+    label: '(a+b), caret after the paren row',
+    stress: 'Backspace (the `)` glyph cell), then the letter-wise rundown to the `(` glyph and the whole-row death.',
     envelope: env(group(op('add', sym('a'), sym('b')))),
-    caret: { kind: 'node', path: [], side: 'right' }, // 4a reseed: the after-group station
+    caret: rw([], 5), // v2: the paren row's end seam (the after-station)
   },
   {
     id: 'B-25',
     rules: ['D8', 'S-076', 'C4'],
     category: 'B',
-    label: '(a+b), caret at the content start',
-    stress: 'Backspace at the content start — the open fence goes, content + close survive.',
+    label: '(a+b), caret at the content start (inside the parens)',
+    stress: 'Backspace at the content start — the `(` glyph goes, content + `)` survive.',
     envelope: env(group(op('add', sym('a'), sym('b')))),
-    caret: rw(['child'], 0),
+    caret: rw([], 1), // v2: the content start, inside the open paren glyph
   },
   {
     id: 'B-26',
     rules: ['D9', 'S-103', 'S-079'],
     category: 'B',
-    label: '(□) — the emptied group shows its placeholder',
-    stress: 'Backspace at the group □ — both fences in one stroke.',
+    label: '() — the empty paren row, caret between the paren glyphs',
+    stress: 'Backspace between the paren glyphs — the row dies in one stroke.',
     envelope: env(op('add', sym('x'), group(null))),
-    caret: sl([1], 'child'),
+    caret: rw([], 3), // v2: between the two paren glyph cells of the row
   },
   {
     id: 'B-27',
@@ -1054,7 +1079,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'forward Delete at the gap: x + |abc',
     stress: 'Delete (the first char right of the station), Ctrl+Delete (the whole token), then Delete against the fraction — nothing.',
     envelope: env(op('add', sym('x'), sym('abc'))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
 
   {
@@ -1082,7 +1107,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + √a, caret directly behind the whole root (position 2)',
     stress: 'Backspace highlights the root red; Backspace again deletes the entire root with its content.',
     envelope: env(op('add', sym('x'), root(sym('a')))),
-    caret: rw([], 2),
+    caret: rw([], 3),
   },
   {
     id: 'B-32',
@@ -1091,7 +1116,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + √□ — the EMPTY radicand, caret inside it',
     stress: "Backspace deletes ONLY the root structure — the + keeps dangling (x + |), nothing else goes (the owner's B-18 follow-up).",
     envelope: env(op('add', sym('x'), root(null))),
-    caret: sl([1], 'radicand'),
+    caret: sl([2], 'radicand'),
   },
   {
     id: 'B-33',
@@ -1100,7 +1125,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + 1/2, caret at the formula start — forward Delete through a pending cell',
     stress: 'Delete (removes x → |+1/2), Delete again (the dangling + goes → |1/2); reload and Delete at the fraction’s right-edge flank in x + 1/2 + y (the glyph ahead goes, the cells bond). Compare with Backspace at the same stations.',
     envelope: env(op('add', sym('x'), frac(num(1), num(2)), sym('y'))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'B-34',
@@ -1115,10 +1140,10 @@ export const CASES: readonly CatalogCase[] = [
     id: 'B-35',
     rules: ['OA-invisible-death', 'D1', 'D2', 'OA-visual-trumps'],
     category: 'B',
-    label: 'dangling implicit × with 50mm, caret at the unit seam (log rec-mwcb3stc-6)',
-    stress: 'Type x at the seam (the unit reverts to the 50·xmm pair), walk to the run’s end, Backspace everything away — the formula ends EMPTY: no leftover invisible rows in the AST, caret at the empty start.',
+    label: 'single-cell row holding 50mm, caret at the unit label start (log rec-mwcb3stc-6)',
+    stress: 'Type x at the seam (a 50·x juxtaposition forms), walk to the run’s end, Backspace everything away — the formula ends EMPTY: no leftover zero-cell rows in the AST, caret at the empty start.',
     envelope: env(jmp(null, unit(num(50), 'mm'))),
-    caret: tk([1], 0),
+    caret: tk([0], 0),
   },
   {
     id: 'B-36',
@@ -1136,7 +1161,7 @@ export const CASES: readonly CatalogCase[] = [
     label: '1 + 1/2, caret at the seam before the fraction (log rec-mwe0xrj1-0)',
     stress: 'Delete once — the fraction arms the red highlight (nothing logged); Delete again — the structure deletes with its content and the `+` dangles; one undo restores it whole.',
     envelope: env(op('add', num(1), frac(num(1), num(2)))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'B-38',
@@ -1145,27 +1170,27 @@ export const CASES: readonly CatalogCase[] = [
     label: '1 + √50 with a dangling trailing +, caret at the trailing pending cell (log rec-mwe11hta-1)',
     stress: 'Backspace — the outer row collapses and the caret rests at the row END (behind the ·√50), not inside the radicand; Backspace again — the root highlights red; once more — it deletes.',
     envelope: env(op('add', op('add', num(1), jmp(null, root(num(50)))), null)),
-    caret: rw([], 1),
+    caret: rw([], 4),
   },
   {
     id: 'B-39',
     rules: ['OA-sub-label-empty', 'OA-sub-right-exit', 'D1', 'D6', 'N4'],
     category: 'B',
-    label: '·x₅ implicit, caret at the script’s end (log rec-mwesfxub-7)',
+    label: 'x₅ in a single-cell row, caret at the script’s end (log rec-mwesfxub-7)',
     stress: 'Backspace — the script peels to the □ placeholder; Backspace again — the sub unwraps, the base x stays. ArrowRight from the script end — the caret exits to behind the subscript (the D5 seat), then typing continues the formula.',
     envelope: env(jmp(null, sub('x', '5'))),
-    caret: { kind: 'token', path: [1], index: 1, label: 'sub' },
+    caret: { kind: 'token', path: [0], index: 1, label: 'sub' },
   },
   {
     id: 'B-40',
     rules: ['OA-promote-row-end', 'D2', 'D5', 'OA-visual-trumps'],
     category: 'B',
-    label: '2×(1·√50·) — the dangling trailing × inside a × row cell (log rec-mwe11hta-1, row-container extension)',
-    stress: 'Backspace at the trailing pending cell (row [1] #3) or at the parent seam behind the row cell (row [] #2) — the caret rests at the row END behind the ×√50, never inside the radicand; Backspace again — the root highlights red; once more — it deletes with content.',
-    // 2026-12-13 operand hard rule: an unfenced add row can no longer be a pair
-    // cell — the nested row is a × row (same caret topology).
-    envelope: env(jmp(num(2), op('multiply', num(1), jmp(null, root(num(50))), null))),
-    caret: rw([1], 3),
+    label: '2×(1·√50·) — the dangling trailing × inside a paren-wrapped × row (log rec-mwe11hta-1)',
+    stress: 'Backspace at the trailing dangling × (inside the paren row) or at the parent seam behind the paren span — the caret rests at the row END behind the ×√50, never inside the radicand; Backspace again — the root highlights red; once more — it deletes with content.',
+    // v2: the nested × row stays visible as a paren span inside the outer × row
+    // (rows flatten; the paren glyphs keep the inner row atomic).
+    envelope: env(op('multiply', num(2), group(op('multiply', num(1), jmp(null, root(num(50))), null)))),
+    caret: rw([], 7), // v2: after the trailing dangling × glyph, inside the paren span
   },
 
   // ——— M: navigation (horizontal + vertical) ———
@@ -1202,10 +1227,10 @@ export const CASES: readonly CatalogCase[] = [
     category: 'M',
     label: '(x+y)², caret after y in the base row',
     stress: 'Power with a fenced base — Right, Left, Up, Down around the base/exp edge.',
-    // 2026-12-13 operand hard rule: a pow base row must be fenced in a group —
-    // the unfenced pow{add(x,y), 2} seed is rejected at the contract boundary.
+    // v2 pow-base rule: a multi-cell pow base must be fully paren-wrapped —
+    // the unfenced pow base is rejected at the contract boundary (powBaseViolation).
     envelope: env(pow(group(op('add', sym('x'), sym('y'))), num(2))),
-    caret: tk(['base', 'child', 1], 1), // 4a reseed
+    caret: tk(['base', 3], 1), // v2: the base paren row's b cell
   },
   {
     id: 'M-05',
@@ -1214,7 +1239,7 @@ export const CASES: readonly CatalogCase[] = [
     label: '³√(a+b), caret after b in the radicand row',
     stress: 'Indexed root — Up, Down between the radicand and index regions.',
     envelope: env(root(op('add', sym('a'), sym('b')), num(3))),
-    caret: tk(['radicand', 1], 1), // 4a reseed
+    caret: tk(['radicand', 2], 1), // v2: cell 2 of the radicand row
   },
   {
     id: 'M-06',
@@ -1250,7 +1275,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + 1/2, end of row (right after the fraction)',
     stress: 'Backspace at the station right after the fraction, then the structure death; Right, Left.',
     envelope: env(op('add', sym('x'), frac(num(1), num(2)))),
-    caret: rw([], 2),
+    caret: rw([], 3),
   },
   {
     id: 'M-10',
@@ -1259,7 +1284,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + 1/2 + y, caret before the y',
     stress: "Left from the y start (the fraction's right interface), Left/Right around the fraction.",
     envelope: env(op('add', sym('x'), frac(num(1), num(2)), sym('y'))),
-    caret: tk([2], 0),
+    caret: tk([4], 0),
   },
   {
     id: 'M-11',
@@ -1277,7 +1302,7 @@ export const CASES: readonly CatalogCase[] = [
     label: "1/(a+b), caret after the denominator group's b",
     stress: 'Vertical arrival into a slot holding a fenced group — Up from below the fraction, Down, Left/Right within.',
     envelope: env(frac(num(1), group(op('add', sym('a'), sym('b'))))),
-    caret: tk(['den', 'child', 1], 1),
+    caret: tk(['den', 3], 1),
   },
   {
     id: 'M-13',
@@ -1310,10 +1335,10 @@ export const CASES: readonly CatalogCase[] = [
     id: 'M-16',
     rules: ['OA-fence-flank', 'C4', 'OA-seam-caret-height', 'OA-visual-trumps'],
     category: 'M',
-    label: 'x + (a+b) + y, caret after the b — the fence flanks',
-    stress: 'The outside stations flanking a fenced group: Right (the post-paren station), Right again (over the glyph), Delete at the group content end, then reload and Backspace at the left-of-paren station (reach it from the x end).',
+    label: 'x + (a+b) + y, caret after the b — the paren flanks',
+    stress: 'The outside stations flanking a paren span: Right (the post-`)` station), Right again (over the glyph), Delete at the paren content end, then reload and Backspace at the left-of-`(` station (reach it from the x end).',
     envelope: env(op('add', sym('x'), group(op('add', sym('a'), sym('b'))), sym('y'))),
-    caret: tk([1, 'child', 1], 1),
+    caret: tk([5], 1),
   },
   {
     id: 'M-17',
@@ -1322,7 +1347,7 @@ export const CASES: readonly CatalogCase[] = [
     label: '1/(2+(3/4)), caret after the 2 — nested vertical memory',
     stress: "Up, Down (back at the plus); then Right into the nested 3/4, Up, Down (the nested layer's own memory); reload, Right into the nested fraction, Left back out (the sideways exit clears), Up, Down.",
     envelope: env(frac(num(1), group(op('add', num(2), frac(num(3), num(4)))))),
-    caret: tk(['den', 'child', 0], 1),
+    caret: tk(['den', 1], 1),
   },
   {
     id: 'M-18',
@@ -1331,25 +1356,25 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + ⁿ√a with an empty index slot, caret in the radicand row',
     stress: 'Left from the radicand start (into the empty index), Right back out, Up into the index — the index joined the horizontal step-through.',
     envelope: env(op('add', sym('x'), { type: 'root', radicand: sym('a'), mroot: true } as NodeJson)),
-    caret: tk([1, 'radicand'], 1),
+    caret: tk([2, 'radicand'], 1),
   },
   {
     id: 'M-19',
     rules: ['OA-closeparen-exit', 'S-097', 'C4', 'OA-token-end'],
     category: 'M',
-    label: "1/(a+b with the closing fence missing, caret after the b — the retyped `)`",
-    stress: 'Type `)` — the fence completes and the caret lands at the group’s right flank INSIDE the denominator (never right of the whole fraction); walk Right/Left from there.',
+    label: "1/(a+b with the `)` glyph missing, caret after the b — the retyped `)`",
+    stress: 'Type `)` — the paren span completes and the caret lands at the row’s right end INSIDE the denominator (never right of the whole fraction); walk Right/Left from there.',
     envelope: env(frac(num(1), group(op('add', sym('a'), sym('b')), false))),
-    caret: tk(['den', 'child', 1], 1),
+    caret: tk(['den', 3], 1),
   },
   {
     id: 'M-20',
     rules: ['OA-sub-right-exit', 'N4', 'OA-flank-stations', 'D5'],
     category: 'M',
-    label: '·x₅ implicit at the row end — the script end’s Right exit (log rec-mwesfxub-7, the N-12 trap)',
+    label: 'x₅ in a single-cell row at the row end — the script end’s Right exit (log rec-mwesfxub-7, the N-12 trap)',
     stress: 'From the script label’s end, ArrowRight must leave the subscript to the row-end seam behind it (never a no-op trap); from there Backspace arms the D5 highlight on the sub; ArrowRight again is the formula-end no-op.',
     envelope: env(jmp(null, sub('x', '5'))),
-    caret: { kind: 'token', path: [1], index: 1, label: 'sub' },
+    caret: { kind: 'token', path: [0], index: 1, label: 'sub' },
   },
 
   // ——— K: click placement (seed + precise click target in `stress`) ———
@@ -1360,16 +1385,16 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b — background clicks',
     stress: 'Click the math background at fractions 0.04 / 0.4 / 0.6 / 0.96 of the math extent.',
     envelope: env(op('add', sym('a'), sym('b'))),
-    caret: tk([1], 1), // 4a reseed: a reachable collapsed row end
+    caret: tk([2], 1), // v2: cell 2 — a reachable row end
   },
   {
     id: 'K-02',
     rules: ['C1'],
     category: 'K',
-    label: '(a+b) + c — group container clicks',
-    stress: 'Click the group mrow at fractions 0.9 / 0.1 / 0.5 of its extent.',
+    label: '(a+b) + c — paren-span container clicks',
+    stress: 'Click the paren span’s mrow at fractions 0.9 / 0.1 / 0.5 of its extent.',
     envelope: env(op('add', group(op('add', sym('a'), sym('b'))), sym('c'))),
-    caret: rw([], 1), // 4a reseed: the seam right after the group
+    caret: rw([], 6), // v2: the seam right after the paren span
   },
   {
     id: 'K-03',
@@ -1387,7 +1412,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b + c — separator glyph click',
     stress: 'Click the second `+` separator mo.',
     envelope: env(op('add', sym('a'), sym('b'), sym('c'))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'K-05',
@@ -1414,7 +1439,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + 12/34 + y — fraction bar clicks',
     stress: 'Click the mfrac bar at fractions 0.3 / 0.5 / 0.7 of its extent; also click the numerator and denominator glyphs mid-token.',
     envelope: env(op('add', sym('x'), frac(num(12), num(34)), sym('y'))),
-    caret: { kind: 'node', path: [1], side: 'right' }, // 4b-1 flank station
+    caret: { kind: 'node', path: [2], side: 'right' }, // 4b-1 flank station
   },
   {
     id: 'K-08',
@@ -1423,7 +1448,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + sin(a) + y — function head and fence glyph clicks',
     stress: 'Click the sin name mi; click the ( and ) fence glyphs at both halves of each glyph; click the fn mrow’s left edge zone.',
     envelope: env(op('add', sym('x'), fn('sin', sym('a')), sym('y'))),
-    caret: tk([1, 0], 1),
+    caret: tk([2, 0], 1),
   },
   {
     id: 'K-09',
@@ -1465,10 +1490,10 @@ export const CASES: readonly CatalogCase[] = [
     id: 'K-13',
     rules: ['C4', 'S-097', 'OA-fence-flank', 'C1'],
     category: 'K',
-    label: '(x) + ) — group fences and the dangling close glyph',
-    stress: 'Click the group’s ( and ) at both halves of each; click the dangling ) glyph at fractions 0.2 / 0.8; click the x inside the group.',
+    label: '(x) + ) — paren glyph cells and the dangling `)` glyph cell',
+    stress: 'Click the ( and ) glyph cells at both halves of each; click the dangling ) glyph cell at fractions 0.2 / 0.8; click the x inside the parens.',
     envelope: env(op('add', group(sym('x')), fence())),
-    caret: rw([], 2),
+    caret: rw([], 5),
   },
   {
     id: 'K-14',
@@ -1477,7 +1502,7 @@ export const CASES: readonly CatalogCase[] = [
     label: '1/2 + y — background snap clicks',
     stress: 'Click the math background at fractions 0.04 / 0.5 / 0.96 of the math extent.',
     envelope: env(op('add', frac(num(1), num(2)), sym('y'))),
-    caret: rw([], 2),
+    caret: rw([], 3),
   },
   {
     id: 'K-15',
@@ -1488,7 +1513,7 @@ export const CASES: readonly CatalogCase[] = [
     envelope: env(
       op('add', sym('x'), frac(num(1), op('add', num(2), sym('abc'))), sym('z')),
     ),
-    caret: tk([1, 'den', 1], 1),
+    caret: tk([2, 'den', 2], 1),
   },
   {
     id: 'K-16',
@@ -1497,7 +1522,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b — the blur-commit family',
     stress: 'Type a letter, then press Enter, then Tab, then Escape (refocus between): each commits and blurs — the formula persists in the JSON panel and the undo history dies with the session (demo default, S-106); type after refocus starts a new undo unit.',
     envelope: env(op('add', sym('a'), sym('b'))),
-    caret: rw([], 2),
+    caret: rw([], 3),
   },
   {
     id: 'K-17',
@@ -1515,7 +1540,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + 1/2 + y — operator glyph halves',
     stress: 'Click the LEFT half and the RIGHT half of each `+` separator glyph; type a letter at each result.',
     envelope: env(op('add', sym('x'), frac(num(12), num(34)), sym('y'))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'K-19',
@@ -1524,7 +1549,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + sin(a) + y — background clicks near the head',
     stress: 'Click the math background just left of sin (the + glyph zone and the fn mrow’s left edge zone); type a letter at each result.',
     envelope: env(op('add', sym('x'), fn('sin', sym('a')), sym('y'))),
-    caret: tk([1, 0], 1),
+    caret: tk([2, 0], 1),
   },
 
   // ——— U: undo/redo walk-backs ———
@@ -1545,7 +1570,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b, seam on the + — type then undo',
     stress: 'Type `*` at the seam, then Ctrl+Z.',
     envelope: env(op('add', sym('a'), sym('b'))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'U-03',
@@ -1610,7 +1635,7 @@ export const CASES: readonly CatalogCase[] = [
         op('multiply', num(2), sym('a')),
       ),
     ),
-    caret: rw(['num', 'child', 1, 'radicand'], 1),
+    caret: rw(['num', 4, 'radicand'], 2),
   },
   {
     id: 'R-02',
@@ -1629,7 +1654,7 @@ export const CASES: readonly CatalogCase[] = [
     label: '√(a²+b²) — Pythagorean root, caret on the + seam',
     stress: 'Type `×` at the radicand seam, Backspace on an exponent, Down/Up.',
     envelope: env(root(op('add', pow(sym('a'), num(2)), pow(sym('b'), num(2))))),
-    caret: rw(['radicand'], 1),
+    caret: rw(['radicand'], 2),
   },
   {
     id: 'R-04',
@@ -1645,10 +1670,10 @@ export const CASES: readonly CatalogCase[] = [
     id: 'R-05',
     rules: ['S-002', 'T7'],
     category: 'R',
-    label: 'π·r² — area of a circle, caret on the × seam',
+    label: 'π·r² (pi·r²) — area of a circle, caret on the × seam',
     stress: 'Type `/` at the seam, Right.',
-    envelope: env(op('multiply', sym('π'), pow(sym('r'), num(2)))),
-    caret: rw([], 1),
+    envelope: env(op('multiply', sym('pi'), pow(sym('r'), num(2)))), // pi is the flat expr spelling of π
+    caret: rw([], 2),
   },
   {
     id: 'R-06',
@@ -1678,7 +1703,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'x + a/b, end seam after the fraction',
     stress: 'Probe: end seam after a non-row operand — Right, type `^`; reset; type `+`.',
     envelope: env(op('add', sym('x'), frac(sym('a'), sym('b')))),
-    caret: rw([], 2),
+    caret: rw([], 3),
   },
   {
     id: 'P-02',
@@ -1687,7 +1712,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b at root, caret on b',
     stress: 'Probe: Right out of the root row’s last cell.',
     envelope: env(op('add', sym('a'), sym('b'))),
-    caret: tk([1], 1), // 4a reseed
+    caret: tk([2], 1), // v2: cell 2
   },
   {
     id: 'P-03',
@@ -1695,18 +1720,18 @@ export const CASES: readonly CatalogCase[] = [
     category: 'P',
     label: '(a+b)², caret after b in the base row',
     stress: 'Probe: Right out of the base row’s last cell (the row is nested in a power).',
-    // 2026-12-13 operand hard rule: the pow base row is fenced in a group.
+    // v2 pow-base rule: the multi-cell pow base is paren-wrapped.
     envelope: env(pow(group(op('add', sym('a'), sym('b'))), num(2))),
-    caret: tk(['base', 'child', 1], 1), // 4a reseed
+    caret: tk(['base', 3], 1), // v2: the base paren row's b cell
   },
   {
     id: 'P-04',
     rules: ['C1'],
     category: 'P',
-    label: '(a+b) + c — group edge-zone clicks',
-    stress: 'Probe: click the group mrow at fractions 0.74 / 0.76 / 0.9 of its extent (edge-zone boundary).',
+    label: '(a+b) + c — paren-span edge-zone clicks',
+    stress: 'Probe: click the paren span’s mrow at fractions 0.74 / 0.76 / 0.9 of its extent (edge-zone boundary).',
     envelope: env(op('add', group(op('add', sym('a'), sym('b'))), sym('c'))),
-    caret: rw([], 1), // 4a reseed: the seam right after the group
+    caret: rw([], 6), // v2: the seam right after the paren span
   },
   {
     id: 'P-05',
@@ -1733,7 +1758,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a + b + c, caret on the first + seam',
     stress: 'Probe: watch the overlay caret div’s pixel position at the seam.',
     envelope: env(op('add', sym('a'), sym('b'), sym('c'))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'P-08',
@@ -1759,8 +1784,8 @@ export const CASES: readonly CatalogCase[] = [
     id: 'V-01',
     rules: ['T7', 'OA-projection', 'S-004'],
     category: 'V',
-    label: '−x (bare leading minus — the empty cell sits LEFT of the glyph)',
-    stress: 'Renders bare (no placeholder): leading − with the empty cell before it — probe the caret anchor at the glyph edge, arrows, typing.',
+    label: '−x (leading − glyph cell — nothing before it)',
+    stress: 'Leading − glyph with no cell before it — probe the caret anchor at the glyph edge, arrows, typing.',
     envelope: env(op('subtract', null, sym('x'))),
     caret: rw([], 0),
   },
@@ -1768,35 +1793,35 @@ export const CASES: readonly CatalogCase[] = [
     id: 'V-02',
     rules: ['T1', 'OA-projection', 'S-006'],
     category: 'V',
-    label: '−x+ (leading minus OPERATES, trailing plus is bare and empty)',
-    stress: 'Nested glyphs: the inner row carries the leading −, the outer row carries the trailing bare + — probe arrows and the seam/caret anchors.',
+    label: '−x+ (leading − glyph, dangling trailing +)',
+    stress: 'Flat glyphs: leading −, then x, then a dangling trailing + — probe arrows and the seam/caret anchors.',
     envelope: env(op('add', op('subtract', null, sym('x')), null)),
-    caret: rw([], 1),
+    caret: rw([], 3),
   },
   {
     id: 'V-03',
     rules: ['T1', 'OA-projection'],
     category: 'V',
-    label: '2−−3 (interior empty cell — the doubled − reads unary on what follows)',
-    stress: 'Renders as two adjacent minus glyphs; the empty cell has no glyph of its own — probe the caret anchor between the two −.',
+    label: '2−−3 (two adjacent − glyph cells)',
+    stress: 'Two adjacent − glyph cells — probe the caret anchor between them.',
     envelope: env(op('subtract', num(2), null, num(3))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'V-04',
     rules: ['T1', 'OA-projection', 'S-001'],
     category: 'V',
     label: 'a+b++c (doubled + at an interior seam)',
-    stress: 'The ladder-operator row: bare empty cell between two + glyphs — probe seams, arrows, Backspace expectations.',
+    stress: 'Two adjacent + glyph cells mid-row — probe seams, arrows, Backspace.',
     envelope: env(op('add', sym('a'), sym('b'), null, sym('c'))),
-    caret: rw([], 2),
+    caret: rw([], 4),
   },
   {
     id: 'V-05',
     rules: ['T1', 'OA-projection'],
     category: 'V',
-    label: '+ (all-null row — glyph between two empty cells)',
-    stress: 'Both cells empty, the single + glyph carries the state — probe the caret anchors on both sides of the glyph.',
+    label: '+ (a lone + glyph cell — the degenerate row)',
+    stress: 'The single + glyph is the whole row — probe the caret anchors on both sides of the glyph.',
     envelope: env(op('add', null, null)),
     caret: rw([], 0),
   },
@@ -1804,7 +1829,7 @@ export const CASES: readonly CatalogCase[] = [
     id: 'V-06',
     rules: ['OA-juxtaposition', 'S-098'],
     category: 'V',
-    label: '5x (glyph-less juxtaposition — implicit multiply, no × glyph)',
+    label: '5x (juxtaposition — adjacent cells, no × glyph)',
     stress: 'Renders with NO operator glyph between the nodes — probe the seam caret, arrows, evaluation reading.',
     envelope: env(jmp(num(5), sym('x'))),
     caret: rw([], 1),
@@ -1813,17 +1838,17 @@ export const CASES: readonly CatalogCase[] = [
     id: 'V-07',
     rules: ['OA-juxtaposition'],
     category: 'V',
-    label: '5(a+b) (implicit multiply of a group — evaluates per contract)',
-    stress: 'Number before group, glyph-less — same probing shape as 5x one level up.',
+    label: '5(a+b) (juxtaposition of a number and a paren span)',
+    stress: 'Number before a paren span, no glyph between — same probing shape as 5x one level up.',
     envelope: env(jmp(num(5), group(op('add', sym('a'), sym('b'))))),
-    caret: tk([1, 'child', 1], 1), // 4a reseed: the group's interior content end
+    caret: tk([4], 1), // v2: the b cell of the spliced paren span
   },
   {
     id: 'V-08',
     rules: ['OA-juxtaposition'],
     category: 'V',
-    label: 'x3 (symbol before number — glyph-less REFUSAL state)',
-    stress: 'The annotation target: ambiguous with the name x3 — evaluation refuses; rendering stays glyph-less.',
+    label: 'x3 (symbol before number — REFUSAL seam state)',
+    stress: 'Ambiguous with the name x3 — evaluation refuses at projection; the red seam marker renders.',
     envelope: env(jmp(sym('x'), num(3))),
     caret: rw([], 1),
   },
@@ -1840,10 +1865,10 @@ export const CASES: readonly CatalogCase[] = [
     id: 'V-10',
     rules: ['OA-fence', 'S-097', 'C4'],
     category: 'V',
-    label: '(a+b (group missing its close fence — unbalanced, storable, refused)',
-    stress: 'The movable-paren deletion state: open fence stands, no closing glyph — probe rendering, evaluation refusal annotation.',
+    label: '(a+b (dangling open paren — unbalanced, storable, refused)',
+    stress: 'The dangling `(` glyph state: open paren stands, no closing glyph — probe rendering, refusal annotation.',
     envelope: env(group(op('add', sym('a'), sym('b')), false)),
-    caret: { kind: 'node', path: [], side: 'right' }, // 4a reseed: the after-station of the fenceless group
+    caret: rw([], 4), // v2: the row end after the dangling open paren's content
   },
   {
     id: 'V-11',
@@ -1859,23 +1884,23 @@ export const CASES: readonly CatalogCase[] = [
     rules: ['OA-fence', 'S-097', 'C4'],
     category: 'V',
     label: 'x+) (dangling close in a row — nothing unclosed to its left)',
-    stress: 'A standalone ) glyph token with no open fence — error-annotated per the contract, storable and rendering.',
+    stress: 'A standalone ) glyph cell with no open paren — error-annotated per the contract, storable and rendering.',
     envelope: env(op('add', sym('x'), fence())),
-    caret: nd([1]),
+    caret: nd([2]),
   },
   {
     id: 'V-13',
     rules: ['OA-fence', 'S-097'],
     category: 'V',
-    label: '(a+b over 2+) (displaced paired close — the ) completes the numerator’s open fence from the denominator row)',
-    stress: 'The movable-paren displaced state: the ) sits in the denominator row and PAIRS with the numerator’s open fence (stored via its path) — probe rendering + refusal.',
+    label: '(a+b over 2+) (a dangling ) glyph cell in the denominator row, a dangling ( in the numerator)',
+    stress: 'The ) glyph cell sits in the denominator row; cross-row parens never pair — it stays a dangling close — probe rendering + refusal.',
     envelope: env(
       frac(
         group(op('add', sym('a'), sym('b')), false),
         op('add', num(2), fence(['num'])),
       ),
     ),
-    caret: nd(['den', 1]),
+    caret: nd(['den', 2]),
   },
   {
     id: 'V-14',
@@ -1899,12 +1924,12 @@ export const CASES: readonly CatalogCase[] = [
     id: 'V-16',
     rules: ['T1', 'OA-juxtaposition', 'OA-mixed', 'OA-visual-trumps'],
     category: 'V',
-    label: '5x×3 (a mixed multiply row: an implicit subrow cell in an explicit row)',
-    stress: 'The session-2a mixed-row definition: the glyph-less 5x pair lives as its own implicit subrow; the outer explicit row carries the × — probe rendering and evaluation.',
+    label: '5x×3 (a juxtaposed pair inside an explicit × row — flat cells)',
+    stress: 'The 5x juxtaposition sits as plain adjacent cells inside the × row (rows flatten in v2) — probe rendering and evaluation.',
     envelope: env(op('multiply', jmp(num(5), sym('x')), num(3))),
     // 4b-1 reseed (OA-visual-trumps, twin elimination): the row-end seam
     // painted exactly where 3's in-token end paints — the canonical state.
-    caret: tk([1], 1),
+    caret: tk([3], 1),
   },
   {
     id: 'V-17',
@@ -1921,10 +1946,10 @@ export const CASES: readonly CatalogCase[] = [
     id: 'V-18',
     rules: ['S-097', 'C4', 'OA-fence'],
     category: 'V',
-    label: 'a dangling close after a complete group: (x) with a stray )',
-    stress: 'The movable-paren model: a typed ) with nothing unclosed to its left stores as a literal dangling close — renders, refuses at the gate.',
+    label: 'a dangling ) glyph cell after a complete paren span: (x) with a stray )',
+    stress: 'A typed ) with nothing unclosed to its left is a literal dangling ) glyph cell — renders, refuses at projection.',
     envelope: env(jmp(group(sym('x')), fence())),
-    caret: rw([], 2),
+    caret: rw([], 4),
   },
   {
     id: 'V-19',
@@ -1942,7 +1967,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'a fraction with the caret outside its empty denominator',
     stress: 'S-027 persistence probe: the den keeps its □ while the caret sits in the row after the fraction; click back into the □ (C2), navigate out (N8).',
     envelope: env(op('add', frac(sym('a'), null), num(2))),
-    caret: rw([], 1),
+    caret: rw([], 2),
   },
   {
     id: 'V-21',
@@ -2016,7 +2041,7 @@ export const CASES: readonly CatalogCase[] = [
     rules: ['A1', 'A4'],
     category: 'A',
     label: 'mid-row split result `a+b = c` (caret at the RHS start)',
-    stress: 'The `a+b|c` + `=` landing: the WHOLE `a+b` is the LHS. Walk lhs↔rhs across the `=` glyph; BS at the RHS start removes the glyph and the junction becomes a GAP (`a+(b c)` implicit pair, no `+`) — BS at that gap then merges the symbols (`a+bc`) (rec-mwcq61uh-0).',
+    stress: 'The `a+b|c` + `=` landing: the WHOLE `a+b` is the LHS. Walk lhs↔rhs across the `=` glyph; BS at the RHS start removes the assign and the junction becomes a plain juxtaposition gap (`a+(b c)` adjacent cells, no `+`) — BS at that gap then merges the symbols (`a+bc`) (rec-mwcq61uh-0).',
     envelope: env(asg(op('add', sym('a'), sym('b')), sym('c'))),
     caret: tk(['rhs'], 0),
   },
@@ -2054,23 +2079,23 @@ export const CASES: readonly CatalogCase[] = [
     label: 'multi-node LHS `a+b = 5` (declined evaluation, stored)',
     stress: 'A row LHS is a normal storable state: edit it letter-wise, rename it into a bare symbol (assignment-ness flips declined→live), or break it (live→declined). No dissolve either way.',
     envelope: env(asg(op('add', sym('a'), sym('b')), num(5))),
-    caret: rw(['lhs'], 1),
+    caret: rw(['lhs'], 2),
   },
   {
     id: 'A-08',
     rules: ['A5', 'A6'],
     category: 'A',
-    label: 'a mid-row assign `x + (a = b) + y`',
-    stress: 'The assign as a root-row cell: walk → through lhs→rhs→next cell; `=` inside its slots is a silent no-op; BS into it from the row seam descends into the rhs.',
-    envelope: env(op('add', sym('x'), asg(sym('a'), sym('b')), sym('y'))),
-    caret: tk([1, 'lhs'], 0),
+    label: 'an assign nested in a fraction slot `(a = b)/y`',
+    stress: 'The assign inside a structure slot (v2: assign is not a flat row cell): walk → through lhs→rhs→den; `=` inside its slots is a silent no-op; BS from the num slot descends into the lhs.',
+    envelope: env(frac(asg(sym('a'), sym('b')), sym('y'))),
+    caret: tk(['num', 'lhs'], 0),
   },
   {
     id: 'A-09',
     rules: ['A1', 'A4', 'C1'],
     category: 'A',
     label: 'structure RHS `x = ½` (caret in front of the fraction)',
-    stress: 'The `=` with a container RHS: the caret at the RHS start is the slot-boundary flank. Click the `=` glyph halves (lhs end / rhs start); BS at the rhs start splices into an implicit pair.',
+    stress: 'The `=` with a container RHS: the caret at the RHS start is the slot-boundary flank. Click the `=` glyph halves (lhs end / rhs start); BS at the rhs start splices lhs+rhs into one expr (a plain juxtaposition).',
     envelope: env(asg(sym('x'), frac(num(1), num(2)))),
     caret: { kind: 'node', path: ['rhs'], side: 'left' }, // the slot-boundary flank in front of the fraction
   },

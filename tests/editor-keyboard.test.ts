@@ -63,11 +63,11 @@ function press(container: HTMLElement, key: string, opts: KeyOpts = {}): Keyboar
 }
 
 const FRAC_ROWS = {
-  v: 1,
+  v: 2,
   root: {
     type: 'frac',
-    num: { type: 'op', op: 'add', args: [sym('x'), sym('y')] },
-    den: { type: 'op', op: 'add', args: [sym('c'), sym('d')] },
+    num: expr(sym('x'), glyph('+'), sym('y')),
+    den: expr(sym('c'), glyph('+'), sym('d')),
   },
 };
 
@@ -118,7 +118,7 @@ describe('key classification (pure)', () => {
 
 describe('T9 `_` entry key (rec-mwesdgob-6, 2026-11-13)', () => {
   it('typing x then `_` (shift+Slash) inserts the subscript over x; one undo unit; letters then fill the script label', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     press(container, 'x');
     expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(sym('x'))));
@@ -139,7 +139,7 @@ describe('T9 `_` entry key (rec-mwesdgob-6, 2026-11-13)', () => {
 
 describe('focus gate + preventDefault', () => {
   it('keys are ignored while the root is not focused; handled keys are preventDefault’ed once focused', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     const before = controller.getState();
 
     const unhandled = press(container, '5');
@@ -168,7 +168,7 @@ describe('focus gate + preventDefault', () => {
 
 describe('typing', () => {
   it('one printable key = exactly one typeToken op; a consecutive typing run COALESCES into one log entry (U1, session 5)', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
 
     press(container, '5');
@@ -193,34 +193,31 @@ describe('typing', () => {
   });
 
   it('a mid-row operator-adjacent caret inserts the glyph literally (S-006: before the existing operator)', () => {
-    const { controller, container } = make({ v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b')] } });
-    controller.placeCaret(row([], 1)); // the seam around the + glyph
+    const { controller, container } = make({ v: 2, root: expr(sym('a'), glyph('+'), sym('b')) });
+    controller.placeCaret(row([], 1)); // the seam between a and the + glyph
     container.focus();
     const ev = press(container, '*');
     expect(ev.defaultPrevented).toBe(true);
     expect(controller.getState().log.length).toBe(1); // one key = one op = one log entry
-    // 2026-12-13 operand hard rule: `*` at the seam never wraps the right
-    // segment row as an operand — the adjacent cell takes the glyph and the
-    // row stays flat: add[mul(a,□), b] (the 14 reading, never a·(□+b)).
-    expect(j(controller.getEnvelope().root)).toBe(
-      j({ type: 'op', op: 'add', args: [{ type: 'op', op: 'multiply', args: [sym('a'), null] }, sym('b')] }),
-    );
-    expect(j(controller.getState().caret)).toBe(j(row([0], 1)));
+    // T1 literal (2026-12-15 cutover: the v1 operand hard rules are superseded):
+    // the `*` splices in as a glyph cell before the existing + — the row stays flat
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('a'), glyph('*'), glyph('+'), sym('b'))));
+    expect(j(controller.getState().caret)).toBe(j(row([], 2)));
   });
 
   it('a letter at a row seam glues into the right token (N2/T3): one op, caret inside the glued token', () => {
-    const { controller, container } = make({ v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b')] } });
-    controller.placeCaret(row([], 1));
+    const { controller, container } = make({ v: 2, root: expr(sym('a'), glyph('+'), sym('b')) });
+    controller.placeCaret(row([], 2)); // the seam between the + glyph and b
     container.focus();
     const ev = press(container, 'x');
     expect(ev.defaultPrevented).toBe(true);
     expect(controller.getState().log.length).toBe(1);
-    expect(j(controller.getEnvelope().root)).toBe(j({ type: 'op', op: 'add', args: [sym('a'), sym('xb')] }));
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [1], index: 1 }));
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('a'), glyph('+'), sym('xb'))));
+    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [2], index: 1 }));
   });
 
   it('an unknown token (space) is a defined no-op', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     const before = controller.getState();
     const ev = press(container, ' ');
@@ -232,7 +229,7 @@ describe('typing', () => {
 
 describe('arrows', () => {
   it('pinned carets move to the expected nav-profile targets and movement never enters the log', () => {
-    const { controller, container } = make({ v: 1, root: { type: 'frac', num: sym('a'), den: sym('b') } });
+    const { controller, container } = make({ v: 2, root: { type: 'frac', num: sym('a'), den: sym('b') } });
     // 4a: seed at the in-token end (the old node caret painted the same spot)
     controller.placeCaret({ kind: 'token', path: ['num'], index: 1 });
     container.focus();
@@ -274,13 +271,13 @@ describe('vertical positional memory V2 (session 3 rewrite)', () => {
     container.focus();
 
     press(container, 'ArrowDown');
-    // 4a re-pin (OA-vertical-default): the den row's content END — d's end
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: ['den', 1], index: 1 }));
+    // 4a re-pin (OA-vertical-default): the den row's content END — d's end (expr cell 2)
+    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: ['den', 2], index: 1 }));
     expect(controller.getVerticalMemory().size).toBe(1); // the num region stored the origin
     press(container, 'ArrowLeft'); // N1: to d's start
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: ['den', 1], index: 0 }));
-    press(container, 'ArrowLeft'); // crosses the glyph to c's end (N1's exit rule)
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: ['den', 0], index: 1 }));
+    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: ['den', 2], index: 0 }));
+    press(container, 'ArrowLeft'); // steps onto the + glyph cell (N1's exit rule)
+    expect(j(controller.getState().caret)).toBe(j(node(['den', 1])));
     expect(controller.getVerticalMemory().size).toBe(1); // horizontal keys never disturb any store
     press(container, 'ArrowUp'); // arriving in the num region: the stored spot wins
     expect(j(controller.getState().caret)).toBe(j(start));
@@ -293,18 +290,18 @@ describe('vertical positional memory V2 (session 3 rewrite)', () => {
     container.focus();
     press(container, 'ArrowDown'); // → den (structural), stores num spot
     press(container, 'ArrowLeft');
-    press(container, 'ArrowLeft'); // → node(['den',0])
+    press(container, 'ArrowLeft'); // → node(['den',1]) — the + glyph cell
     press(container, 'ArrowUp'); // → stored num spot node(['num',0])
     expect(j(controller.getState().caret)).toBe(j(node(['num', 0])));
     press(container, 'ArrowDown'); // leaves num (re-stores it), arrives den → stored den spot fires
-    // 4a re-pin: the stored spot is c's in-token END (the position on leaving, with 4a benches)
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: ['den', 0], index: 1 }));
+    // 4a re-pin: the stored spot is the position on leaving (the + glyph cell, with 4a benches)
+    expect(j(controller.getState().caret)).toBe(j(node(['den', 1])));
     expect(controller.getState().log.length).toBe(0);
   });
 
   it('(c) nested regions store independently: inner-level retrace and outer-level ping-pong both fire', () => {
     const env = {
-      v: 1,
+      v: 2,
       root: {
         type: 'frac',
         num: { type: 'frac', num: sym('a'), den: sym('b') },
@@ -337,11 +334,11 @@ describe('vertical positional memory V2 (session 3 rewrite)', () => {
 
   it('(d) in-token indexes are recorded: a vertical round trip retraces the exact in-token caret', () => {
     const env = {
-      v: 1,
+      v: 2,
       root: {
         type: 'frac',
-        num: { type: 'op', op: 'add', args: [num(12), sym('x')] },
-        den: { type: 'op', op: 'add', args: [num(3), sym('y')] },
+        num: expr(num(12), glyph('+'), sym('x')),
+        den: expr(num(3), glyph('+'), sym('y')),
       },
     };
     const { controller, container } = make(env);
@@ -349,31 +346,22 @@ describe('vertical positional memory V2 (session 3 rewrite)', () => {
     controller.placeCaret(start);
     container.focus();
     press(container, 'ArrowDown');
-    // 4a re-pin (OA-vertical-default): the den row's content end (y's end)
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: ['den', 1], index: 1 }));
+    // 4a re-pin (OA-vertical-default): the den row's content end (y's end, expr cell 2)
+    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: ['den', 2], index: 1 }));
     press(container, 'ArrowUp');
     expect(j(controller.getState().caret)).toBe(j(start)); // stored in-token caret wins
     expect(controller.getState().log.length).toBe(0);
   });
 
   it('(e) nothing is ever cleared: typed op / undo / redo / click / backspace leave the map intact', () => {
-    const env = {
-      v: 1,
-      root: {
-        type: 'frac',
-        num: { type: 'op', op: 'add', args: [sym('x'), sym('y')] },
-        den: { type: 'op', op: 'add', args: [sym('c'), null] },
-      },
-    };
     // typed op
     {
-      const { controller, container } = make(env);
+      const { controller, container } = make(FRAC_ROWS);
       controller.placeCaret(node(['num', 0]));
       container.focus();
       press(container, 'ArrowDown');
       expect(controller.getVerticalMemory().size).toBe(1);
-      press(container, 'ArrowLeft'); // into the empty den cell
-      press(container, '5'); // typed op: tree change — V2 does NOT clear
+      press(container, '5'); // typed op at the den's end seam: glues into d — tree change, V2 does NOT clear
       expect(controller.getVerticalMemory().size).toBe(1);
       expect(controller.getState().log.length).toBe(1);
       press(container, 'ArrowUp'); // the num store still resolves → fires to the stored spot
@@ -408,7 +396,7 @@ describe('vertical positional memory V2 (session 3 rewrite)', () => {
   });
 
   it('(f) fire validation: a store whose caret no longer resolves is discarded and the structural target is used', () => {
-    const env = toJSON(initSession({ v: 1, root: { type: 'frac', num: sym('a'), den: sym('b') } }).root);
+    const env = toJSON(initSession({ v: 2, root: { type: 'frac', num: sym('a'), den: sym('b') } }).root);
     const res = applyVerticalKey(env, node(['den']), 'up', new Map([[regionKey({ parentPath: [], slot: 'num' }), { kind: 'node', path: ['gone'] }]]));
     expect(res.fired).toBe(false);
     // 4a re-pin (OA-vertical-default): the num content end
@@ -423,7 +411,7 @@ describe('vertical positional memory V2 (session 3 rewrite)', () => {
 
 describe('undo / redo via keyboard', () => {
   it('Ctrl+Z undoes and Ctrl+Y redoes byte-identically (tree + caret + log); both preventDefault while focused', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     press(container, '5');
     press(container, '+');
@@ -457,7 +445,7 @@ describe('undo / redo via keyboard', () => {
   });
 
   it('Ctrl+Shift+Z redoes as well (both z and Z with shift)', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     press(container, '5');
     press(container, '+');
@@ -475,7 +463,7 @@ describe('undo / redo via keyboard', () => {
   });
 
   it('a new op after undo clears the redo list — a subsequent redo is a no-op', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     press(container, '5');
     press(container, 'z', { ctrl: true });
@@ -490,7 +478,7 @@ describe('undo / redo via keyboard', () => {
   });
 
   it('redo-on-empty at session start is a no-op', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     const before = controller.getState();
     press(container, 'y', { ctrl: true });
@@ -528,99 +516,100 @@ describe('T8 — dead-key pending for the `^` position', () => {
   });
 
   it('a Dead ^ press: pending, preventDefaulted (OS composition suppressed), state byte-identical, nothing logged', () => {
-    const { controller, container } = make({ v: 1, root: sym('a') });
+    const { controller, container } = make({ v: 2, root: sym('a') });
     container.focus();
     const before = controller.getState();
     const ev = press(container, 'Dead', { shift: true, code: 'Backquote' });
     expect(ev.defaultPrevented).toBe(true);
     expect(controller.getState()).toBe(before); // the exact state object — no trace
-    expect(controller.getEnvelope()).toEqual({ v: 1, root: sym('a') });
+    expect(controller.getEnvelope()).toEqual({ v: 2, root: sym('a') });
   });
 
   it('the next character materializes the power with the character in the exponent (S-034)', () => {
-    const { controller, container } = make({ v: 1, root: sym('a') });
+    const { controller, container } = make({ v: 2, root: sym('a') });
     container.focus();
     press(container, 'Dead', { shift: true, code: 'Backquote' });
     press(container, '2');
-    // the exp slot holds an expr (chunk 6 rewire: slots hold exprs universally)
-    expect(j(controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2)))));
+    // the pow base wraps into an expr (chunk 6: a host token grabs as an expr
+    // cell) and the exp slot holds an expr (slots hold exprs universally)
+    expect(j(controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), expr(num(2)))));
     // 4a re-pin (OA-token-end): the typed 2's in-token end (exp cell 0)
     expect(controller.getState().caret).toEqual({ kind: 'token', path: ['exp', 0], index: 1 });
     // two ops for two keys — undo parity with a live layout's `^` then `2`;
     // undo walks the character, then the power
     expect(controller.getState().log.length).toBe(2);
     controller.undo();
-    expect(j(controller.getEnvelope().root)).toBe(j(pow(sym('a'), null)));
+    expect(j(controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), null)));
     controller.undo();
     expect(j(controller.getEnvelope().root)).toBe(j(sym('a')));
   });
 
   it('a dead key on another position (e.g. a shifted one) arms too: Dead + `2` (live-check flow, 2026-11-09)', () => {
-    const { controller, container } = make({ v: 1, root: sym('a') });
+    const { controller, container } = make({ v: 2, root: sym('a') });
     container.focus();
     press(container, 'Dead', { shift: true, code: 'BracketLeft' });
     press(container, '2');
-    expect(j(controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2)))));
+    expect(j(controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), expr(num(2)))));
   });
 
   it('Firefox/Windows `Process` keystrokes resolve the pending: the physical code supplies the character (2026-11-09 live-check bug)', () => {
     // Firefox on Windows: the composed second keystroke reports key='Process'
     // (no character identity) — without the code fallback the digit was lost
     // and no power ever materialized.
-    const digit = make({ v: 1, root: sym('a') });
+    const digit = make({ v: 2, root: sym('a') });
     digit.container.focus();
     press(digit.container, 'Dead', { shift: true, code: 'BracketLeft' });
     press(digit.container, 'Process', { code: 'Digit2' });
-    expect(j(digit.controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2)))));
+    expect(j(digit.controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), expr(num(2)))));
     // a letter arrives the same way
-    const letter = make({ v: 1, root: sym('a') });
+    const letter = make({ v: 2, root: sym('a') });
     letter.container.focus();
     press(letter.container, 'Dead', { shift: true, code: 'Backquote' });
     press(letter.container, 'Process', { code: 'KeyN' });
-    expect(j(letter.controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(sym('n')))));
+    expect(j(letter.controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), expr(sym('n')))));
     // an unmappable code (e.g. Space completing the composition): the power
     // materializes with the empty □ exponent — the composed char is retyped
-    const bare = make({ v: 1, root: sym('a') });
+    const bare = make({ v: 2, root: sym('a') });
     bare.container.focus();
     press(bare.container, 'Dead', { shift: true, code: 'Backquote' });
     press(bare.container, 'Process', { code: 'Space' });
-    expect(j(bare.controller.getEnvelope().root)).toBe(j(pow(sym('a'), null)));
+    expect(j(bare.controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), null)));
   });
 
   it('Firefox composition path (2026-11-09 live check): the composed character arrives via compositionend and resolves the pending', () => {
     // normalized composition forms → the base character lands in the exponent
     const compose = (data: string): { controller: EditorController } => {
-      const { controller, container } = make({ v: 1, root: sym('a') });
+      const { controller, container } = make({ v: 2, root: sym('a') });
       container.focus();
       press(container, 'Dead', { code: 'Backquote' });
       container.dispatchEvent(new CompositionEvent('compositionend', { data }));
       return { controller };
     };
-    expect(j(compose('2\u0302').controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2))))); // decomposed digit
-    expect(j(compose('^2').controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2))))); // spacing-circumflex prefix (non-composable emission)
-    expect(j(compose('e\u0302').controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(sym('e'))))); // decomposed letter
-    expect(j(compose('^').controller.getEnvelope().root)).toBe(j(pow(sym('a'), null))); // dead-^ + SPACE (S-035 B)
-    expect(j(compose('').controller.getEnvelope().root)).toBe(j(pow(sym('a'), null))); // unrecoverable data: at least the empty power
+    expect(j(compose('2\u0302').controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), expr(num(2))))); // decomposed digit
+    expect(j(compose('^2').controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), expr(num(2))))); // spacing-circumflex prefix (non-composable emission)
+    expect(j(compose('e\u0302').controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), expr(sym('e'))))); // decomposed letter
+    expect(j(compose('^').controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), null))); // dead-^ + SPACE (S-035 B)
+    expect(j(compose('').controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), null))); // unrecoverable data: at least the empty power
   });
 
   it('the keyup last resort resolves a pending that keydown/compositionend never delivered', () => {
-    const { controller, container } = make({ v: 1, root: sym('a') });
+    const { controller, container } = make({ v: 2, root: sym('a') });
     container.focus();
     press(container, 'Dead', { code: 'Backquote' });
     container.dispatchEvent(new KeyboardEvent('keyup', { key: '2', bubbles: true }));
-    expect(j(controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2)))));
+    expect(j(controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), expr(num(2)))));
     // a second resolution attempt (however it arrives) never double-fires
     container.dispatchEvent(new CompositionEvent('compositionend', { data: '^' }));
     expect(controller.getState().log.length).toBe(2); // the pow op + the digit — one power total
     // without a pending, keyup resolves nothing
-    const plain = make({ v: 1, root: sym('a') });
+    const plain = make({ v: 2, root: sym('a') });
     plain.container.focus();
     plain.container.dispatchEvent(new KeyboardEvent('keyup', { key: '5', bubbles: true }));
     expect(j(plain.controller.getEnvelope().root)).toBe(j(sym('a')));
   });
 
   it('the empty-formula dead-^ flow: `1` lands in the exponent of pow(□, 1)', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     press(container, 'Dead', { shift: true, code: 'Backquote' });
     press(container, '1');
@@ -629,36 +618,36 @@ describe('T8 — dead-key pending for the `^` position', () => {
   });
 
   it('SPACE resolves the pending to the empty □ exponent (S-035 B); the OS-emitted literal ^ is swallowed as intent', () => {
-    const { controller, container } = make({ v: 1, root: sym('a') });
+    const { controller, container } = make({ v: 2, root: sym('a') });
     container.focus();
     press(container, 'Dead', { shift: true, code: 'Backquote' });
     press(container, ' ');
-    expect(j(controller.getEnvelope().root)).toBe(j(pow(sym('a'), null)));
+    expect(j(controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), null)));
     expect(controller.getState().caret).toEqual({ kind: 'slot', path: [], slot: 'exp' });
     expect(controller.getState().log.length).toBe(1); // the space re-dispatch no-ops in the exponent void
     // the platform that emits the literal `^` after the dead press instead:
-    const other = make({ v: 1, root: sym('a') });
+    const other = make({ v: 2, root: sym('a') });
     other.container.focus();
     press(other.container, 'Dead', { shift: true, code: 'Backquote' });
     press(other.container, '^', { code: 'Backquote' });
-    expect(j(other.controller.getEnvelope().root)).toBe(j(pow(sym('a'), null)));
+    expect(j(other.controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), null)));
     expect(other.controller.getState().log.length).toBe(1); // one power only — the literal was the intent
   });
 
   it('a dead-^ re-press re-arms (idempotent): still nothing until the next key, then ONE power (owner ruling)', () => {
-    const { controller, container } = make({ v: 1, root: sym('a') });
+    const { controller, container } = make({ v: 2, root: sym('a') });
     container.focus();
     press(container, 'Dead', { shift: true, code: 'Backquote' });
     const mid = controller.getState();
     press(container, 'Dead', { shift: true, code: 'Backquote' });
     expect(controller.getState()).toBe(mid);
     press(container, '2');
-    expect(j(controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2)))));
+    expect(j(controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), expr(num(2)))));
     expect(controller.getState().log.length).toBe(2);
   });
 
   it('one-shot (owner ruling 2026-11-09): Backspace discards the pending and does its ordinary job — no power ever', () => {
-    const { controller, container } = make({ v: 1, root: sym('a') });
+    const { controller, container } = make({ v: 2, root: sym('a') });
     container.focus();
     press(container, 'Dead', { shift: true, code: 'Backquote' });
     press(container, 'Backspace');
@@ -666,7 +655,7 @@ describe('T8 — dead-key pending for the `^` position', () => {
   });
 
   it('one-shot: an arrow discards the pending; the following character types ordinarily (no power)', () => {
-    const { controller, container } = make({ v: 1, root: sym('a') });
+    const { controller, container } = make({ v: 2, root: sym('a') });
     container.focus();
     press(container, 'Dead', { shift: true, code: 'Backquote' });
     press(container, 'ArrowLeft');
@@ -678,7 +667,7 @@ describe('T8 — dead-key pending for the `^` position', () => {
   });
 
   it('one-shot: pure caret placement (the click path) discards the pending', () => {
-    const { controller, container } = make({ v: 1, root: sym('a') });
+    const { controller, container } = make({ v: 2, root: sym('a') });
     container.focus();
     press(container, 'Dead', { shift: true, code: 'Backquote' });
     controller.placeCaret({ kind: 'token', path: [], index: 0 });
@@ -687,7 +676,7 @@ describe('T8 — dead-key pending for the `^` position', () => {
   });
 
   it('one-shot: blur discards the pending with no trace', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     press(container, 'Dead', { shift: true, code: 'Backquote' });
     container.dispatchEvent(new Event('blur'));
@@ -700,11 +689,11 @@ describe('T8 — dead-key pending for the `^` position', () => {
     // The character resolves the pending; composition remnants never reach
     // the formula.
     for (const opts of [{ code: 'Quote' }, { shift: false, code: 'Backquote' }, {}] as KeyOpts[]) {
-      const { controller, container } = make({ v: 1, root: sym('a') });
+      const { controller, container } = make({ v: 2, root: sym('a') });
       container.focus();
       press(container, 'Dead', opts);
       press(container, '2');
-      expect(j(controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2)))));
+      expect(j(controller.getEnvelope().root)).toBe(j(pow(expr(sym('a')), expr(num(2)))));
     }
   });
 });

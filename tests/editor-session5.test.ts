@@ -54,7 +54,7 @@ const snap = (c: EditorController): string => j([c.getEnvelope(), c.getState().c
 
 describe('session 5 — U1: the ruled undo traces through the keyboard path', () => {
   it('S-082 typo-fix chain: retype → backspace → original run, three undos in that order, byte-exact', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     const fwd: string[] = [];
     for (const ch of ['x', 'y', 'z']) press(container, ch);
@@ -92,7 +92,7 @@ describe('session 5 — U1: the ruled undo traces through the keyboard path', ()
 
   it('S-085 function-conversion chain: `a+sin(a|)` → `a+sin(|□)` → `a+sin|`; the `(`-press + conversion is ONE unit (the sin head is seeded — a typed `sin` run is parser-shadowed in the v2 expr surface)', () => {
     // chunk 6 rewire: the head lives in an expr cell; the arg wraps in an expr
-    const seed = { v: 1, root: expr(sym('a'), glyph('+'), sym('sin')) };
+    const seed = { v: 2, root: expr(sym('a'), glyph('+'), sym('sin')) };
     const { controller, container } = make(seed);
     controller.placeCaret(tok([2], 3)); // the sin head's end
     container.focus();
@@ -124,35 +124,32 @@ describe('session 5 — U1: the ruled undo traces through the keyboard path', ()
     expect(snap(controller)).toBe(fwd[2]);
   });
 
-  it('S-086 head swap: undo removes the typed `cos(` head in one step; the next undo restores the `sin(` head — two ordinary edits', () => {
+  it('S-086 head dissolution (v2): BS at the fn argument start dissolves the fn into its arg row in ONE unit — no fence token survives; undo restores the fn head, redo replays the dissolution', () => {
     const seed = {
-      v: 1,
-      root: { type: 'fn', name: 'sin', args: [{ type: 'op', op: 'add', args: [sym('a'), sym('b')] }] },
+      v: 2,
+      root: fn('sin', expr(sym('a'), glyph('+'), sym('b'))),
     };
     const { controller, container } = make(seed);
     controller.placeCaret(rowc([], 0)); // the argument start
     container.focus();
-    press(container, 'Backspace'); // D7(b): the atomic head dies, content + `)` survive
+    press(container, 'Backspace'); // the atomic head dies: the fn dissolves into its arg expr at the root (v2 has no movable fence token)
     const afterBs = snap(controller);
-    expect(j(controller.getEnvelope().root)).toContain('fence');
-    expect(controller.getState().log.length).toBe(1);
-    for (const ch of ['c', 'o', 's', '(']) press(container, ch); // OA-rehead: rebinds the pair
-    expect(j(controller.getEnvelope().root)).toBe(
-      j({ type: 'fn', name: 'cos', args: [{ type: 'op', op: 'add', args: [sym('a'), sym('b')] }] }),
-    );
-    expect(controller.getState().log.length).toBe(2); // the swap = two units
-    expect(controller.getState().log[1].ops.length).toBe(4); // `cos(` is ONE coalesced unit (the rebind `(` coalesces)
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('a'), glyph('+'), sym('b'))));
+    expect(j(controller.getEnvelope().root)).not.toContain('fence');
+    expect(j(controller.getState().caret)).toBe(j(tok([0], 0)));
+    expect(controller.getState().log.length).toBe(1); // the dissolution is one undo unit
     press(container, 'z', { ctrl: true });
-    expect(snap(controller)).toBe(afterBs); // one undo removes the whole typed cos( head
-    press(container, 'z', { ctrl: true });
-    expect(j(controller.getEnvelope().root)).toBe(j(seed.root)); // the next undo restores the sin( head
+    expect(j(controller.getEnvelope().root)).toBe(j(seed.root)); // one undo restores the sin( head byte-exactly
     expect(j(controller.getState().caret)).toBe(j(rowc([], 0)));
+    expect(controller.getState().log.length).toBe(0);
+    press(container, 'y', { ctrl: true });
+    expect(snap(controller)).toBe(afterBs); // redo replays the dissolution byte-exactly
   });
 });
 
 describe('session 5 — U1: run closers + a plain typing-run undo/redo walk', () => {
   it('arrow / click / Backspace / structure key each close the run; blur closes it too (K2/K3 test below)', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     const envCaret = () => j([controller.getEnvelope().root, controller.getState().caret]);
     press(container, 'a');
@@ -205,7 +202,7 @@ describe('session 5 — U1: run closers + a plain typing-run undo/redo walk', ()
   });
 
   it('the S-051 settle on a leaving key joins the open run (U1/U6): `50mm` + `+`', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     for (const ch of ['5', '0', 'm', 'm']) press(container, ch);
     expect(controller.getState().log.length).toBe(2); // U1 pair-birth break: [50 run], [mm run]
@@ -217,7 +214,7 @@ describe('session 5 — U1: run closers + a plain typing-run undo/redo walk', ()
   });
 
   it('U2 re-pin through the keyboard: one undo unwinds the `/` structure creation incl. the node-grab (S-083)', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     press(container, 'b');
     press(container, '/');
@@ -232,58 +229,57 @@ describe('session 5 — U1: run closers + a plain typing-run undo/redo walk', ()
 });
 
 describe('session 5 — K1: iterative Home/End through the keyboard path', () => {
+  // v2 expr seed: x + frac(1, 2+abc) + z — the glyph cells shift the cell indices (frac is cell 2, z is cell 4)
   const nested = {
-    v: 1,
-    root: {
-      type: 'op',
-      op: 'add',
-      args: [
-        sym('x'),
-        { type: 'frac', num: num(1), den: { type: 'op', op: 'add', args: [num(2), sym('abc')] } },
-        sym('z'),
-      ],
-    },
+    v: 2,
+    root: expr(
+      sym('x'),
+      glyph('+'),
+      frac(num(1), expr(num(2), glyph('+'), sym('abc'))),
+      glyph('+'),
+      sym('z'),
+    ),
   };
 
   it('in-token → slot row → enclosing row directly (S-105 A) → formula end; both directions; never a sibling slot; never logged', () => {
     const { controller, container } = make(nested);
-    controller.placeCaret(tok([1, 'den', 1], 1)); // mid "abc" in the denominator
+    controller.placeCaret(tok([2, 'den', 2], 1)); // mid "abc" in the denominator
     container.focus();
     const logLen = controller.getState().log.length;
 
     press(container, 'End');
-    expect(j(controller.getState().caret)).toBe(j(tok([1, 'den', 1], 3))); // local: abc end
+    expect(j(controller.getState().caret)).toBe(j(tok([2, 'den', 2], 3))); // local: abc end
     press(container, 'End');
-    expect(j(controller.getState().caret)).toBe(j(tok([2], 1))); // S-105 A: directly the enclosing row's end (z), not the frac flank
+    expect(j(controller.getState().caret)).toBe(j(tok([4], 1))); // S-105 A: directly the enclosing row's end (z), not the frac flank
     const atFormulaEnd = controller.getState();
     press(container, 'End');
     expect(controller.getState()).toBe(atFormulaEnd); // defined no-op at the formula end
 
     press(container, 'Home');
-    expect(j(controller.getState().caret)).toBe(j(tok([2], 0)));
+    expect(j(controller.getState().caret)).toBe(j(tok([4], 0)));
     press(container, 'Home');
     expect(j(controller.getState().caret)).toBe(j(tok([0], 0))); // formula row start = x's start
     const atFormulaStart = controller.getState();
     press(container, 'Home');
     expect(controller.getState()).toBe(atFormulaStart); // no-op
 
-    // from the 2's end inside the slot: Home → 2's start → directly x's start
-    controller.placeCaret(tok([1, 'den', 0], 1));
+    // from the 2's end inside the slot: Home → 2's start → the den row start is the same station → directly x's start
+    controller.placeCaret(tok([2, 'den', 0], 1));
     press(container, 'Home');
-    expect(j(controller.getState().caret)).toBe(j(tok([1, 'den', 0], 0)));
+    expect(j(controller.getState().caret)).toBe(j(tok([2, 'den', 0], 0)));
     press(container, 'Home');
     expect(j(controller.getState().caret)).toBe(j(tok([0], 0)));
 
     // from the numerator: End walks num end → enclosing row end — never into the denominator
-    controller.placeCaret(tok([1, 'num'], 0));
+    controller.placeCaret(tok([2, 'num'], 0));
     press(container, 'End');
-    expect(j(controller.getState().caret)).toBe(j(tok([1, 'num'], 1)));
+    expect(j(controller.getState().caret)).toBe(j(tok([2, 'num'], 1)));
     press(container, 'End');
-    expect(j(controller.getState().caret)).toBe(j(tok([2], 1)));
+    expect(j(controller.getState().caret)).toBe(j(tok([4], 1)));
     expect(j(controller.getState().caret)).not.toContain('den');
 
     // Ctrl+Home/End stay unbound: pass through, no movement, not preventDefault'ed
-    controller.placeCaret(tok([1, 'den', 1], 2));
+    controller.placeCaret(tok([2, 'den', 2], 2));
     const before = controller.getState();
     const ctrlHome = press(container, 'Home', { ctrl: true });
     expect(ctrlHome.defaultPrevented).toBe(false);
@@ -293,7 +289,7 @@ describe('session 5 — K1: iterative Home/End through the keyboard path', () =>
   });
 
   it('flat row + fn after-station: Home/End on `sin(x,y)` escalate to the fence-past stations', () => {
-    const { controller, container } = make({ v: 1, root: { type: 'fn', name: 'sin', args: [sym('x'), sym('y')] } });
+    const { controller, container } = make({ v: 2, root: { type: 'fn', name: 'sin', args: [sym('x'), sym('y')] } });
     controller.placeCaret(tok([1], 0));
     container.focus();
     press(container, 'End');
@@ -314,7 +310,7 @@ describe('session 5 — K1: iterative Home/End through the keyboard path', () =>
 
 describe('session 5 — K2/K3: Enter/Tab/Escape commit + blur', () => {
   it('Enter commits and blurs: the blur event fires, state persists, keys gate while unfocused, and blur closed the typing run', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     press(container, 'a');
     expect(controller.getState().log.length).toBe(1);
@@ -336,8 +332,8 @@ describe('session 5 — K2/K3: Enter/Tab/Escape commit + blur', () => {
 
   it('Tab and Escape behave the same Integral-side (commit + blur); Escape adds no follow-up action', () => {
     for (const key of ['Tab', 'Escape']) {
-      const { controller, container } = make({ v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b')] } });
-      controller.placeCaret(rowc([], 2));
+      const { controller, container } = make({ v: 2, root: expr(sym('a'), glyph('+'), sym('b')) });
+      controller.placeCaret(rowc([], 3)); // the row end (cell 2 is b; cell 1 the + glyph)
       container.focus();
       let blurCount = 0;
       container.addEventListener('blur', () => blurCount++);
@@ -353,7 +349,7 @@ describe('session 5 — K2/K3: Enter/Tab/Escape commit + blur', () => {
 
 describe('session 5 rider — RESOLVED in the consolidated cleanup: the mroot □-index typing fills the index and drops the flag', () => {
   it('typing at an mroot empty index sticks (the flag drops) — no rejection is recorded', () => {
-    const seed = { v: 1, root: { type: 'root', radicand: num(5), mroot: true } };
+    const seed = { v: 2, root: { type: 'root', radicand: num(5), mroot: true } };
     const { controller, container } = make(seed);
     controller.placeCaret(sl([], 'index')); // the □ index slot
     container.focus();
@@ -361,7 +357,7 @@ describe('session 5 rider — RESOLVED in the consolidated cleanup: the mroot �
     expect(ev.defaultPrevented).toBe(true); // the key is handled
     // the flag-drop fix: the index fills (expr-wrapped — chunk 6 rewire: slots hold exprs), `mroot: true` drops, the op applies
     expect(j(controller.getEnvelope())).toBe(
-      j({ v: 1, root: { type: 'root', radicand: num(5), index: expr(num(5)) } }),
+      j({ v: 2, root: { type: 'root', radicand: num(5), index: expr(num(5)) } }),
     );
     expect(controller.getState().log.length).toBe(1); // one logged unit
     expect(controller.getState().caret).toEqual(tok(['index', 0], 1));

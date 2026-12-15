@@ -19,7 +19,7 @@ afterEach(() => vi.restoreAllMocks());
 
 const num = (value: number) => ({ type: 'num', value });
 const sym = (name: string) => ({ type: 'sym', name });
-const op = (name: string, ...args: (unknown | null)[]) => ({ type: 'op', op: name, args });
+const glyph = (g: string) => ({ type: 'glyph', glyph: g });
 const frac = (n: unknown, d: unknown) => ({ type: 'frac', num: n, den: d });
 const expr = (...cells: unknown[]) => ({ type: 'expr', cells });
 const node = (path: readonly (number | string)[]): Caret => ({ kind: 'node', path });
@@ -92,7 +92,7 @@ describe('the dead-key rider: deadComposedBase (the Firefox/Windows two-characte
 
 describe('the Firefox/Windows dead-key sequence through the controller (the session rider pin)', () => {
   it('keydown key="Dead" then keydown key="^2" (isComposing=false) → the power materializes with 2 in the exponent — no composition events at all', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     press(container, 'Dead');
     // the follow-up keydown carries the composed output as a two-character key
@@ -114,76 +114,69 @@ describe('the Firefox/Windows dead-key sequence through the controller (the sess
 
 describe('the ruled chains through the keyboard', () => {
   const FRAC = {
-    v: 1,
-    root: {
-      type: 'op',
-      op: 'add',
-      args: [
-        sym('x'),
-        { type: 'frac', num: num(12), den: num(3) },
-      ],
-    },
+    v: 2,
+    root: expr(sym('x'), glyph('+'), frac(num(12), num(3))),
   };
 
   it('the in-slot rundown: 12 → 1 → the pending null, then the D6 unwrap keeps the den (rework session 3 re-pin of the falsified guard model)', () => {
     const { controller, container } = make(FRAC);
-    controller.placeCaret(node([1, 'num']));
+    controller.placeCaret(node([2, 'num']));
     container.focus();
     press(container, 'Backspace'); // 12 → 1 (D1 char-wise)
     expect(j(controller.getEnvelope())).toContain('"value":1');
     expect(controller.getState().log.length).toBe(1);
     press(container, 'Backspace'); // 1 dies → the num slot □ (D1)
     expect(j(controller.getEnvelope())).toContain('"num":null');
-    expect(j(controller.getState().caret)).toBe(j(slot([1], 'num')));
-    press(container, 'Backspace'); // D6: the □ unwraps — the den promotes inline
-    expect(j(controller.getEnvelope().root)).toBe(j(op('add', sym('x'), num(3))));
-    expect(j(controller.getState().caret)).toBe(j(rowc([], 1))); // x + |3
+    expect(j(controller.getState().caret)).toBe(j(slot([2], 'num')));
+    press(container, 'Backspace'); // D6: the □ unwraps — the den promotes inline as a root-expr cell
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('x'), glyph('+'), num(3))));
+    expect(j(controller.getState().caret)).toBe(j(rowc([], 2))); // x + |3
     expect(controller.getState().log.length).toBe(3);
   });
 
   it('Ctrl+BS in-token takes the left RUN (text[2..) survives — the whole token only at offset = length); Del then mirrors forward (D3 both directions)', () => {
-    const env = { v: 1, root: op('add', num(123), sym('b')) };
+    const env = { v: 2, root: expr(num(123), glyph('+'), sym('b')) };
     const { controller, container } = make(env);
     controller.placeCaret({ kind: 'token', path: [0], index: 2 });
     container.focus();
     press(container, 'Backspace', { ctrl: true }); // 123 at offset 2 → the 3 survives, everything left dies
-    expect(j(controller.getEnvelope().root)).toBe(j(op('add', num(3), sym('b'))));
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(3), glyph('+'), sym('b'))));
     expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [0], index: 0 }));
     expect(controller.getState().log.length).toBe(1);
-    // Ctrl at the RIGHT edge (= length) takes the whole token: the 3 dies,
-    // the freed cell is the pending null — the glyphs never splice away (D1)
+    // Ctrl at the RIGHT edge (= length) takes the whole token: the 3's cell
+    // splices away — the glyphs never splice with it (D1)
     controller.placeCaret({ kind: 'token', path: [0], index: 1 });
     press(container, 'Backspace', { ctrl: true });
-    expect(j(controller.getEnvelope().root)).toBe(j(op('add', null, sym('b'))));
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(glyph('+'), sym('b'))));
     expect(j(controller.getState().caret)).toBe(j(rowc([], 0)));
     expect(controller.getState().log.length).toBe(2);
   });
 
-  it('Delete + Ctrl+Delete act forward at gaps (x + |abc → x + bc; the Ctrl mirror takes the whole token); OA-del-glyph: Del in a pending cell removes the rightward dangling glyph', () => {
-    const env = { v: 1, root: op('add', sym('x'), sym('abc')) };
+  it('Delete + Ctrl+Delete act forward at gaps (x + |abc → x + bc; the Ctrl mirror takes the whole token); OA-del-glyph: Del at the row start removes the rightward dangling glyph', () => {
+    const env = { v: 2, root: expr(sym('x'), glyph('+'), sym('abc')) };
     const { controller, container } = make(env);
-    controller.placeCaret(rowc([], 1));
+    controller.placeCaret(rowc([], 2));
     container.focus();
     press(container, 'Delete');
-    expect(j(controller.getEnvelope().root)).toBe(j(op('add', sym('x'), sym('bc'))));
-    expect(j(controller.getState().caret)).toBe(j(rowc([], 1)));
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('x'), glyph('+'), sym('bc'))));
+    expect(j(controller.getState().caret)).toBe(j(rowc([], 2)));
     press(container, 'Delete', { ctrl: true });
-    expect(j(controller.getEnvelope().root)).toBe(j(op('add', sym('x'), null)));
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('x'), glyph('+'))));
     expect(controller.getState().log.length).toBe(2);
     // the owner's stall case: |x+1/2 → DEL → |+1/2 → DEL → |1/2 (OA-del-glyph, corrected reading)
-    const env2 = { v: 1, root: op('add', sym('x'), frac(num(1), num(2))) };
+    const env2 = { v: 2, root: expr(sym('x'), glyph('+'), frac(num(1), num(2))) };
     const f2 = make(env2);
     f2.controller.placeCaret(rowc([], 0));
     f2.container.focus();
-    press(f2.container, 'Delete'); // removes x → |+1/2 (caret in the pending cell)
-    expect(j(f2.controller.getEnvelope().root)).toBe(j(op('add', null, frac(num(1), num(2)))));
+    press(f2.container, 'Delete'); // removes the x cell → |+1/2
+    expect(j(f2.controller.getEnvelope().root)).toBe(j(expr(glyph('+'), frac(num(1), num(2)))));
     expect(j(f2.controller.getState().caret)).toBe(j(rowc([], 0)));
-    press(f2.container, 'Delete'); // removes the dangling + → the frac unwraps to the root
-    expect(j(f2.controller.getEnvelope().root)).toBe(j(frac(num(1), num(2))));
+    press(f2.container, 'Delete'); // removes the dangling + → the frac is the lone cell
+    expect(j(f2.controller.getEnvelope().root)).toBe(j(expr(frac(num(1), num(2)))));
   });
 
   it('both keys are silent no-ops on the empty formula (S-078)', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     container.focus();
     const before = controller.getState();
     const bs = press(container, 'Backspace');
@@ -195,7 +188,7 @@ describe('the ruled chains through the keyboard', () => {
   });
 
   it("B-23 through the keyboard: the empty-argument chain sin(x,y) → sin(x,|) → sin(x|) → sin(|□) → the fn dies; NO placeholder renders beyond the first argument", () => {
-    const env = { v: 1, root: { type: 'fn', name: 'sin', args: [sym('x'), sym('y')] } };
+    const env = { v: 2, root: { type: 'fn', name: 'sin', args: [sym('x'), sym('y')] } };
     const { controller, container } = make(env);
     controller.placeCaret(rowc([], 2));
     container.focus();
@@ -212,22 +205,22 @@ describe('the ruled chains through the keyboard', () => {
     expect(controller.getState().log.length).toBe(4);
   });
 
-  it("B-18 through the keyboard: BS at the EMPTY radicand of a root in an args row kills ONLY the root — the + keeps dangling", () => {
-    const env = { v: 1, root: op('add', sym('x'), { type: 'root', radicand: null }) };
+  it("B-18 through the keyboard: BS at the EMPTY radicand of a root in an expr cell kills ONLY the root — the + keeps dangling", () => {
+    const env = { v: 2, root: expr(sym('x'), glyph('+'), { type: 'root', radicand: null }) };
     const { controller, container } = make(env);
-    controller.placeCaret(slot([1], 'radicand'));
+    controller.placeCaret(slot([2], 'radicand'));
     container.focus();
     press(container, 'Backspace');
-    expect(j(controller.getEnvelope().root)).toBe(j(op('add', sym('x'), null))); // x + |
-    expect(j(controller.getState().caret)).toBe(j(rowc([], 1)));
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('x'), glyph('+')))); // x + |
+    expect(j(controller.getState().caret)).toBe(j(rowc([], 2)));
     expect(controller.getState().log.length).toBe(1);
   });
 });
 
 describe('D5 highlight-then-delete through the keyboard (transient, never logged)', () => {
   const SEED = {
-    v: 1,
-    root: op('add', sym('x'), frac(num(1), num(2))),
+    v: 2,
+    root: expr(sym('x'), glyph('+'), frac(num(1), num(2))),
   };
 
   const structureEl = (controller: EditorController, path: readonly (number | string)[]): Element | null =>
@@ -235,60 +228,60 @@ describe('D5 highlight-then-delete through the keyboard (transient, never logged
 
   it('the first BS paints the structure red (a transient controller state, NO log growth, NO tree change); the confirming BS deletes WITH its content, leaving the plus dangling', () => {
     const { controller, container } = make(SEED);
-    controller.placeCaret(rowc([], 2));
+    controller.placeCaret(rowc([], 3));
     container.focus();
     const before = controller.getState();
     const ev1 = press(container, 'Backspace');
     expect(ev1.defaultPrevented).toBe(true);
     expect(controller.getState()).toBe(before); // nothing applied
     expect(controller.getState().log.length).toBe(0); // U2: the highlight NEVER logs
-    const el = structureEl(controller, [1]);
+    const el = structureEl(controller, [2]);
     expect(el).not.toBeNull();
     expect(el!.classList.contains('integral-highlight')).toBe(true); // the red paint
     const ev2 = press(container, 'Backspace');
     expect(ev2.defaultPrevented).toBe(true);
-    expect(j(controller.getEnvelope().root)).toBe(j(op('add', sym('x'), null))); // B-14: the + dangles
-    expect(j(controller.getState().caret)).toBe(j(rowc([], 1)));
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('x'), glyph('+')))); // B-14: the + dangles
+    expect(j(controller.getState().caret)).toBe(j(rowc([], 2)));
     expect(controller.getState().log.length).toBe(1); // the DELETE is the unit (one undo restores the whole structure)
     // undo restores the whole structure with its content AND the caret (U2)
     press(container, 'z', { ctrl: true });
     expect(j(controller.getEnvelope().root)).toBe(j(SEED.root));
-    expect(j(controller.getState().caret)).toBe(j(rowc([], 2)));
+    expect(j(controller.getState().caret)).toBe(j(rowc([], 3)));
   });
 
   it('any input that is not the confirming BS clears the highlight and behaves as if it never happened (the ruled lifecycle judgment)', () => {
     const { controller, container } = make(SEED);
-    controller.placeCaret(rowc([], 2));
+    controller.placeCaret(rowc([], 3));
     container.focus();
     press(container, 'Backspace'); // highlight armed + painted
-    expect(structureEl(controller, [1])!.classList.contains('integral-highlight')).toBe(true);
+    expect(structureEl(controller, [2])!.classList.contains('integral-highlight')).toBe(true);
     // a typed key clears the negotiation and types normally
-    press(container, 'y'); // the gap: juxtaposes a pair onto the frac — tree changes either way
+    press(container, 'y'); // splices a new cell after the frac — tree changes either way
     expect(controller.getState().log.length).toBe(1); // the typing key applied; the highlight never did
-    expect(structureEl(controller, [1])!.classList.contains('integral-highlight')).toBe(false);
+    expect(structureEl(controller, [2])!.classList.contains('integral-highlight')).toBe(false);
   });
 
   it('a caret move clears the paint without logging (the highlight is never a log unit)', () => {
     const { controller, container } = make(SEED);
-    controller.placeCaret(rowc([], 2));
+    controller.placeCaret(rowc([], 3));
     container.focus();
     press(container, 'Backspace');
-    expect(structureEl(controller, [1])!.classList.contains('integral-highlight')).toBe(true);
+    expect(structureEl(controller, [2])!.classList.contains('integral-highlight')).toBe(true);
     press(container, 'ArrowLeft');
     expect(controller.getState().log.length).toBe(0);
-    expect(structureEl(controller, [1])!.classList.contains('integral-highlight')).toBe(false);
+    expect(structureEl(controller, [2])!.classList.contains('integral-highlight')).toBe(false);
   });
 
   it('BS at a DIFFERENT station after an arm highlights the new decision (the confirm never fires cross-station)', () => {
     const { controller, container } = make(SEED);
-    controller.placeCaret(rowc([], 2));
+    controller.placeCaret(rowc([], 3));
     container.focus();
-    press(container, 'Backspace'); // arm frac at [1]
+    press(container, 'Backspace'); // arm frac at [2]
     controller.placeCaret(node([0])); // a click-away placement: the placement clears the arm
     press(container, 'Backspace');
-    // the arm is gone; BS deletes x itself (D1: the emptied token leaves the pending null cell)
+    // the arm is gone; BS deletes x itself (D1: the token's cell splices away)
     expect(j(controller.getEnvelope().root)).toBe(
-      j(op('add', null, frac(num(1), num(2)))),
+      j(expr(glyph('+'), frac(num(1), num(2)))),
     );
     expect(controller.getState().log.length).toBe(1);
   });
@@ -296,48 +289,48 @@ describe('D5 highlight-then-delete through the keyboard (transient, never logged
 
 describe('OA-del-highlight (rec-mwe0xrj1-0, 2026-11-13): forward Delete BEFORE a fenceless structure mirrors D5 — first Del arms the red highlight (transient, never logged), the second Del deletes WITH content', () => {
   const SEED = {
-    v: 1,
-    root: op('add', num(1), frac(num(1), num(2))), // 1 + 1/2, caret at the seam before the frac
+    v: 2,
+    root: expr(num(1), glyph('+'), frac(num(1), num(2))), // 1 + 1/2, caret at the seam before the frac
   };
 
   const structureEl = (controller: EditorController, path: readonly (number | string)[]): Element | null =>
     controller.getRendered()?.elementByPath.get(JSON.stringify(path)) ?? null;
 
-  it('Del at row [] #1 (the seam facing the frac) arms the highlight; the confirming Del deletes the structure, pending null stays; one undo restores it whole', () => {
+  it('Del at row [] #2 (the seam facing the frac) arms the highlight; the confirming Del deletes the structure, the plus stays dangling; one undo restores it whole', () => {
     const { controller, container } = make(SEED);
     container.focus();
-    controller.placeCaret(rowc([], 1));
+    controller.placeCaret(rowc([], 2));
     const before = controller.getState();
     press(container, 'Delete');
     expect(controller.getState()).toBe(before); // nothing applied
     expect(controller.getState().log.length).toBe(0); // U2: the highlight NEVER logs
-    const el = structureEl(controller, [1]);
+    const el = structureEl(controller, [2]);
     expect(el!.classList.contains('integral-highlight')).toBe(true); // the red paint
     press(container, 'Delete'); // the confirming Del
-    expect(j(controller.getEnvelope().root)).toBe(j(op('add', num(1), null))); // the + dangles (OA-pending-null)
-    expect(j(controller.getState().caret)).toBe(j(rowc([], 1)));
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(1), glyph('+')))); // the + dangles
+    expect(j(controller.getState().caret)).toBe(j(rowc([], 2)));
     expect(controller.getState().log.length).toBe(1); // the DELETE is the unit
-    expect(structureEl(controller, [1])).toBeNull(); // the structure is gone from the render
+    expect(structureEl(controller, [2])).toBeNull(); // the structure is gone from the render
     press(container, 'z', { ctrl: true });
     expect(j(controller.getEnvelope().root)).toBe(j(SEED.root));
-    expect(j(controller.getState().caret)).toBe(j(rowc([], 1)));
+    expect(j(controller.getState().caret)).toBe(j(rowc([], 2)));
   });
 
   it('a non-confirming input clears the armed highlight (same lifecycle as the BS side)', () => {
     const { controller, container } = make(SEED);
     container.focus();
-    controller.placeCaret(rowc([], 1));
+    controller.placeCaret(rowc([], 2));
     press(container, 'Delete'); // arm
-    expect(structureEl(controller, [1])!.classList.contains('integral-highlight')).toBe(true);
+    expect(structureEl(controller, [2])!.classList.contains('integral-highlight')).toBe(true);
     press(container, 'ArrowLeft'); // any non-confirming input clears it, no log
     expect(controller.getState().log.length).toBe(0);
-    expect(structureEl(controller, [1])!.classList.contains('integral-highlight')).toBe(false);
+    expect(structureEl(controller, [2])!.classList.contains('integral-highlight')).toBe(false);
   });
 });
 
 // sanity: the fixture envelopes round-trip
 it('fixture envelopes are legal', () => {
-  expect(toJSON(initSession({ v: 1, root: frac(num(12), num(3)) }).root).root).toEqual({
+  expect(toJSON(initSession({ v: 2, root: frac(num(12), num(3)) }).root).root).toEqual({
     type: 'frac',
     num: num(12),
     den: num(3),

@@ -221,7 +221,7 @@ describe('replayWindow', () => {
     const s = record([key('2'), key('+'), key('3')]);
     const flag = flagAt(s, 3);
     // corrupt the recorded ast at the flag entry (as if HEAD used to produce this)
-    (s.entries[3] as Record<string, unknown>).ast = { v: 1, root: { type: 'num', value: 9 } };
+    (s.entries[3] as Record<string, unknown>).ast = { v: 2, root: { type: 'num', value: 9 } };
     const r = replayWindow(s, flag);
     expect(r.flagMatch).toBe(false);
     expect(r.firstMismatchSeq).toBe(3);
@@ -291,7 +291,7 @@ describe('signatures and buckets', () => {
     const good = record([key('2'), key('+'), key('3')], 'ses-good');
     good.flags = [flagAt(good, 3, { comment: 'still broken' })];
     const stale = record([key('4'), key('+'), key('6')], 'ses-stale');
-    (stale.entries[3] as Record<string, unknown>).ast = { v: 1, root: { type: 'num', value: 1 } };
+    (stale.entries[3] as Record<string, unknown>).ast = { v: 2, root: { type: 'num', value: 1 } };
     stale.flags = [flagAt(stale, 3, { comment: 'fixed already' })];
     const artifact = triageSessions([good, stale]);
     expect(artifact.buckets).toHaveLength(1);

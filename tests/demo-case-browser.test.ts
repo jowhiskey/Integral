@@ -15,7 +15,20 @@ import { CASES, CATEGORIES } from '../demo/cases.js';
 import { envelopeOf, initSession, insertSubscript, settleUnits, typeToken } from '../src/engine/index.js';
 import { KEYMAP } from '../src/editor/keys.js';
 import type { EditorController } from '../src/editor/index.js';
-import { countNodes } from './editor-support.js';
+
+/** Count the AST nodes in an envelope root (v2: an expr's cells count as
+ *  nodes — each renders with its own uid element, glyph cells included). */
+function countNodes(node: unknown): number {
+  if (node === null || typeof node !== 'object' || Array.isArray(node)) return 0;
+  const n = node as Record<string, unknown>;
+  let count = 1;
+  for (const key of ['args', 'cells', 'num', 'den', 'base', 'exp', 'radicand', 'index', 'value', 'lhs', 'rhs'] as const) {
+    const v = n[key];
+    if (Array.isArray(v)) count += v.reduce((acc, a) => acc + countNodes(a), 0);
+    else count += countNodes(v);
+  }
+  return count;
+}
 
 interface AppExports {
   getActiveCaseId(): string | null;

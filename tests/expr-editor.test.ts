@@ -7,8 +7,8 @@
 // map keyed by its cell path + side (ruling 4), so the caret-touch pair paint
 // (#2d6247) and the hover wash (#2d6247 + #b9f1df) apply to expr parens
 // exactly like container fences — right-of-caret wins, dangling gets neither.
-// The classifier is untouched (it stamps cell nodes like any other). v1
-// group/fn/fence rendering and paint are unchanged.
+// The classifier is untouched (it stamps cell nodes like any other); the fn
+// container fences keep their own map entries alongside the paren glyph cells.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,14 +25,14 @@ const num = (value: number): NodeJson => ({ type: 'num', value });
 const sym = (name: string): NodeJson => ({ type: 'sym', name });
 const glyph = (g: ExprGlyph): NodeJson => ({ type: 'glyph', glyph: g });
 const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
-const env = (root: NodeJson | null): Envelope => ({ v: 1, root });
+const env = (root: NodeJson | null): Envelope => ({ v: 2, root });
 
 const rowc = (path: Path, index: number): Caret => ({ kind: 'row', path, index });
 
 const mk = (root: NodeJson, opts: { staticCaret?: boolean } = {}): { container: HTMLElement; controller: EditorController } => {
   const container = document.createElement('div');
   document.body.appendChild(container);
-  const controller = new EditorController(container, { envelope: { v: 1, root }, staticCaret: opts.staticCaret });
+  const controller = new EditorController(container, { envelope: { v: 2, root }, staticCaret: opts.staticCaret });
   return { container, controller };
 };
 

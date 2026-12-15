@@ -1,14 +1,8 @@
-// Versioned JSON contract (envelope v1). Short field names are machine-owned;
-// the TS class API is the human-readable layer. Type-tag meanings never change
-// without a version bump; later changes must be additive-only.
-
-/**
- * Path into the tree for fence pairing (session 1, additive): steps from the
- * root to the paired open fence — a numeric step indexes an args row (op/fn),
- * a string step names a fixed-arity slot by its JSON field name (the same step
- * grammar the editing engine's caret paths use).
- */
-export type FencePath = readonly (number | string)[];
+// Versioned JSON contract (envelope v2, 2026-12-15 expr-node rework cutover).
+// Short field names are machine-owned; the TS class API is the human-readable
+// layer. v2 is a NON-additive change (pre-beta ruling): the `op`/`group`/`fence`
+// tags are gone — flat content lives in `expr` cells — and fromJSON accepts v2
+// only (all stored v1 data is wiped at cutover; no v1 reader, no migration).
 
 /**
  * Flat glyph cells of an `expr` (2026-12-15 expr-node rework): + − × mod ( ) ,
@@ -25,15 +19,10 @@ export type NodeJson =
   // state only, never evaluation semantics.
   | { type: 'num'; value: number; dot?: true }
   | { type: 'sym'; name: string }
-  // implicit: render/storability marker of glyph-less juxtaposition (a multiply
-  // row renders without × glyphs). Rendering/storability only — never written
-  // by evaluation; emited only when true so balanced states stay byte-unchanged.
-  | { type: 'op'; op: string; args: (NodeJson | null)[]; implicit?: boolean }
+  // fn (structure): close false = the closing paren is absent (an unbalanced
+  // state: storable + renders, refused by the structural gate). close is
+  // emitted only when false so balanced states stay byte-unchanged.
   | { type: 'fn'; name: string; args: (NodeJson | null)[]; close?: boolean }
-  // close: the movable-paren state — false = the closing fence is absent (an
-  // unbalanced state: storable + renders, refused by the structural gate).
-  // close is emitted only when false so balanced states stay byte-unchanged.
-  | { type: 'group'; parens: 'always'; child: NodeJson | null; close?: boolean }
   | { type: 'frac'; num: NodeJson | null; den: NodeJson | null }
   | { type: 'pow'; base: NodeJson | null; exp: NodeJson | null }
   // mroot: an nth root whose index SLOT exists — with index null it renders
@@ -48,10 +37,6 @@ export type NodeJson =
   // Shape-only validation — identifier validity is NOT checked here;
   // assignment-ness lives in isEvaluable (the root-only gate).
   | { type: 'assign'; lhs: NodeJson | null; rhs: NodeJson | null }
-  // fence: a close-fence glyph token (the movable-paren model). open = path to
-  // the paired open fence (a group/fn missing its own close); omitted/null =
-  // a dangling close with nothing unclosed. Storable + renders, never a value.
-  | { type: 'fence'; side: 'close'; open?: FencePath | null }
   // glyph (2026-12-15 expr-node rework): a flat glyph cell — legal ONLY as a
   // direct cell of an expr (the fromJSON boundary rejects it anywhere else).
   // A glyph is never a value by itself; the enclosing expr parses the row.
@@ -59,19 +44,19 @@ export type NodeJson =
   // expr (2026-12-15 expr-node rework): the flat layer — ONE node holding a
   // whole flat row (num/sym/glyph cells plus structure cells), rendered as a
   // plain <mrow> and parsed by mathjs at projection time. cells holds nodes
-  // only (never null); op/group/fence/expr/assign are not legal cells — all
-  // cell restrictions are enforced at the fromJSON boundary, the type stays
-  // shape-only like the rest of the contract.
+  // only (never null); expr/assign are not legal cells — all cell restrictions
+  // are enforced at the fromJSON boundary, the type stays shape-only like the
+  // rest of the contract.
   | { type: 'expr'; cells: NodeJson[] };
 
-/** Envelope per formula: { "v": 1, "root": …node }. root null = entirely empty formula. */
+/** Envelope per formula: { "v": 2, "root": …node }. root null = entirely empty formula. */
 export interface Envelope {
-  v: 1;
+  v: 2;
   root: NodeJson | null;
 }
 
 /**
- * True for the entirely-empty formula envelope `{ v: 1, root: null }` — the
+ * True for the entirely-empty formula envelope `{ v: 2, root: null }` — the
  * canonical empty state a session commits for a cleared formula. Exported so
  * hosts canonicalize at their own storage seams without hand-matching the
  * envelope shape: the shape knowledge lives here, next to the contract.
@@ -80,5 +65,5 @@ export interface Envelope {
 export function isEmptyEnvelope(value: unknown): value is Envelope {
   if (typeof value !== 'object' || value === null) return false;
   const candidate = value as Partial<Envelope>;
-  return candidate.v === 1 && candidate.root === null;
+  return candidate.v === 2 && candidate.root === null;
 }

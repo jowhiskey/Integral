@@ -13,6 +13,8 @@ afterEach(() => vi.restoreAllMocks());
 
 const num = (value: number) => ({ type: 'num', value }) as const;
 const sym = (name: string) => ({ type: 'sym', name }) as const;
+const glyph = (g: string) => ({ type: 'glyph', glyph: g }) as const;
+const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
 
 function make(envelope: unknown): { controller: EditorController; container: HTMLDivElement } {
   const container = document.createElement('div');
@@ -25,32 +27,32 @@ function make(envelope: unknown): { controller: EditorController; container: HTM
 
 describe('EditorController: full rebuild per tree change', () => {
   it('an applied op replaces the <math> element — fresh instance, no child-level reuse', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     const math1 = controller.getRendered()!.math;
     expect(container.contains(math1)).toBe(true);
     expect(math1.querySelectorAll('[id]').length).toBe(0);
 
-    controller.apply({ op: 'insert', node: { type: 'op', op: 'add', args: [sym('a')] }, at: { at: 'root' } });
+    controller.apply({ op: 'insert', node: expr(sym('a')), at: { at: 'root' } });
     const math2 = controller.getRendered()!.math;
     expect(math2).not.toBe(math1);
     expect(math1.isConnected).toBe(false); // old tree fully detached
     expect(container.contains(math2)).toBe(true);
     expect(container.firstElementChild).toBe(math2); // [math, caretDiv] order kept
     expect(container.querySelector('.integral-caret')).not.toBeNull();
-    expect(math2.querySelectorAll('[id]').length).toBe(2); // exactly the op + a nodes
+    expect(math2.querySelectorAll('[id]').length).toBe(2); // exactly the expr row + the a cell
 
     // a second op → yet another fresh instance; no element is reused across builds
     controller.apply({ op: 'insert', node: num(9), at: { at: 'row', path: [], index: 1 } });
     const math3 = controller.getRendered()!.math;
     expect(math3).not.toBe(math2);
-    expect(math3.querySelectorAll('[id]').length).toBe(3);
+    expect(math3.querySelectorAll('[id]').length).toBe(3); // expr + a + 9
     expect([...math3.querySelectorAll('[id]')].some((el) => math2.contains(el))).toBe(false);
   });
 
   it('caret-only placement does not rebuild the MathML and never logs', () => {
-    const { controller, container } = make({ v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b')] } });
+    const { controller, container } = make({ v: 2, root: expr(sym('a'), glyph('+'), sym('b')) });
     const math = controller.getRendered()!.math;
-    controller.apply({ op: 'insert', node: num(1), at: { at: 'row', path: [], index: 2 } });
+    controller.apply({ op: 'insert', node: num(1), at: { at: 'row', path: [], index: 3 } }); // append at the row end
     const mathAfterOp = controller.getRendered()!.math;
     expect(mathAfterOp).not.toBe(math);
     const logLen = controller.getState().log.length;
@@ -63,7 +65,7 @@ describe('EditorController: full rebuild per tree change', () => {
   });
 
   it('undo restores the previous tree envelope and caret, one log entry at a time', () => {
-    const { controller } = make({ v: 1, root: null });
+    const { controller } = make({ v: 2, root: null });
     controller.apply({ op: 'insert', node: num(5), at: { at: 'root' } });
     expect(controller.getState().log.length).toBe(1);
     expect(controller.getEnvelope().root).toEqual(num(5));
@@ -76,7 +78,7 @@ describe('EditorController: full rebuild per tree change', () => {
   });
 
   it('placeCaret rejects a caret that does not resolve (typed engine error)', () => {
-    const { controller } = make({ v: 1, root: num(5) });
+    const { controller } = make({ v: 2, root: num(5) });
     let caught: unknown;
     try {
       controller.placeCaret({ kind: 'row', path: [], index: 0 });
@@ -90,18 +92,18 @@ describe('EditorController: full rebuild per tree change', () => {
   });
 
   it('end-to-end click: dispatch on a leaf places the nearest character edge (C1, 4b-2 re-pin — was the adjacent seam)', () => {
-    const { controller, container } = make({ v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b')] } });
+    const { controller, container } = make({ v: 2, root: expr(sym('a'), glyph('+'), sym('b')) });
     const stub = stubRects({ container: { left: 0, top: 0, width: 300, height: 40 } });
     const rendered = controller.getRendered()!;
     stub.setMath({ left: 0, top: 0, width: 25, height: 10 });
     stub.syncPath(rendered, {
       '[]': { left: 0, top: 0, width: 25, height: 10 },
       '[0]': { left: 0, top: 0, width: 10, height: 10 },
-      '[1]': { left: 15, top: 0, width: 10, height: 10 },
+      '[2]': { left: 15, top: 0, width: 10, height: 10 },
     });
-    const b = rendered.elementByPath.get('[1]')!;
+    const b = rendered.elementByPath.get('[2]')!; // b is cell 2 — cell 1 is the + glyph
     b.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 24 })); // fraction 0.9 of b (len 1) → offset 1
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: [1], index: 1 });
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [2], index: 1 });
     expect(controller.getState().log.length).toBe(0);
     expect(container.contains(rendered.math)).toBe(true);
   });
@@ -109,7 +111,7 @@ describe('EditorController: full rebuild per tree change', () => {
 
 describe('EditorController: container setup', () => {
   it('normalizes position, keeps a 24px min-height line box, and sets tabindex', () => {
-    const { container } = make({ v: 1, root: null });
+    const { container } = make({ v: 2, root: null });
     expect(container.style.position).toBe('relative');
     expect(container.style.minHeight).toBe('24px'); // cell-size standard: empty editor keeps one 24px line
     expect(container.getAttribute('tabindex')).toBe('0');

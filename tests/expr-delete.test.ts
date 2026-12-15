@@ -4,8 +4,8 @@
 // glyph cells, the structure rules (D5 highlight/confirm, D6) for structure
 // cells; the LAST cell kills the expr node itself. No manufacturing on expr
 // rows: no pending nulls, no implicit pairs, no fence tokens, no gap merges
-// — the v1 backspace machinery never fires there. settleUnits learns the
-// expr [num, run] adjacency (ruling 7). v1 rows outside exprs are untouched.
+// — no manufacturing ever fires on an expr row. settleUnits learns the
+// expr [num, run] adjacency (ruling 7).
 // Every state is pinned fromJSON-legal with a resolving caret.
 
 import { describe, expect, it } from 'vitest';
@@ -38,10 +38,10 @@ const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
 const frac = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'frac', num: n, den: d });
 const fn = (name: string, ...args: (NodeJson | null)[]): NodeJson => ({ type: 'fn', name, args });
 const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
-const env = (root: NodeJson | null): Envelope => ({ v: 1, root });
+const env = (root: NodeJson | null): Envelope => ({ v: 2, root });
 
 const wrap = (x: unknown): unknown =>
-  x !== null && typeof x === 'object' && !Array.isArray(x) && (x as { v?: unknown }).v === 1 ? x : { v: 1, root: x };
+  x !== null && typeof x === 'object' && !Array.isArray(x) && (x as { v?: unknown }).v === 2 ? x : { v: 2, root: x };
 const at = (seed: unknown, caret: Caret): EditingState => ({ ...initSession(wrap(seed)), caret });
 
 const row = (path: readonly (number | string)[], index: number): Caret => ({ kind: 'row', path, index });
@@ -383,12 +383,6 @@ describe('settleUnits: the expr [num, run] adjacency settles into one unit cell'
     const s = settleUnits(at(frac(expr(num(2), unit(null, 'm')), null), row(['num'], 2)));
     legal(s);
     expect(j((rootOf(s) as { num: NodeJson }).num)).toBe(j(expr(unit(num(2), 'm'))));
-  });
-  it('the v1 implicit pair still settles (unchanged)', () => {
-    const pair = { type: 'op', op: 'multiply', args: [num(50), sym('m')], implicit: true } as NodeJson;
-    const s = settleUnits(at(pair, row([], 2)));
-    legal(s);
-    expect(rootOf(s)).toEqual(unit(num(50), 'm'));
   });
 });
 

@@ -1,10 +1,14 @@
 // T9 — the keyless-structure insertion vocabulary (rework session 2b-2):
 // root (square + general via mroot) and subscript, programmatic only.
 // Pins: the owner's forward-grab ruling (right-of-caret → radicand, left
-// stays in the row, caret at the radicand's beginning), everystation shape's
+// stays in the row, caret at the radicand's beginning), every station shape's
 // tree + caret, fromJSON-legality of every intermediate, the one-op undo /
 // redo round-trip, and the sub label typing surface (label token carets,
 // T9's ruled caret shapes). No box, no palette — machinery only.
+// v2 (expr-node rework): juxtaposition is plain expr cell adjacency (the v1
+// implicit rows are gone), structure slots hold exprs, and a paren group is
+// a span of glyph cells inside the row. The v1 fence-token re-binding surface
+// (S-077/S-086) is dead — fence tokens no longer exist — and is not ported.
 
 import { describe, expect, it } from 'vitest';
 import { fromJSON, type Envelope, type NodeJson } from '../src/ast/index.js';
@@ -27,9 +31,10 @@ import {
 
 const num = (value: number): NodeJson => ({ type: 'num', value });
 const sym = (name: string): NodeJson => ({ type: 'sym', name });
-const imp = (...args: (NodeJson | null)[]): NodeJson => ({ type: 'op', op: 'multiply', args, implicit: true });
-const add = (...args: (NodeJson | null)[]): NodeJson => ({ type: 'op', op: 'add', args });
-const group = (child: NodeJson | null): NodeJson => ({ type: 'group', parens: 'always', child });
+const glyph = (g: string): NodeJson => ({ type: 'glyph', glyph: g as never });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
+const add = (...args: NodeJson[]): NodeJson =>
+  expr(...args.flatMap((a, i) => (i === 0 ? [a] : [glyph('+'), a])));
 const rootn = (radicand: NodeJson | null, mroot = false): NodeJson =>
   mroot ? { type: 'root', radicand, mroot: true } : { type: 'root', radicand };
 const sub = (base: string, s: string): NodeJson => ({ type: 'sub', base, sub: s });
@@ -48,10 +53,10 @@ const expectLegal = (state: EditingState): void => {
 };
 
 /** A seeded session with the caret placed (unlogged, host-style). */
-const at = (root: NodeJson | null, caret: Caret): EditingState => ({ ...initSession({ v: 1, root }), caret });
+const at = (root: NodeJson | null, caret: Caret): EditingState => ({ ...initSession({ v: 2, root }), caret });
 
 describe('T9 — root insertion (the owner forward-grab ruling)', () => {
-  it('empty formula: the □ radicand template, caret in it (square root = index-omitted v1)', () => {
+  it('empty formula: the □ radicand template, caret in it (square root = index-omitted)', () => {
     const next = insertRoot(initSession());
     expectTree(next, rootn(null));
     expect(next.caret).toEqual({ kind: 'slot', path: [], slot: 'radicand' });
@@ -66,71 +71,70 @@ describe('T9 — root insertion (the owner forward-grab ruling)', () => {
     expectLegal(next);
   });
 
-  it('token caret at offset 0: the WHOLE token goes into the radicand, caret at its first text position', () => {
+  it('token caret at offset 0: the WHOLE token goes into the radicand expr, caret at its start seam', () => {
     const next = insertRoot(at(num(123), { kind: 'token', path: [], index: 0 }));
-    expectTree(next, rootn(num(123)));
-    expect(next.caret).toEqual({ kind: 'token', path: ['radicand'], index: 0 });
+    expectTree(next, rootn(expr(num(123))));
+    expect(next.caret).toEqual({ kind: 'row', path: ['radicand'], index: 0 });
     expectLegal(next);
   });
 
-  it('mid-token caret: right half under the radical, left half juxtaposed before it', () => {
+  it('mid-token caret: right half under the radical, left half juxtaposed before it (one expr)', () => {
     const next = insertRoot(at(num(123), { kind: 'token', path: [], index: 1 }));
-    expectTree(next, imp(num(1), rootn(num(23))));
-    expect(next.caret).toEqual({ kind: 'token', path: [1, 'radicand'], index: 0 });
+    expectTree(next, expr(num(1), rootn(expr(num(23)))));
+    expect(next.caret).toEqual({ kind: 'row', path: [1, 'radicand'], index: 0 });
     expectLegal(next);
     const onSym = insertRoot(at(sym('ab'), { kind: 'token', path: [], index: 1 }));
-    expectTree(onSym, imp(sym('a'), rootn(sym('b'))));
-    expect(onSym.caret).toEqual({ kind: 'token', path: [1, 'radicand'], index: 0 });
+    expectTree(onSym, expr(sym('a'), rootn(expr(sym('b')))));
+    expect(onSym.caret).toEqual({ kind: 'row', path: [1, 'radicand'], index: 0 });
   });
 
   it('token caret at the END: nothing follows — the □ template juxtaposes after, caret in it', () => {
     const next = insertRoot(at(num(123), { kind: 'token', path: [], index: 3 }));
-    expectTree(next, imp(num(123), rootn(null)));
+    expectTree(next, expr(num(123), rootn(null)));
     expect(next.caret).toEqual({ kind: 'slot', path: [1], slot: 'radicand' });
     expectLegal(next);
   });
 
-  it('a seam grabs the right-adjacent node whole; the caret lands at the radicand beginning (deep content dives)', () => {
-    const next = insertRoot(at(add(num(1), group(add(sym('a'), sym('b')))), { kind: 'row', path: [], index: 1 }));
-    expectTree(next, add(num(1), rootn(group(add(sym('a'), sym('b'))))));
-    // 4a re-pin (OA-visual-trumps): the radicand beginning is the group's
-    // content-start bench — the first cell's in-token offset 0
-    expect(next.caret).toEqual({ kind: 'token', path: [1, 'radicand', 'child', 0], index: 0 });
+  it('a seam grabs the right-adjacent cell RUN whole as the radicand expr; the caret lands at its start seam', () => {
+    // a + |(a+b) — the seam after the `+` grabs the whole paren span
+    const next = insertRoot(at(expr(num(1), glyph('+'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')), { kind: 'row', path: [], index: 2 }));
+    expectTree(next, expr(num(1), glyph('+'), rootn(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')))));
+    expect(next.caret).toEqual({ kind: 'row', path: [2, 'radicand'], index: 0 });
     expectLegal(next);
   });
 
-  it('a caret IN a pending null cell: with a right operand it grabs it; without it parks the □ in the cell', () => {
-    const grabbed = insertRoot(at(add(num(1), null, num(2)), { kind: 'row', path: [], index: 1 }));
-    expectTree(grabbed, add(num(1), null, rootn(num(2))));
+  it('a caret IN a pending null fn cell parks the □ in the cell; a seam before a right operand grabs it', () => {
+    const grabbed = insertRoot(at({ type: 'fn', name: 'f', args: [num(1), null, num(2)] }, { kind: 'row', path: [], index: 2 }));
+    expectTree(grabbed, { type: 'fn', name: 'f', args: [num(1), null, rootn(num(2))] });
     expect(grabbed.caret).toEqual({ kind: 'token', path: [2, 'radicand'], index: 0 });
     expectLegal(grabbed);
-    const pending = insertRoot(at(add(num(1), null), { kind: 'row', path: [], index: 1 }));
-    expectTree(pending, add(num(1), rootn(null)));
+    const pending = insertRoot(at({ type: 'fn', name: 'f', args: [num(1), null] }, { kind: 'row', path: [], index: 1 }));
+    expectTree(pending, { type: 'fn', name: 'f', args: [num(1), rootn(null)] });
     expect(pending.caret).toEqual({ kind: 'slot', path: [1], slot: 'radicand' });
     expectLegal(pending);
   });
 
-  it('an after-station when a row cell follows grabs THAT cell; at a slot/root it juxtaposes the template', () => {
-    const next = insertRoot(at(add(group(num(1)), num(9)), { kind: 'node', path: [0] }));
-    expectTree(next, add(group(num(1)), rootn(num(9))));
-    expect(next.caret).toEqual({ kind: 'token', path: [1, 'radicand'], index: 0 });
-    const lone = insertRoot(at(group(num(1)), { kind: 'node', path: [] }));
-    expectTree(lone, imp(group(num(1)), rootn(null)));
+  it('an after-station when a row cell follows grabs THAT run; at a slot/root it juxtaposes the template', () => {
+    const next = insertRoot(at(expr({ type: 'frac', num: num(1), den: num(2) }, num(9)), { kind: 'node', path: [0] }));
+    expectTree(next, expr({ type: 'frac', num: num(1), den: num(2) }, rootn(expr(num(9)))));
+    expect(next.caret).toEqual({ kind: 'row', path: [1, 'radicand'], index: 0 });
+    const lone = insertRoot(at({ type: 'frac', num: num(1), den: num(2) }, { kind: 'node', path: [] }));
+    expectTree(lone, expr({ type: 'frac', num: num(1), den: num(2) }, rootn(null)));
     expect(lone.caret).toEqual({ kind: 'slot', path: [1], slot: 'radicand' });
     expectLegal(lone);
   });
 
   it('a row END seam splices the □ template in as a fresh cell', () => {
-    const next = insertRoot(at(add(num(1), num(2)), { kind: 'row', path: [], index: 2 }));
-    expectTree(next, add(num(1), num(2), rootn(null)));
-    expect(next.caret).toEqual({ kind: 'slot', path: [2], slot: 'radicand' });
+    const next = insertRoot(at(add(num(1), num(2)), { kind: 'row', path: [], index: 3 }));
+    expectTree(next, expr(num(1), glyph('+'), num(2), rootn(null)));
+    expect(next.caret).toEqual({ kind: 'slot', path: [3], slot: 'radicand' });
     expectLegal(next);
   });
 
   it('mroot grabs forward identically; the index stays an EMPTY □ slot (never filled at insertion)', () => {
     const next = insertRoot(at(num(123), { kind: 'token', path: [], index: 1 }), { mroot: true });
-    expectTree(next, imp(num(1), { type: 'root', radicand: num(23), mroot: true }));
-    expect(next.caret).toEqual({ kind: 'token', path: [1, 'radicand'], index: 0 });
+    expectTree(next, expr(num(1), { type: 'root', radicand: expr(num(23)), mroot: true }));
+    expect(next.caret).toEqual({ kind: 'row', path: [1, 'radicand'], index: 0 });
     expectLegal(next);
   });
 
@@ -141,20 +145,21 @@ describe('T9 — root insertion (the owner forward-grab ruling)', () => {
     expectTree(undone, num(123));
     expect(undone.caret).toEqual(seed.caret);
     const redone = redo(undone);
-    expectTree(redone, imp(num(1), rootn(num(23))));
+    expectTree(redone, expr(num(1), rootn(expr(num(23)))));
     expect(redone.caret).toEqual(inserted.caret);
   });
 
-  it('typing continues inside the grabbed radicand (fresh exponent-style growth is keyed, not grabbed)', () => {
+  it('typing continues inside the grabbed radicand (a digit splices a fresh cell before the symbol)', () => {
     let next = insertRoot(at(sym('x'), { kind: 'token', path: [], index: 0 }));
-    expect(next.caret).toEqual({ kind: 'token', path: ['radicand'], index: 0 });
-    next = typeToken(next, d('2')); // the grabbed radicand is an ordinary typing surface
-    expectTree(next, rootn(imp(num(2), sym('x')))); // the digit pairs before the symbol (T3)
+    expect(next.caret).toEqual({ kind: 'row', path: ['radicand'], index: 0 });
+    next = typeToken(next, d('2')); // the grabbed radicand is an ordinary flat typing surface
+    expectTree(next, rootn(expr(num(2), sym('x')))); // the digit splices before the symbol as a fresh cell
+    expect(next.caret).toEqual({ kind: 'token', path: ['radicand', 0], index: 1 });
     expectLegal(next);
   });
 });
 
-describe('T9 — subscript insertion (v1 label mode)', () => {
+describe('T9 — subscript insertion', () => {
   it('a preceding symbol converts into the base (any offset — T5 shape); the caret lands in the empty script label', () => {
     const next = insertSubscript(at(sym('x'), { kind: 'node', path: [] }));
     expectTree(next, sub('x', ''));
@@ -190,52 +195,52 @@ describe('T9 — subscript insertion (v1 label mode)', () => {
   });
 
   it('Left/Right step letter-wise within a label and cross base↔script at their seam; out at the outer ends', () => {
-    const env: Envelope = { v: 1, root: add(sub('ab', 'max1'), num(9)) };
+    const env: Envelope = { v: 2, root: expr(sub('ab', 'max1'), glyph('+'), num(9)) };
     const baseEnd: Caret = { kind: 'token', path: [0], index: 2, label: 'base' };
     expect(resolveMove(env, baseEnd, 'right')).toEqual({ kind: 'token', path: [0], index: 0, label: 'sub' });
     expect(resolveMove(env, { kind: 'token', path: [0], index: 0, label: 'sub' }, 'left')).toEqual(baseEnd);
     // 4a re-pin (N3 + OA-visual-trumps): the row's left border collapses — the
     // sub cell's base-start IS the formula start (the origin's own state; the op
-    // clamps it to the no-op); the right exit rests at the R-flank
+    // clamps it to the no-op)
     expect(resolveMove(env, { kind: 'token', path: [0], index: 0, label: 'base' }, 'left')).toEqual({ kind: 'token', path: [0], index: 0, label: 'base' });
-    // 4b-1 re-pin (OA-flank-stations): the script end IS the sub's right
-    // edge — the glyph zone's R-flank station rests there, then crosses.
-    expect(resolveMove(env, { kind: 'token', path: [0], index: 4, label: 'sub' }, 'right')).toEqual({ kind: 'node', path: [0], side: 'right' });
-    expect(resolveMove(env, { kind: 'node', path: [0], side: 'right' } as Caret, 'right')).toEqual({ kind: 'token', path: [1], index: 0 });
+    // v2: the script end exits onto the right-adjacent glyph CELL (a real
+    // cell in the flat row), then crosses to the next cell's in-token start
+    expect(resolveMove(env, { kind: 'token', path: [0], index: 4, label: 'sub' }, 'right')).toEqual({ kind: 'node', path: [1] });
+    expect(resolveMove(env, { kind: 'node', path: [1] }, 'right')).toEqual({ kind: 'token', path: [2], index: 0 });
   });
 
-  it('OA-sub-right-exit (rec-mwesfxub-7, 2026-11-13 — closes the N-12 trap): at a row border with no glyph zone the script end exits to the row-end seam BEHIND the sub (the D5 seat), never clamps to self', () => {
-    // implicit row (no glyphs): ·x₅ at the root row's end
-    const env: Envelope = { v: 1, root: imp(null, sub('x', '5')) };
-    const scriptEnd: Caret = { kind: 'token', path: [1], index: 1, label: 'sub' };
-    expect(resolveMove(env, scriptEnd, 'right')).toEqual({ kind: 'row', path: [], index: 2 });
-    expect(resolveMove(env, { kind: 'row', path: [], index: 2 }, 'right')).toBe(null); // N3 at the formula end
+  it('OA-sub-right-exit (rec-mwesfxub-7, 2026-11-13 — closes the N-12 trap): at a row border with no glyph cell the script end exits to the row-end seam BEHIND the sub (the D5 seat), never clamps to self', () => {
+    // ·x₅ at the root row's end (v2: one expr cell)
+    const env: Envelope = { v: 2, root: expr(sub('x', '5')) };
+    const scriptEnd: Caret = { kind: 'token', path: [0], index: 1, label: 'sub' };
+    expect(resolveMove(env, scriptEnd, 'right')).toEqual({ kind: 'row', path: [], index: 1 });
+    expect(resolveMove(env, { kind: 'row', path: [], index: 1 }, 'right')).toBe(null); // N3 at the formula end
     // an explicit row's end behaves the same
-    const env2: Envelope = { v: 1, root: add(sym('x'), sub('y', '5')) };
-    expect(resolveMove(env2, { kind: 'token', path: [1], index: 1, label: 'sub' }, 'right')).toEqual({ kind: 'row', path: [], index: 2 });
-    // mid-row (glyph zone) keeps the R-flank station; a lone sub keeps the N3 no-op
-    const env3: Envelope = { v: 1, root: add(sub('a', 'b'), sym('c')) };
-    expect(resolveMove(env3, { kind: 'token', path: [0], index: 1, label: 'sub' }, 'right')).toEqual({ kind: 'node', path: [0], side: 'right' });
-    const lone: Envelope = { v: 1, root: sub('x', '5') };
+    const env2: Envelope = { v: 2, root: expr(sym('x'), glyph('+'), sub('y', '5')) };
+    expect(resolveMove(env2, { kind: 'token', path: [2], index: 1, label: 'sub' }, 'right')).toEqual({ kind: 'row', path: [], index: 3 });
+    // mid-row the exit steps onto the glyph cell first; a lone sub keeps the N3 no-op
+    const env3: Envelope = { v: 2, root: expr(sub('a', 'b'), glyph('+'), sym('c')) };
+    expect(resolveMove(env3, { kind: 'token', path: [0], index: 1, label: 'sub' }, 'right')).toEqual({ kind: 'node', path: [1] });
+    const lone: Envelope = { v: 2, root: sub('x', '5') };
     expect(resolveMove(lone, { kind: 'token', path: [], index: 1, label: 'sub' }, 'right')).toBe(null);
   });
 
-  it('the seam-left symbol converts (the row path); elsewhere the template places/fills per the T7 branches', () => {
+  it('the seam-left symbol converts (the row path); elsewhere the template splices in as a fresh cell per the T7 branches', () => {
     const conv = insertSubscript(at(add(sym('a'), sym('b')), { kind: 'row', path: [], index: 1 }));
-    expectTree(conv, add(sub('a', ''), sym('b')));
+    expectTree(conv, expr(sub('a', ''), glyph('+'), sym('b')));
     expect(conv.caret).toEqual({ kind: 'token', path: [0], index: 0, label: 'sub' });
-    const fresh = insertSubscript(at(add(num(1), num(2)), { kind: 'row', path: [], index: 2 }));
-    expectTree(fresh, add(num(1), num(2), sub('', '')));
-    expect(fresh.caret).toEqual({ kind: 'token', path: [2], index: 0, label: 'base' });
+    const fresh = insertSubscript(at(add(num(1), num(2)), { kind: 'row', path: [], index: 3 }));
+    expectTree(fresh, expr(num(1), glyph('+'), num(2), sub('', '')));
+    expect(fresh.caret).toEqual({ kind: 'token', path: [3], index: 0, label: 'base' });
     expectLegal(fresh);
   });
 
-  it('a nonconverting token juxtaposes the template (pair per offset, the T3 rules); an after-station pairs it too', () => {
+  it('a nonconverting token juxtaposes the template (pair per offset); a pending fn cell fills with it too', () => {
     const afterNum = insertSubscript(at(num(5), { kind: 'node', path: [] }));
-    expectTree(afterNum, imp(num(5), sub('', '')));
+    expectTree(afterNum, expr(num(5), sub('', '')));
     expect(afterNum.caret).toEqual({ kind: 'token', path: [1], index: 0, label: 'base' });
-    const pending = insertSubscript(at(add(num(1), null), { kind: 'row', path: [], index: 1 }));
-    expectTree(pending, add(num(1), sub('', '')));
+    const pending = insertSubscript(at({ type: 'fn', name: 'f', args: [expr(num(1)), null] }, { kind: 'row', path: [], index: 1 }));
+    expectTree(pending, { type: 'fn', name: 'f', args: [expr(num(1)), sub('', '')] });
     expect(pending.caret).toEqual({ kind: 'token', path: [1], index: 0, label: 'base' });
     expectLegal(pending);
   });
@@ -249,67 +254,24 @@ describe('T9 — subscript insertion (v1 label mode)', () => {
     expectTree(redo(undone), sub('x', ''));
   });
 
-  it('programmatically deletable: deleteAt removes the sub node like any cell content', () => {
-    const seed = at(add(num(1), sub('x', 'max')), { kind: 'node', path: [1] });
+  it('programmatically deletable: deleteAt removes the sub cell like any cell content', () => {
+    const seed = at(expr(num(1), glyph('+'), sub('x', 'max')), { kind: 'node', path: [2] });
     expect(() => fromJSON(envelopeOf(seed))).not.toThrow();
-    const next = applyOp(seed, { op: 'deleteAt', at: { at: 'row', path: [], index: 1 } });
-    expectTree(next, add(num(1)));
+    const next = applyOp(seed, { op: 'deleteAt', at: { at: 'row', path: [], index: 2 } });
+    expectTree(next, expr(num(1), glyph('+')));
     expectLegal(next);
   });
 
   it('the sub node stays atomic as a NODE: a token caret without label never resolves on it', () => {
-    expect(caretResolvesIn({ v: 1, root: sub('x', 'max') }, { kind: 'token', path: [], index: 1 })).toBe(false);
-    expect(caretResolvesIn({ v: 1, root: sub('x', 'max') }, { kind: 'token', path: [], index: 1, label: 'sub' })).toBe(true);
+    expect(caretResolvesIn({ v: 2, root: sub('x', 'max') }, { kind: 'token', path: [], index: 1 })).toBe(false);
+    expect(caretResolvesIn({ v: 2, root: sub('x', 'max') }, { kind: 'token', path: [], index: 1, label: 'sub' })).toBe(true);
   });
 
   it('no settle interplay: subscript insertion is not a unit-run leave mechanic (letters around subs untouched)', () => {
-    const seed = at(imp(num(50), sym('mm')), { kind: 'node', path: [1] });
+    const seed = at(expr(num(50), sym('mm')), { kind: 'node', path: [1] });
     const next = insertSubscript(seed);
-    expectTree(next, imp(num(50), sub('mm', '')));
+    expectTree(next, expr(num(50), sub('mm', '')));
     expect(settleUnits(next)).toBe(next); // the converted pair shape is gone; unit-ness stays dead
     expectLegal(next);
-  });
-});
-
-
-// ——— the head-less fence pair: D7's own re-typing surface (session-3 live check, B-22) ———
-
-describe('S-077/S-086 re-binding — letters seed the head symbol, then `(` re-heads the content over the waiting fence', () => {
-  const fenceTok: NodeJson = { type: 'fence', side: 'close' };
-  const openTok: TypedToken = { t: 'groupOpen' };
-
-  it('sin(a+b) after the head swap: |a+b) + c,o,s + ( → cos(a+b) — the whole pair re-binds as ONE fenced fn', () => {
-    // the post-headDelete payload: the implicit pair [a+b, )] with the
-    // caret at the pair's start seam (the D7 ruled re-typing workflow)
-    let state = at(imp(add(sym('a'), sym('b')), fenceTok), { kind: 'row', path: [], index: 0 });
-    state = typeToken(state, s('c')); // SEEDS the head symbol — never glues into the content
-    expectTree(state, imp(sym('c'), add(sym('a'), sym('b')), fenceTok));
-    state = typeToken(state, s('o')); // the inner seam grows the standing head
-    state = typeToken(state, s('s'));
-    expectTree(state, imp(sym('cos'), add(sym('a'), sym('b')), fenceTok));
-    expect(state.caret).toEqual({ kind: 'row', path: [], index: 1 });
-    expect(state.log.length).toBe(3);
-    // the `(` re-heads: the pair becomes one fenced fn over the content,
-    // the fence token re-binding as its close (the S-097 completion shape)
-    state = typeToken(state, openTok);
-    expectTree(state, { type: 'fn', name: 'cos', args: [add(sym('a'), sym('b'))] });
-    expect(state.caret).toEqual({ kind: 'row', path: [], index: 0 });
-    expect(state.log.length).toBe(4);
-    expectLegal(state);
-    // undo unwinds the whole re-heading as one log unit (U2)
-    state = undo(state);
-    expectTree(state, imp(sym('cos'), add(sym('a'), sym('b')), fenceTok));
-    expectLegal(state);
-  });
-
-  it('a single-symbol content re-heads equally (the head swap of sin(x) → x) + cos( → cos(x))', () => {
-    let state = at(imp(sym('x'), fenceTok), { kind: 'row', path: [], index: 0 });
-    state = typeToken(state, s('c'));
-    state = typeToken(state, s('o'));
-    state = typeToken(state, s('s'));
-    expectTree(state, imp(sym('cos'), sym('x'), fenceTok));
-    state = typeToken(state, openTok);
-    expectTree(state, { type: 'fn', name: 'cos', args: [sym('x')] });
-    expectLegal(state);
   });
 });

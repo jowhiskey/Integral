@@ -1,4 +1,4 @@
-// Host-facing op-log serialization (op-log format v1) — a versioned,
+// Host-facing op-log serialization (op-log format v2) — a versioned,
 // additive layer over the runtime LogEntry: every logged op paired with a
 // compact REVERSE step, so the log alone (plus the current envelope) is
 // enough to walk a session back op by op, with no state outside the log.
@@ -82,13 +82,13 @@ export interface OpLogEntry {
   readonly caretBefore: Caret;
 }
 
-/** The session's op log, format-versioned from day one (`v: 1`). Additive-only:
+/** The session's op log, format-versioned (`v: 2` since the 2026-12-15 expr-node cutover — v1 logs wiped, no v1 reader). Additive-only:
  *  later versions may add fields and rev kinds, never rename or reshape these.
  *  `entries[0].before` is the session's pre-first-edit envelope, so a full
  *  walk-back lands on a value the log itself carries. The LIVE undo stack is
  *  serialized — an entry popped by undo leaves the log until a redo re-logs it. */
 export interface OpLog {
-  readonly v: 1;
+  readonly v: 2;
   readonly entries: readonly OpLogEntry[];
 }
 
@@ -210,7 +210,7 @@ export function applyRevOp(env: Envelope, rev: RevOp, vocabulary?: StaticVocabul
   return toJSON(fromJSON(next, vocabulary));
 }
 
-/** Serialize the session's live undo log into the versioned OpLog (v1): each
+/** Serialize the session's live undo log into the versioned OpLog (v2): each
  *  unit's ops replayed op-by-op from the unit's own pre-unit snapshot — the
  *  reducer is pure and deterministic (the same walk redo() performs), so
  *  every op gets the exact pre-op envelope/caret its rev is derived from. */
@@ -231,7 +231,7 @@ export function serializeOpLog(state: EditingState): OpLog {
     }
     entries.push({ ops, before: entry.before, caretBefore: entry.caretBefore });
   }
-  return { v: 1, entries };
+  return { v: 2, entries };
 }
 
 function requireSlotParent(env: Envelope, path: Path, slot: SlotName): NodeJson {

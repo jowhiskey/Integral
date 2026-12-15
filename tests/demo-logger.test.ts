@@ -30,8 +30,10 @@ import {
   type StoredRecording,
   type TestEntry,
 } from '../demo/logger-core.js';
+import { fromJSON } from '../src/ast/index.js';
 import { applyOp, initSession, settleUnits, typeToken, envelopeOf } from '../src/engine/index.js';
 import { KEYMAP } from '../src/editor/keys.js';
+import { buildMathML } from '../src/editor/mathml-dom.js';
 import type { EditorController } from '../src/editor/index.js';
 import { stubRects } from './editor-support.js';
 
@@ -108,7 +110,7 @@ describe('test logger — recording state machine, baseline, per-action entries'
     expect(base.seq).toBe(0);
     expect(base.input).toEqual({ kind: 'record-start' });
     // the baseline carries EVERY field in full
-    expect(base.ast).toEqual({ v: 1, root: null });
+    expect(base.ast).toEqual({ v: 2, root: null });
     expect(base.mathml).toBe('');
     expect(base.caret).toEqual({ kind: 'empty' });
     // OA-empty-caret re-pin (rec-mwes87dv-3, 2026-11-13): the empty formula's
@@ -125,7 +127,7 @@ describe('test logger — recording state machine, baseline, per-action entries'
     expect(live.entries.length).toBe(2); // synchronous flush per input event
     const e1 = live.entries[1];
     expect(e1.input).toMatchObject({ kind: 'key', type: 'keydown', key: '5' });
-    expect(e1.ast).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
+    expect(e1.ast).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
     expect(e1.mathml).toContain('<mn>5</mn>');
     expect(e1.caret).toEqual({ kind: 'token', path: [0], index: 1 });
     expect(e1.rects).toHaveProperty('[0]'); // the new cell element appeared
@@ -133,7 +135,7 @@ describe('test logger — recording state machine, baseline, per-action entries'
 
     press(editor, '0');
     const e2 = live.entries[2];
-    expect(e2.ast).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
+    expect(e2.ast).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
     expect(e2.rects).toBeUndefined(); // same element keys, zero rects — unchanged → absent
     expect(e2.styles).toBeUndefined();
     expect(e2.caretRect).toBeUndefined();
@@ -172,9 +174,12 @@ describe('test logger — recording state machine, baseline, per-action entries'
     expect(entries.length).toBe(3); // the case load is ONE normal entry
     const cl = entries[2];
     expect(cl.input).toEqual({ kind: 'case-load', caseId: 'K-16' });
-    expect(cl.ast).toEqual({ v: 1, root: { type: 'op', op: 'add', args: [{ type: 'sym', name: 'a' }, { type: 'sym', name: 'b' }] } });
+    expect(cl.ast).toEqual({
+      v: 2,
+      root: { type: 'expr', cells: [{ type: 'sym', name: 'a' }, { type: 'glyph', glyph: '+' }, { type: 'sym', name: 'b' }] },
+    });
     expect(cl.mathml).toContain('<mi>a</mi>');
-    expect(cl.caret).toEqual({ kind: 'row', path: [], index: 2 });
+    expect(cl.caret).toEqual({ kind: 'row', path: [], index: 3 }); // K-16’s seed caret: the 3-cell expr’s end seam
 
     press(editor, 'ArrowLeft'); // caret-only move (jsdom rects zero → no caret-rect diff)
     entries = rec.currentRecording()!.entries;
@@ -292,7 +297,7 @@ describe('test logger — recording state machine, baseline, per-action entries'
     const mml = ecol.querySelector('pre[data-mathml]') as HTMLElement;
     expect(json).not.toBeNull();
     expect(mml).not.toBeNull();
-    expect(json.textContent).toContain('"v": 1'); // empty baseline envelope
+    expect(json.textContent).toContain('"v": 2'); // empty baseline envelope
     expect(mml.textContent).toContain('(empty formula)');
     editor.focus();
     press(editor, '5');
@@ -313,7 +318,7 @@ describe('test logger — recording state machine, baseline, per-action entries'
     const entries = rec.currentRecording()!.entries;
     expect(entries.length).toBe(2);
     expect(entries[1].input).toEqual({ kind: 'case-load', caseId: 'K-16' });
-    expect((entries[1].ast as { root: { type: string } }).root.type).toBe('op');
+    expect((entries[1].ast as { root: { type: string } }).root.type).toBe('expr'); // v2: a+b is one flat expr row
     await unmount(app as never);
   });
 });
@@ -335,11 +340,11 @@ describe('test logger — I-22 dogfood (OA-seam-family (1) re-pin 2026-11-11: th
     // the x glued into the letter run: 50mmx is an UNKNOWN unit, so the run
     // stays a plain [num, sym] adjacency of expr cells (no implicit pair in v2)
     expect(entries[5].ast).toEqual({
-      v: 1,
+      v: 2,
       root: { type: 'expr', cells: [{ type: 'num', value: 50 }, { type: 'sym', name: 'mmx' }] },
     });
     // engine replay of the same keys+arrows — the recorded carets match byte-exactly
-    let expected = initSession({ v: 1, root: null });
+    let expected = initSession({ v: 2, root: null });
     for (const ch of ['5', '0', 'm', 'm', 'x']) {
       const token = KEYMAP[ch]!;
       const isLetter = token.t === 'leaf' && token.node.type === 'sym';
@@ -531,7 +536,7 @@ describe('test logger — review panel interactions', () => {
     expect(target.querySelector('[data-entry-detail]')).toBeNull();
     expect(target.querySelector('.log-preview')).toBeNull();
     let st = app.getController()!.getState();
-    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
+    expect(envelopeOf(st)).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
     expect(st.caret).toEqual({ kind: 'token', path: [0], index: 2 }); // the viewed step's caret, not the live token[0]@1
     expect(editor.classList.contains('input-locked')).toBe(true);
     expect(row2.classList.contains('viewing')).toBe(true);
@@ -542,7 +547,7 @@ describe('test logger — review panel interactions', () => {
     await tick();
     expect(editor.classList.contains('input-locked')).toBe(false);
     st = app.getController()!.getState();
-    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
+    expect(envelopeOf(st)).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
     expect(st.caret).toEqual({ kind: 'token', path: [0], index: 1 });
     expect(ses.entries.length).toBe(before); // still no phantom entry
 
@@ -561,7 +566,7 @@ describe('test logger — review panel interactions', () => {
     // after the ArrowLeft), so the new recording's baseline sits there → 570, not 507
     press(editor, '7'); // caret still at token[0]@1 → 570
     const e1 = live.entries[1];
-    expect(e1.ast).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 570 }] } });
+    expect(e1.ast).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 570 }] } });
     await unmount(app as never);
   });
 });
@@ -638,22 +643,45 @@ describe('test logger — whitelist-as-data and element-level diff on live entri
     await tick();
     const editor = editorOf(target);
     editor.focus();
-    click(target.querySelector('button[data-case-id="K-18"]') as HTMLButtonElement); // x + 12/34 + y
+    click(target.querySelector('button[data-case-id="K-18"]') as HTMLButtonElement); // x + 12/34 + y — v2: expr cells [0]=x [1]='+' [2]=frac [3]=y
     const keys1 = [...elementKeys(app.getController()!.getRendered()!).values()];
     expect(keys1).toContain('math');
     expect(keys1).toContain('[]');
     expect(keys1).toContain('[0]');
-    expect(keys1).toContain('[1]');
-    expect(keys1).toContain('[1,"num"]');
-    expect(keys1).toContain('[1,"den"]');
-    expect(keys1.some((k) => k.startsWith('sep:'))).toBe(true); // the + glyph separators
-    // a tree change rebuilds the whole MathML (fresh uids) — the path keys are stable
-    press(editor, 'z');
+    expect(keys1).toContain('[1]'); // the '+' glyph CELL is a uid node with a path key in v2…
+    expect(keys1).toContain('[2]');
+    expect(keys1).toContain('[2,"num"]');
+    expect(keys1).toContain('[2,"den"]');
+    expect(keys1).toContain('[3]');
+    expect(keys1.some((k) => k.startsWith('sep:'))).toBe(false); // …not a sep: key — only fn commas remain separators
+    // a tree change rebuilds the whole MathML (fresh uids) — the unchanged prefix paths keep their keys
+    press(editor, 'z'); // splices a sym cell at the seed seam (row [] #2) → the frac shifts to cell 3
     const keys2 = [...elementKeys(app.getController()!.getRendered()!).values()];
-    for (const k of ['math', '[]', '[0]', '[1]', '[1,"num"]', '[1,"den"]']) {
+    for (const k of ['math', '[]', '[0]', '[1]']) {
       expect(keys2).toContain(k);
     }
+    expect(keys2).toContain('[3,"num"]'); // the frac's slots moved WITH their cell
+    expect(keys2).toContain('[3,"den"]');
     await unmount(app as never);
+  });
+
+  it('element keys: the semantic keys — fn comma (sep:), container fences, seam markers (v2 inventory)', () => {
+    // fn comma: the only remaining separator glyph
+    const fnRendered = buildMathML(fromJSON({ v: 2, root: { type: 'fn', name: 'f', args: [{ type: 'sym', name: 'a' }, { type: 'sym', name: 'b' }] } }), document);
+    const fnKeys = [...elementKeys(fnRendered).values()];
+    expect(fnKeys).toContain('sep:[]/1'); // the comma between the two args
+    expect(fnKeys).toContain('fence:[]:open'); // the fn's own parens (uid-less fence glyphs)
+    expect(fnKeys).toContain('fence:[]:close');
+    // …while paren glyph CELLS of an expr carry uids — path keys win over the fence map
+    const parenRendered = buildMathML(fromJSON({ v: 2, root: { type: 'expr', cells: [{ type: 'glyph', glyph: '(' }, { type: 'sym', name: 'a' }, { type: 'glyph', glyph: ')' }] } }), document);
+    const parenKeys = [...elementKeys(parenRendered).values()];
+    expect(parenKeys).toContain('[0]');
+    expect(parenKeys).toContain('[2]');
+    expect(parenKeys.some((k) => k.startsWith('fence:'))).toBe(false);
+    // …and an illegal juxtaposition renders the seam marker with its document-order key
+    const seamRendered = buildMathML(fromJSON({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }, { type: 'num', value: 3 }] } }), document);
+    const seamKeys = [...elementKeys(seamRendered).values()];
+    expect(seamKeys).toContain('seam#0');
   });
 });
 
@@ -743,7 +771,7 @@ describe('test logger — step inspector + capture semantics on the continuous s
     await tick();
     expect(ses.entries.length).toBe(contBefore); // no phantom commit step
     let st = app.getController()!.getState();
-    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } }); // the viewed state, not live 50
+    expect(envelopeOf(st)).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } }); // the viewed state, not live 50
     expect(st.caret).toEqual({ kind: 'token', path: [0], index: 1 });
     expect(editor.querySelector('mn')!.textContent).toBe('5'); // the editor itself renders the recorded MathML
     expect(editor.classList.contains('input-locked')).toBe(true); // old step viewed → locked
@@ -758,7 +786,7 @@ describe('test logger — step inspector + capture semantics on the continuous s
     await tick();
     expect(keyEv.defaultPrevented).toBe(true);
     st = app.getController()!.getState();
-    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } }); // the viewed state is untouched
+    expect(envelopeOf(st)).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } }); // the viewed state is untouched
     expect(st.caret).toEqual({ kind: 'token', path: [0], index: 1 });
     expect(rec.continuousSession()!.entries.length).toBe(contBefore);
     // a click inside the editor is swallowed too
@@ -766,7 +794,7 @@ describe('test logger — step inspector + capture semantics on the continuous s
     editor.dispatchEvent(clickEv);
     await tick();
     expect(clickEv.defaultPrevented).toBe(true);
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
 
     // the flag chord still fires while locked (document-level, ahead of the
     // guard) — and flags the VIEWED step (flagging an old step after the fact)
@@ -788,7 +816,7 @@ describe('test logger — step inspector + capture semantics on the continuous s
     click(target.querySelector(`li[data-flag-open="${flags[0].id}"]`) as HTMLElement);
     await tick();
     expect(row1.classList.contains('flag-target')).toBe(true);
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
     expect(editor.classList.contains('input-locked')).toBe(true);
 
     // jump to HEAD → restores the HEAD snapshot + caret into the editor, focuses
@@ -799,7 +827,7 @@ describe('test logger — step inspector + capture semantics on the continuous s
     expect(target.querySelector('button[data-jump-head]')).toBeNull(); // HEAD viewed → no lock UI
     expect(document.activeElement).toBe(editor); // the editor is focused
     st = app.getController()!.getState();
-    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } }); // HEAD structure
+    expect(envelopeOf(st)).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } }); // HEAD structure
     expect(st.caret).toEqual({ kind: 'token', path: [0], index: 1 }); // HEAD caret (after the ArrowLeft)
     expect(rec.continuousSession()!.entries.length).toBe(contBefore); // the jump logged nothing
     expect(target.querySelector('button[data-entry-seq="3"]')!.classList.contains('viewing')).toBe(true);
@@ -809,13 +837,13 @@ describe('test logger — step inspector + capture semantics on the continuous s
     // re-compared against the moving HEAD)
     press(editor, '7'); // caret token[0]@1 in 50 → 570
     await tick();
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 570 }] } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 570 }] } });
     expect(rec.continuousSession()!.entries.length).toBe(contBefore + 1);
     expect(editor.classList.contains('input-locked')).toBe(false);
     press(editor, '8'); // caret token[0]@2 in 570 → 5780, still unlocked
     await tick();
     expect(editor.classList.contains('input-locked')).toBe(false);
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5780 }] } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5780 }] } });
     expect(rec.continuousSession()!.entries.length).toBe(contBefore + 2);
     await unmount(app as never);
   });
@@ -853,7 +881,7 @@ describe('test logger — step inspector + capture semantics on the continuous s
       input: { kind: 'record-start' },
       caret: { kind: 'empty' },
       caretRect: { x: 0, y: 0, w: 2, h: 0 },
-      ast: { v: 1, root: null },
+      ast: { v: 2, root: null },
       mathml: '',
       rects: { math: { x: 0, y: 0, w: 100, h: 20 } },
       styles: { math: { display: 'block' } },
@@ -863,7 +891,7 @@ describe('test logger — step inspector + capture semantics on the continuous s
       t: 2,
       input: { kind: 'key', type: 'keyup', key: '5', code: 'Digit5', mods: '' },
       caret: { kind: 'token', path: [], index: 1 },
-      ast: { v: 1, root: { type: 'num', value: 5 } },
+      ast: { v: 2, root: { type: 'num', value: 5 } },
       mathml: '<math><mn>5</mn></math>',
     };
     const legacy: StoredRecording = {
@@ -882,7 +910,7 @@ describe('test logger — step inspector + capture semantics on the continuous s
     const rec = app.getRecorder()!;
     const stored = rec.getRecording('rec-legacy')!;
     const res = resolveAt(stored.entries, 1);
-    expect(res.ast).toEqual({ v: 1, root: { type: 'num', value: 5 } });
+    expect(res.ast).toEqual({ v: 2, root: { type: 'num', value: 5 } });
     expect(res.caret).toEqual({ kind: 'token', path: [], index: 1 });
     // import the exported bug file → a pre-flagged ROW (no expandable window);
     // clicking it loads the imported state into the editor, view-only (locked)
@@ -899,11 +927,11 @@ describe('test logger — step inspector + capture semantics on the continuous s
     expect(editor.classList.contains('input-locked')).toBe(true);
     expect(target.querySelector('[data-input-lock]')).not.toBeNull();
     const impSt = app.getController()!.getState();
-    expect(envelopeOf(impSt)).toEqual({ v: 1, root: { type: 'num', value: 5 } });
+    expect(envelopeOf(impSt)).toEqual({ v: 2, root: { type: 'num', value: 5 } });
     expect(impSt.caret).toEqual({ kind: 'token', path: [], index: 1 });
     // the keyup step itself is still intact in the imported log (no migration)
     const res1 = resolveAt(imp.recording.entries, 1);
-    expect(res1.ast).toEqual({ v: 1, root: { type: 'num', value: 5 } });
+    expect(res1.ast).toEqual({ v: 2, root: { type: 'num', value: 5 } });
     expect(inputSummary(imp.recording.entries[1].input)).toContain('keyup "5"');
     await unmount(app as never);
   });

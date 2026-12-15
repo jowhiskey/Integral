@@ -1,13 +1,15 @@
 // fromJSON boundary validation: typed rejections for non-finite numbers,
-// -0 normalization, operator arity rules, subscript label integrity, the
-// custom-vocabulary format gate, and the structural budgets (depth, node
-// count). Ported from the adversarial audit red tests, adapted to the
-// decided semantics where the audit asserted a different outcome.
+// -0 normalization, the v2 flat-layer rules (glyph/cell/sym restrictions, the
+// pow-base rule), subscript label integrity, the custom-vocabulary format
+// gate, and the structural budgets (depth, node count). Ported from the
+// adversarial audit red tests, adapted to the decided semantics where the
+// audit asserted a different outcome. The v1 op-arity / n-ary-pow blocks
+// are dead at the v2 cutover (op/group/fence tags are unknown) and are
+// replaced by their v2 equivalents.
 
 import { describe, expect, it } from 'vitest';
 import {
   AST_LIMITS,
-  OperatorNode,
   SubscriptNode,
   UnitNode,
   ValidationError,
@@ -15,11 +17,17 @@ import {
   fromJSON,
   isEvaluable,
   toJSON,
+  type NodeJson,
   type StaticVocabulary,
 } from '../src/ast/index.js';
 
+const num = (value: number): NodeJson => ({ type: 'num', value });
+const sym = (name: string): NodeJson => ({ type: 'sym', name });
+const glyph = (g: '+' | '-' | '*' | 'mod' | '(' | ')' | ','): NodeJson => ({ type: 'glyph', glyph: g });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
+
 const unitEnvelope = (unit: string) => ({
-  v: 1 as const,
+  v: 2 as const,
   root: { type: 'unit', value: { type: 'num', value: 5 }, unit },
 });
 
@@ -32,17 +40,16 @@ describe('fromJSON rejects non-finite numbers (persistence-cycle contract)', () 
     // JSON.stringify collapses non-finite numbers to null, so an envelope
     // carrying one could never survive a persistence cycle — the boundary
     // rejects instead of emitting an unloadable tree.
-    expect(() => fromJSON({ v: 1, root: { type: 'num', value } })).toThrow(ValidationError);
-    expect(() => fromJSON({ v: 1, root: { type: 'num', value } })).toThrow(/finite number/);
+    expect(() => fromJSON({ v: 2, root: { type: 'num', value } })).toThrow(ValidationError);
+    expect(() => fromJSON({ v: 2, root: { type: 'num', value } })).toThrow(/finite number/);
   });
 
   it('rejects a non-finite number nested deep in the tree', () => {
     const bad = {
-      v: 1,
+      v: 2,
       root: {
-        type: 'op',
-        op: 'add',
-        args: [{ type: 'num', value: 1 }, { type: 'frac', num: { type: 'num', value: Number.POSITIVE_INFINITY }, den: { type: 'num', value: 3 } }],
+        type: 'expr',
+        cells: [{ type: 'num', value: 1 }, { type: 'frac', num: { type: 'num', value: Number.POSITIVE_INFINITY }, den: { type: 'num', value: 3 } }],
       },
     };
     expect(() => fromJSON(bad)).toThrow(ValidationError);
@@ -53,7 +60,7 @@ describe('fromJSON rejects non-finite numbers (persistence-cycle contract)', () 
     // numerically 0, and the sign is unrepresentable in the JSON contract —
     // rejecting would destroy a valid formula to protect information no
     // persistence cycle can carry anyway.
-    const ast = fromJSON({ v: 1, root: { type: 'num', value: -0 } })!;
+    const ast = fromJSON({ v: 2, root: { type: 'num', value: -0 } })!;
     expect(Object.is((ast as { value: number }).value, -0)).toBe(false);
     expect((ast as { value: number }).value).toBe(0);
     // And the normalization is a fixed point of the persistence cycle.
@@ -62,55 +69,76 @@ describe('fromJSON rejects non-finite numbers (persistence-cycle contract)', () 
   });
 });
 
-describe('fromJSON enforces operator arity invariants', () => {
+describe('the v1 op/group/fence tags are unknown at the v2 boundary (cutover, no v1 reader)', () => {
   it.each([
-    ['unaryMinus with two args', 'unaryMinus', [{ type: 'num', value: 5 }, { type: 'num', value: 3 }]],
-    ['unaryPlus with two args', 'unaryPlus', [{ type: 'num', value: 5 }, { type: 'num', value: 3 }]],
-    ['unaryMinus with zero args', 'unaryMinus', []],
-    ['unaryPlus with zero args', 'unaryPlus', []],
-  ])('rejects %s', (_label, op, args) => {
-    // A unary op with any arity other than exactly one is a shape no typed
-    // input can produce; it used to pass the boundary and die only at the
-    // evaluation fold.
-    expect(() => fromJSON({ v: 1, root: { type: 'op', op, args } })).toThrow(ValidationError);
-  });
-
-  it('keeps a dangling unary op legal (incomplete tree: args [null])', () => {
-    const ast = fromJSON({ v: 1, root: { type: 'op', op: 'unaryMinus', args: [null] } }) as OperatorNode;
-    expect(ast.args).toHaveLength(1);
-    expect(isEvaluable(ast)).toBe(false);
+    ['binary add op', { type: 'op', op: 'add', args: [num(5), num(3)] }],
+    ['unaryMinus op', { type: 'op', op: 'unaryMinus', args: [num(5)] }],
+    ['unaryMinus with two args (the old arity pin — dead shape)', { type: 'op', op: 'unaryMinus', args: [num(5), num(3)] }],
+    ['n-ary pow op (the old ambiguity pin — dead shape)', { type: 'op', op: 'pow', args: [num(2), num(3), num(4)] }],
+    ['implicit multiply row', { type: 'op', op: 'multiply', args: [num(5), sym('x')], implicit: true }],
+    ['group, parens always', { type: 'group', parens: 'always', child: num(1) }],
+    ['group, parens auto', { type: 'group', parens: 'auto', child: num(1) }],
+    ['group, close false', { type: 'group', parens: 'always', child: num(1), close: false }],
+    ['fence close token', { type: 'fence', side: 'close' }],
+    ['fence with open path', { type: 'fence', side: 'close', open: ['num'] }],
+  ])('rejects the %s as an unknown type tag', (_label, root) => {
+    expect(() => fromJSON({ v: 2, root })).toThrow(ValidationError);
+    expect(() => fromJSON({ v: 2, root })).toThrow(/unknown type tag/);
   });
 });
 
-describe('fromJSON rejects n-ary pow chains (no unambiguous association)', () => {
-  it('rejects a three-arg pow chain with a typed validation error', () => {
-    // Decision within the decided boundary: reject, not right-fold. The fold
-    // is left-associative but every mathjs user types right-associative
-    // (`2^3^4` = 2^(3^4) ≈ 2.4e24, not (2^3)^4 = 4096) — a 21-orders-of-
-    // magnitude divergence. No editor path produces this shape.
-    const root = {
-      type: 'op',
-      op: 'pow',
-      args: [{ type: 'num', value: 2 }, { type: 'num', value: 3 }, { type: 'num', value: 4 }],
-    };
-    expect(() => fromJSON({ v: 1, root })).toThrow(ValidationError);
-    expect(() => fromJSON({ v: 1, root })).toThrow(/unambiguous association/);
+describe('fromJSON flat-layer rules (2026-12-15 expr-node rework)', () => {
+  it.each([
+    ['glyph at the root', { v: 2, root: glyph('+') }, /glyph cell is legal only inside expr cells/],
+    ['glyph in a structure slot', { v: 2, root: { type: 'frac', num: glyph('+'), den: num(1) } }, /glyph cell is legal only inside expr cells/],
+    ['null expr cell', { v: 2, root: expr(num(1), null as unknown as NodeJson) }, /must not be null/],
+    ['nested expr as a direct cell', { v: 2, root: expr(num(1), expr(num(2))) }, /'expr' node is not legal as an expr cell/],
+    ['assign as a direct cell', { v: 2, root: expr({ type: 'assign', lhs: sym('x'), rhs: num(1) }) }, /'assign' node is not legal as an expr cell/],
+    ['unknown glyph', { v: 2, root: expr({ type: 'glyph', glyph: '/' }) }, /not a flat glyph/],
+    ['expr sym name with operator syntax', { v: 2, root: expr(sym('a+b')) }, /not a legal expr symbol name/],
+    ['expr sym name with the reserved _i<n> placeholder prefix', { v: 2, root: expr(sym('_i0')) }, /not a legal expr symbol name/],
+    ['expr cells not an array', { v: 2, root: { type: 'expr', cells: 5 } }, /must be an array of cells/],
+  ])('rejects %s', (_label, bad, pattern) => {
+    expect(() => fromJSON(bad)).toThrow(ValidationError);
+    expect(() => fromJSON(bad)).toThrow(pattern);
   });
 
-  it('keeps the two-arg pow op legal and left-folded (identical to the typed binary form)', () => {
-    const ast = fromJSON({
-      v: 1,
-      root: { type: 'op', op: 'pow', args: [{ type: 'num', value: 2 }, { type: 'num', value: 3 }] },
-    }) as OperatorNode;
-    expect(ast.toMathNode().evaluate()).toBe(8);
-    expect(fromJSON(JSON.parse(JSON.stringify(toJSON(ast))))).toEqual(ast);
+  it('keeps a non-identifier sym name legal OUTSIDE an expr (the v1 sym gate is unchanged there)', () => {
+    const ast = fromJSON({ v: 2, root: sym('a+b') });
+    expect(ast).not.toBeNull();
+  });
+
+  it('keeps a dangling glyph legal (incomplete tree: expr [5, +])', () => {
+    const ast = fromJSON({ v: 2, root: expr(num(5), glyph('+')) })!;
+    expect(isEvaluable(ast)).toBe(false);
+    expect(() => ast.toMathNode()).toThrow(/does not parse/);
+  });
+});
+
+describe('fromJSON pow-base rule (ruling 8: replaces the v1 operand hard rules)', () => {
+  it('rejects a multi-unit unfenced expr as a pow base', () => {
+    // The v1 "multiply operand must be a single node" cheat guard re-expressed
+    // on expr cells: 5+3 as a base reads ambiguously — (5+3)^2 is explicit.
+    const root = { type: 'pow', base: expr(num(5), glyph('+'), num(3)), exp: num(2) };
+    expect(() => fromJSON({ v: 2, root })).toThrow(ValidationError);
+    expect(() => fromJSON({ v: 2, root })).toThrow(/a pow base must be a single node/);
+  });
+
+  it('rejects a valued unit as a pow base (the value is a separate factor: 50mm^2 is 50·mm²)', () => {
+    const root = { type: 'pow', base: { type: 'unit', value: num(50), unit: 'mm' }, exp: num(2) };
+    expect(() => fromJSON({ v: 2, root })).toThrow(/valued unit/);
+  });
+
+  it('accepts a fully paren-wrapped multi-cell expr base and a single-cell expr base', () => {
+    const parenBase = fromJSON({ v: 2, root: { type: 'pow', base: expr(glyph('('), num(5), glyph('+'), num(3), glyph(')')), exp: num(2) } })!;
+    expect(parenBase.toMathNode().evaluate()).toBe(64); // (5+3)^2
+    const singleCell = fromJSON({ v: 2, root: { type: 'pow', base: expr(sym('x')), exp: num(2) } })!;
+    // @ts-expect-error mathjs Node.evaluate takes a scope
+    expect(singleCell.toMathNode().evaluate({ x: 3 })).toBe(9);
   });
 
   it('keeps an incomplete pow (one filled slot + one empty slot) legal', () => {
-    const ast = fromJSON({
-      v: 1,
-      root: { type: 'op', op: 'pow', args: [{ type: 'num', value: 2 }, null] },
-    }) as OperatorNode;
+    const ast = fromJSON({ v: 2, root: { type: 'pow', base: num(2), exp: null } })!;
     expect(isEvaluable(ast)).toBe(false);
   });
 });
@@ -118,11 +146,11 @@ describe('fromJSON rejects n-ary pow chains (no unambiguous association)', () =>
 describe('subscript name identity cannot be forged (label channel integrity)', () => {
   it('rejects _ in the base label', () => {
     // sub(x_y, z) and sub(x, y_z) both projected to x_y_z — name forgery.
-    expect(() => fromJSON({ v: 1, root: { type: 'sub', base: 'x_y', sub: 'z' } })).toThrow(ValidationError);
+    expect(() => fromJSON({ v: 2, root: { type: 'sub', base: 'x_y', sub: 'z' } })).toThrow(ValidationError);
   });
 
   it('rejects _ in the sub label', () => {
-    expect(() => fromJSON({ v: 1, root: { type: 'sub', base: 'x', sub: 'y_z' } })).toThrow(ValidationError);
+    expect(() => fromJSON({ v: 2, root: { type: 'sub', base: 'x', sub: 'y_z' } })).toThrow(ValidationError);
   });
 
   it.each([
@@ -133,7 +161,7 @@ describe('subscript name identity cannot be forged (label channel integrity)', (
   ])('rejects %s', (_label, base, sub) => {
     // Unvalidated labels projected to SymbolNode names whose display form
     // re-parses to a different tree than the fold evaluates.
-    expect(() => fromJSON({ v: 1, root: { type: 'sub', base, sub } })).toThrow(ValidationError);
+    expect(() => fromJSON({ v: 2, root: { type: 'sub', base, sub } })).toThrow(ValidationError);
   });
 
   it.each([
@@ -142,7 +170,7 @@ describe('subscript name identity cannot be forged (label channel integrity)', (
     ['unicode labels', 'σ', 'max'],
     ['digits after a letter in the base', 'x2', 'max'],
   ])('accepts %s', (_label, base, sub) => {
-    const ast = fromJSON({ v: 1, root: { type: 'sub', base, sub } }) as SubscriptNode;
+    const ast = fromJSON({ v: 2, root: { type: 'sub', base, sub } }) as SubscriptNode;
     expect(ast.toMathNode()).toBeDefined();
   });
 
@@ -162,7 +190,7 @@ describe('subscript name identity cannot be forged (label channel integrity)', (
   });
 
   it('keeps empty labels legal (incomplete tree)', () => {
-    const ast = fromJSON({ v: 1, root: { type: 'sub', base: '', sub: '' } }) as SubscriptNode;
+    const ast = fromJSON({ v: 2, root: { type: 'sub', base: '', sub: '' } }) as SubscriptNode;
     expect(isEvaluable(ast)).toBe(false);
   });
 });
@@ -210,10 +238,12 @@ describe('custom-vocabulary contract (format gate, no silent default fallback)',
 });
 
 describe('fromJSON structural budgets (typed limit errors, never stack-overflow crashes)', () => {
-  const deepGroups = (n: number) => {
+  // One node per level: a radicand chain of square roots (depth n+1, n+1 nodes,
+  // evaluates to 1 — the v1 group nesting has no v2 equivalent tag).
+  const deepRoots = (n: number) => {
     let root: Record<string, unknown> = { type: 'num', value: 1 };
-    for (let i = 0; i < n; i += 1) root = { type: 'group', parens: 'always', child: root };
-    return { v: 1 as const, root };
+    for (let i = 0; i < n; i += 1) root = { type: 'root', radicand: root };
+    return { v: 2 as const, root };
   };
 
   it('exports the budgets and the typed limit error class', () => {
@@ -229,7 +259,7 @@ describe('fromJSON structural budgets (typed limit errors, never stack-overflow 
     // RangeError (stack overflow) — a crash, not a validation error.
     let error: unknown;
     try {
-      fromJSON(deepGroups(10_000));
+      fromJSON(deepRoots(10_000));
     } catch (e) {
       error = e;
     }
@@ -240,27 +270,27 @@ describe('fromJSON structural budgets (typed limit errors, never stack-overflow 
   });
 
   it('rejects a 1,000,000-deep envelope the same way (iterative pre-pass)', () => {
-    expect(() => fromJSON(deepGroups(1_000_000))).toThrow(ValidationLimitError);
+    expect(() => fromJSON(deepRoots(1_000_000))).toThrow(ValidationLimitError);
   });
 
   it('accepts an envelope at exactly the depth budget and evaluates it', () => {
-    const ast = fromJSON(deepGroups(AST_LIMITS.maxDepth - 1))!;
+    const ast = fromJSON(deepRoots(AST_LIMITS.maxDepth - 1))!;
     expect(isEvaluable(ast)).toBe(true);
     expect(ast.toMathNode().evaluate()).toBe(1);
   });
 
   it('rejects one level past the depth budget', () => {
-    expect(() => fromJSON(deepGroups(AST_LIMITS.maxDepth))).toThrow(ValidationLimitError);
+    expect(() => fromJSON(deepRoots(AST_LIMITS.maxDepth))).toThrow(ValidationLimitError);
   });
 
-  it('rejects a 300,000-arg op chain with a typed node-count error', () => {
-    // The chain used to be accepted and fold into a binary chain whose
+  it('rejects a 300,000-cell expr row with a typed node-count error', () => {
+    // The wide chain used to be accepted and fold into a binary chain whose
     // evaluation died with a mathjs-internal RangeError — the layer emitted
     // a tree its own evaluation engine cannot evaluate.
-    const args = Array.from({ length: 300_000 }, () => ({ type: 'num', value: 1 }));
+    const cells = Array.from({ length: 300_000 }, () => ({ type: 'num', value: 1 }) as const);
     let error: unknown;
     try {
-      fromJSON({ v: 1, root: { type: 'op', op: 'add', args } });
+      fromJSON({ v: 2, root: { type: 'expr', cells } });
     } catch (e) {
       error = e;
     }
@@ -270,17 +300,21 @@ describe('fromJSON structural budgets (typed limit errors, never stack-overflow 
   });
 
   it('accepts an envelope at exactly the node budget and evaluates the fold', () => {
-    // A wide-but-legal chain folds to a binary chain as deep as its arg
-    // count; the budget keeps that depth inside what mathjs evaluate can
-    // walk (measured crash point of the evaluation engine: 1500–2000).
-    const args = Array.from({ length: AST_LIMITS.maxNodes - 1 }, () => ({ type: 'num', value: 1 }));
-    const ast = fromJSON({ v: 1, root: { type: 'op', op: 'add', args } }) as OperatorNode;
+    // 250 ones joined by 249 '+' glyph cells: 499 cells + the expr node itself
+    // = exactly maxNodes. The budget keeps the flat row inside what mathjs
+    // evaluate can walk (measured crash point of the evaluation engine: 1500–2000).
+    const cells: NodeJson[] = [];
+    for (let i = 0; i < 250; i += 1) {
+      if (i > 0) cells.push(glyph('+'));
+      cells.push(num(1));
+    }
+    const ast = fromJSON({ v: 2, root: { type: 'expr', cells } })!;
     expect(isEvaluable(ast)).toBe(true);
-    expect(ast.toMathNode().evaluate()).toBe(AST_LIMITS.maxNodes - 1);
+    expect(ast.toMathNode().evaluate()).toBe(250);
   });
 
   it('rejects one node past the node-count budget', () => {
-    const args = Array.from({ length: AST_LIMITS.maxNodes }, () => ({ type: 'num', value: 1 }));
-    expect(() => fromJSON({ v: 1, root: { type: 'op', op: 'add', args } })).toThrow(ValidationLimitError);
+    const cells = Array.from({ length: AST_LIMITS.maxNodes + 1 }, () => ({ type: 'num', value: 1 }) as const);
+    expect(() => fromJSON({ v: 2, root: { type: 'expr', cells } })).toThrow(ValidationLimitError);
   });
 });

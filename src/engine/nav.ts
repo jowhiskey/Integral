@@ -23,7 +23,6 @@
 //   start/end of the region it flowed out of instead of the move dying.
 
 import type { Envelope, NodeJson } from '../ast/json.js';
-import { UNARY_OPS } from '../ast/nodes.js';
 import {
   hasSlot,
   isRowNode,
@@ -41,7 +40,6 @@ import {
   type SlotName,
   type SubLabel,
 } from './caret.js';
-import { edgeCell, isImplicitRow, pairLegalJson } from './internal.js';
 
 /** Arrow directions the move op understands. */
 export type NavDir = 'left' | 'right' | 'up' | 'down';
@@ -109,14 +107,12 @@ export type NavRegistry = Readonly<Record<NodeJson['type'], NavProfile>>;
 const LEAF_PROFILE: NavProfile = { children: 'leaf' };
 const ROW_PROFILE: NavProfile = { children: 'args' };
 
-/** The default registry: all node types (incl. the additive fence token). */
+/** The default registry: all v2 node types. */
 export const NAV_PROFILES: NavRegistry = {
   num: LEAF_PROFILE,
   sym: LEAF_PROFILE,
   sub: LEAF_PROFILE,
-  op: ROW_PROFILE,
   fn: ROW_PROFILE,
-  group: { children: 'slots', flow: ['child'] },
   // Stacked layout: entered at the numerator, which flows DOWN into the
   // denominator — never sideways. Horizontal overflow from either slot
   // exits the fraction into the parent's flow. The HORIZONTAL interface is
@@ -185,12 +181,8 @@ export const NAV_PROFILES: NavRegistry = {
       { from: 'rhs', dir: 'left', to: 'lhs' },
     ],
   },
-  // A close-fence glyph token (movable-paren model) is a plain leaf in the
-  // row geography — full caret/nav treatment arrives with session 3's fence map.
-  fence: LEAF_PROFILE,
-  // expr/glyph (2026-12-15 rework, chunk 1 — AST-only, inert here): the expr's
-  // cells are a row (numeric steps, like an args row) for now; the glyph cell
-  // is a leaf. Cell-level nav lands with the engine chunks of the rework.
+  // expr/glyph (2026-12-15 rework): the expr's cells are a row (numeric steps,
+  // like an args row); the glyph cell is a leaf.
   expr: ROW_PROFILE,
   glyph: LEAF_PROFILE,
 };
@@ -280,13 +272,13 @@ type Side = 'left' | 'right';
 // no glyphs: their glyph-less adjacency zones stay merged (N2 — no flank
 // states there).
 
-/** Whole containers that own flank stations: fenced group/fn, the
+/** Whole containers that own flank stations: the fenced fn, the
  *  fenceless 2D frac/pow/root, and the subscript (OA-flank-stations names
  *  every structure kind; `sub` widened in 4b-1 — a LONE sub never produces
  *  one, so the 4a lone-root behavior stands there). */
 function isFlankable(node: NodeJson): boolean {
   const t = node.type;
-  return t === 'group' || t === 'fn' || t === 'frac' || t === 'pow' || t === 'root' || t === 'sub';
+  return t === 'fn' || t === 'frac' || t === 'pow' || t === 'root' || t === 'sub';
 }
 
 /** The bare-root border station (4a's lone-root stations): right for
@@ -299,7 +291,7 @@ function isFlankable(node: NodeJson): boolean {
 function loneRootBorder(node: NodeJson, dir: Side): Caret | null {
   const t = node.type;
   if (dir === 'right') {
-    return t === 'group' || t === 'fn' || t === 'frac' || t === 'pow' || t === 'root'
+    return t === 'fn' || t === 'frac' || t === 'pow' || t === 'root'
       ? { kind: 'node', path: [], side: 'right' }
       : null;
   }
@@ -307,59 +299,15 @@ function loneRootBorder(node: NodeJson, dir: Side): Caret | null {
     const base = slotValue(node, 'base');
     return base === null || !isTokenNode(base) ? { kind: 'node', path: [], side: 'left' } : null;
   }
-  return t === 'group' || t === 'fn' || t === 'frac' || t === 'root'
+  return t === 'fn' || t === 'frac' || t === 'root'
     ? { kind: 'node', path: [], side: 'left' }
     : null;
 }
 
-// ——— The implicit-pair gap (OA-seam-family, 2026-11-11) ———
-//
-// A glyph-less juxtaposition gap bifurcates on the existing pair predicate:
-// a LEGAL pair (num|group before non-num) is ONE caret station at the gap —
-// the right cell's offset 0 for a text token, the row seam for a container
-// (the `50|mm` unit pattern generalized: the left cell's in-token end is the
-// seam's twin, skipped on the walk — "→ from the number's end skips past the
-// seam"). An ILLEGAL split (num-num S-098, sym-before-X, fn/unit-before-X)
-// keeps BOTH edge stations (the gap renders visibly wide, so the two edges
-// are two distinct visual spots).
-
-/** The ONE seam station of a legal pair gap between cells `i-1` and `i` of
- *  the implicit row at `rowPath`: the right cell's offset 0 for a text token,
- *  the row seam for a container. Null when the row is not implicit, the
- *  bounds/cells do not hold, or the pair is illegal. */
-function legalGapSeam(env: Envelope, rowPath: Path, i: number): Caret | null {
-  const row = nodeAt(env, rowPath);
-  if (row === null || !isImplicitRow(row)) return null;
-  const args = rowArgs(row);
-  if (i <= 0 || i >= args.length) return null;
-  const left = args[i - 1];
-  const right = args[i];
-  if (left === null || right === null || !pairLegalJson(left, right)) return null;
-  return isTokenNode(right)
-    ? { kind: 'token', path: [...rowPath, i], index: 0 }
-    : { kind: 'row', path: rowPath, index: i };
-}
-
-/** The left-side entry of a legal pair gap: the left number's last INTERIOR
- *  offset (the `50|mm` pattern — the left cell's end is the seam's twin, so
- *  ← from the seam never rests on it); a group left cell keeps its ordinary
- *  right-edge entry (groups have no in-token end). */
-function legalGapLeftEntry(env: Envelope, rowPath: Path, i: number, registry: NavRegistry): Caret {
-  const row = nodeAt(env, rowPath);
-  const args = row === null ? [] : rowArgs(row);
-  const left = i > 0 ? args[i - 1] : null;
-  if (left !== null && (left.type === 'num' || left.type === 'sym')) {
-    return { kind: 'token', path: [...rowPath, i - 1], index: Math.max(tokenText(left).length - 1, 0) };
-  }
-  return enterFromSide(env, [...rowPath, i - 1], 'right', registry) ?? { kind: 'row', path: rowPath, index: i };
-}
-
 /** True iff the args row draws a separator at the boundary on `side` of
- *  cell `i` (explicit op glyphs and fn commas; implicit rows and the row
- *  borders have none). */
+ *  cell `i` (fn commas; the row borders have none). */
 function hasSeparatorAt(row: NodeJson, i: number, side: Side): boolean {
-  if (row.type !== 'op' && row.type !== 'fn') return false;
-  if (isImplicitRow(row)) return false;
+  if (row.type !== 'fn') return false;
   const args = rowArgs(row);
   return side === 'left' ? i > 0 && i < args.length : i >= 0 && i < args.length - 1;
 }
@@ -425,13 +373,6 @@ function textLikeEnd(node: NodeJson): boolean {
   return node.type === 'num' || node.type === 'sym' || node.type === 'sub';
 }
 
-/** An explicit (glyph-rendering) unary op row: its lead glyph stands at the
- *  row's LEFT border, so the border/exit-side seam of the parent row is a
- *  distinct visual spot from the row's content edge (2026-12-08 cluster). */
-export function isExplicitUnaryOp(node: NodeJson): boolean {
-  return node.type === 'op' && !isImplicitRow(node) && UNARY_OPS.has((node as { op: string }).op);
-}
-
 /** Entering a slot whose content is a flankable container rests at the
  *  container's slot-boundary flank first when that flank is a distinct visual
  *  spot (OA-fence-flank / OA-entry-side-stations: the pre-/post-fence spots
@@ -455,9 +396,6 @@ function slotEntry(env: Envelope, slotPath: Path, side: Side, registry: NavRegis
  *   enters at its base label from the left, its script label from the
  *   right; a unit's label IS its right end, while the value is its left
  *   entry)
- * - the fence close token: the station on the glyph itself (the pre-fence
- *   position — D8's char-wise chain addresses it; no other state paints
- *   there)
  * - args row: the first/last cell: filled → dived, a gap (null cell) → the
  *   row caret at its index, an empty row → the insertion point at index 0
  * - slots: the first/last active flow slot: empty → slot caret, filled →
@@ -480,8 +418,6 @@ function bench(env: Envelope, path: Path, side: Side, registry: NavRegistry): Ca
       if (side === 'right' && label.length > 0) return { kind: 'token', path, index: label.length };
       break; // left entry (or an empty label): the value slot flow below
     }
-    case 'fence':
-      return { kind: 'node', path };
     default:
       break;
   }
@@ -514,7 +450,6 @@ function bench(env: Envelope, path: Path, side: Side, registry: NavRegistry): Ca
       // border cells keep the dive everywhere: their in-token edge IS the
       // border spot.
       const borderCell = args[i] as NodeJson;
-      if (path.length > 0 && side === 'left' && isExplicitUnaryOp(borderCell)) return { kind: 'row', path, index: 0 };
       if (path.length > 0 && isFlankable(borderCell) && !(side === 'left' && powLeftFlankIsTwin(borderCell))) {
         return { kind: 'node', path: [...path, i], side };
       }
@@ -563,9 +498,8 @@ function edgeTargetSlot(profile: NavProfile, owner: NodeJson, slot: SlotName): S
  * The END of a region's content for VERTICAL arrival with no remembered
  * position (OA-vertical-default, owner-ratified 2026-11-09: "the caret
  * stops at the first possible resting position") — diving through
- * wrappers (groups gut to the interior content end, bare rows to their
- * single end) but never INTO a fenceless 2D structure: a row whose tail
- * cell is a frac/pow/root/fence rests at the seam RIGHT AFTER it; a bare
+ * wrappers but never INTO a fenceless 2D structure: a row whose tail
+ * cell is a frac/pow/root rests at the seam RIGHT AFTER it; a bare
  * such structure in a slot lands at its last flow slot's content end (the
  * visual coincidence of its whole end). Tokens end in-token.
  */
@@ -581,10 +515,6 @@ function contentEnd(env: Envelope, path: Path, registry: NavRegistry): Caret | n
     }
     case 'sub':
       return { kind: 'token', path, index: subLabelText(node, 'sub').length, label: 'sub' };
-    case 'group': {
-      const child = slotValue(node, 'child');
-      return child === null ? { kind: 'slot', path, slot: 'child' } : contentEnd(env, [...path, 'child'], registry);
-    }
     case 'frac':
     case 'pow':
     case 'root': {
@@ -600,17 +530,16 @@ function contentEnd(env: Envelope, path: Path, registry: NavRegistry): Caret | n
           ? null
           : contentEnd(env, [...path, slot], registry);
     }
-    case 'op':
-    case 'fn': {
+    case 'fn':
+    case 'expr': {
       const args = rowArgs(node);
       if (args.length === 0) return { kind: 'row', path, index: 0 };
       const last = args[args.length - 1];
       if (last === null) return { kind: 'row', path, index: args.length - 1 };
-      // fenceless 2D structures (and fence tokens) stop the dive: the seam
-      // right after the structure IS the region's end ("first possible
-      // resting position"); groups and rows keep diving.
+      // fenceless 2D structures stop the dive: the seam right after the
+      // structure IS the region's end ("first possible resting position")
       const t = last.type;
-      if (t === 'frac' || t === 'pow' || t === 'root' || t === 'fence') {
+      if (t === 'frac' || t === 'pow' || t === 'root') {
         return { kind: 'row', path, index: args.length };
       }
       return contentEnd(env, [...path, args.length - 1], registry);
@@ -637,23 +566,12 @@ export function rowEndStation(env: Envelope, ownerPath: Path, dir: Side, registr
   const i = dir === 'right' ? args.length - 1 : 0;
   const cell = args[i];
   if (cell === null) return { kind: 'row', path: ownerPath, index: i };
-  // OA-visual-trumps twin collapse (consolidated cleanup): an op-row BORDER
-  // cell is transparent at the row's edge — the row's border seam IS the
-  // nested row's edge-cell station, so a text-like/unit edge cell collapses
-  // onto its in-token/bench station (the `row [] #0` vs `token [0] @0` and
-  // `row [0] #0` vs `row [] #0` pairs — glyph-less pairs included). A nested
-  // row ending in a structure keeps the outer seam (same rule as a direct
-  // structure cell below).
-  if (cell.type === 'op') {
-    const edge = edgeCell(env, [...ownerPath, i], dir === 'right' ? 'last' : 'first');
-    if (edge.node !== null && (textLikeEnd(edge.node) || edge.node.type === 'unit')) {
-      return bench(env, edge.path, dir, registry);
-    }
-  }
+  // OA-visual-trumps twin collapse: a text-like/unit border cell's in-token
+  // edge IS the row's border spot — collapse onto it.
   if (textLikeEnd(cell) || cell.type === 'unit') {
     return bench(env, [...ownerPath, i], dir, registry);
   }
-  // a structure/fence/fenced boundary cell keeps the seam state
+  // a structure boundary cell keeps the seam state
   return { kind: 'row', path: ownerPath, index: dir === 'right' ? args.length : 0 };
 }
 
@@ -750,9 +668,6 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
         if (isFlankable(border) && !(dir === 'left' && powLeftFlankIsTwin(border))) {
           const borderFlank: Caret = { kind: 'node', path: [...ownerPath, step], side: dir };
           if (origin === undefined || !sameCaret(origin, borderFlank)) return borderFlank;
-        } else if (dir === 'left' && isExplicitUnaryOp(border)) {
-          const borderSeam: Caret = { kind: 'row', path: ownerPath, index: 0 };
-          if (origin === undefined || !sameCaret(origin, borderSeam)) return borderSeam;
         }
       }
       // 4b-1 (OA-fence-flank): leaving an FN row horizontally crosses its
@@ -766,46 +681,6 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
       return climb(env, ownerPath, dir, registry, origin);
     }
     if (args[next] === null) return { kind: 'row', path: ownerPath, index: next };
-    // OA-seam-family (1): crossing a LEGAL implicit pair's gap rests at the
-    // ONE seam station — moving right into the right cell, or moving left out
-    // of a container right cell back to the row gap. (A token right cell's
-    // own offset-0 exit is owned by the token handler; here the left entry
-    // skips the left cell's end twin.)
-    if (isImplicitRow(owner) && args[step] !== null && args[next] !== null) {
-      // the gap's pair is (left, right) = (args[next], args[step]) moving left,
-      // (args[step], args[next]) moving right
-      const legal = dir === 'right'
-        ? pairLegalJson(args[step] as NodeJson, args[next] as NodeJson)
-        : pairLegalJson(args[next] as NodeJson, args[step] as NodeJson);
-      if (dir === 'right') {
-        // A container right cell: the gap's right edge (the row seam) is a rest
-        // station — the legal pair's seam, the illegal pair's right edge
-        // (dogfood rec-mwcmb8ok-1) — never dive straight across.
-        if (!isTokenNode(args[next] as NodeJson)) return { kind: 'row', path: ownerPath, index: next };
-        if (legal) {
-          return legalGapSeam(env, ownerPath, next) ?? enterFromSide(env, [...ownerPath, next], 'left', registry);
-        }
-      } else {
-        // Exiting a container right cell across the gap rests at the gap's
-        // right edge (the row seam) first (rec-mwcmb8ok-1); a legal token gap
-        // keeps the left entry (the left end is the seam's twin).
-        if (!isTokenNode(args[step] as NodeJson)) return { kind: 'row', path: ownerPath, index: step };
-        if (legal) return legalGapLeftEntry(env, ownerPath, step, registry);
-      }
-    }
-    // 2026-12-08 dogfood cluster (rec-mxf2eltd-0): crossing out of a nested
-    // row cell across a separator glyph — when the exited cell (moving left)
-    // or the entered cell (moving right) is an explicit unary op row, its
-    // lead glyph stands between the exit-side seam and the row content, so
-    // the seam is a distinct rest spot: rest there before the neighbor's
-    // flank/dive. Other cells keep the direct crossing: their seam IS the
-    // adjacent cell's edge station (a twin).
-    if (dir === 'left' && args[step] !== null && isExplicitUnaryOp(args[step] as NodeJson)) {
-      return { kind: 'row', path: ownerPath, index: step };
-    }
-    if (dir === 'right' && isExplicitUnaryOp(args[next] as NodeJson)) {
-      return { kind: 'row', path: ownerPath, index: next };
-    }
     // 4b-1 OA-flank-stations: crossing the separator glyph INTO a whole
     // container cell rests at its flank — the station directly against the
     // structure's edge (typing inserts directly adjacent, D5 fires from
@@ -908,18 +783,6 @@ function rowStep(
   if (dir === 'right') {
     if (caret.index >= args.length) return climb(env, caret.path, dir, registry, caret);
     if (args[caret.index] !== null) {
-      // OA-seam-family twin (dogfood rec-mwcmu8sa-8): in an implicit pair gap
-      // the row seam IS the right token cell's offset 0 — one press skips it.
-      if (
-        isImplicitRow(row) && caret.index > 0 && args[caret.index - 1] !== null &&
-        isTokenNode(args[caret.index] as NodeJson)
-      ) {
-        return {
-          kind: 'token',
-          path: [...caret.path, caret.index],
-          index: Math.min(1, tokenText(args[caret.index] as NodeJson).length),
-        };
-      }
       return bench(env, [...caret.path, caret.index], 'left', registry);
     }
     // The caret sits IN the empty cell at its index: moving right leaves
@@ -927,11 +790,6 @@ function rowStep(
     const next = caret.index + 1;
     if (next >= args.length) return climb(env, caret.path, dir, registry, caret);
     if (args[next] === null) return { kind: 'row', path: caret.path, index: next };
-    // OA-exit-side-stations (2026-12-08 cluster, the climb's twin): entering
-    // an EXPLICIT UNARY op row rests at the seam before its lead glyph (the
-    // distinct spot between the separator and the `−`) before diving into
-    // the row content (2026-12-14 testlog flag seq 11).
-    if (isExplicitUnaryOp(args[next] as NodeJson)) return { kind: 'row', path: caret.path, index: next };
     const flankN = cellFlank(env, [...caret.path, next], 'left');
     if (flankN !== null) return flankN;
     return bench(env, [...caret.path, next], 'left', registry);
@@ -939,21 +797,6 @@ function rowStep(
   if (caret.index <= 0) return climb(env, caret.path, dir, registry, caret);
   const prev = caret.index - 1;
   if (args[prev] === null) return { kind: 'row', path: caret.path, index: prev };
-  // OA-seam-family twin (dogfood rec-mwcmzfd6-b): at an implicit row's END the
-  // seam IS the last token cell's in-token end — ← steps into the token
-  // ("left of the second 5"); the pair-gap check below only applies mid-row.
-  if (caret.index >= args.length && isImplicitRow(row) && isTokenNode(args[prev] as NodeJson)) {
-    return {
-      kind: 'token',
-      path: [...caret.path, prev],
-      index: Math.max(tokenText(args[prev] as NodeJson).length - 1, 0),
-    };
-  }
-  // OA-seam-family (1): ← from a legal pair's row gap lands on the left
-  // number's last interior offset (the left end is the seam's twin).
-  if (caret.index < args.length && isImplicitRow(row) && args[caret.index] !== null && pairLegalJson(args[prev] as NodeJson, args[caret.index] as NodeJson)) {
-    return legalGapLeftEntry(env, caret.path, caret.index, registry);
-  }
   // 2026-12-08 dogfood cluster (rec-mxf2gtmc-1): ← out of a PENDING cell
   // (the caret sits in the empty cell at its index) rests at the left
   // neighbor's right flank when a separator glyph stands there and the
@@ -1121,43 +964,6 @@ export function resolveMove(
           if (owner !== null && owner.type === 'unit' && llen > 0) {
             if (caret.index === len) return { kind: 'token', path: ref.path, index: Math.min(1, llen) };
             if (caret.index === len - 1) return { kind: 'token', path: ref.path, index: 0 };
-          }
-        }
-      }
-      // OA-seam-family (1): a token edge standing at a LEGAL implicit pair's
-      // gap is the pair's seam (or its twin) — the walk has ONE stop across
-      // the gap. → from the left number's last interior offset lands ON the
-      // seam; → from its end (the twin) skips past the seam; ← from the right
-      // cell's offset 0 lands on the left number's last interior offset.
-      {
-        const ref = refOfPath(caret.path);
-        if (ref.at === 'cell') {
-          const row = nodeAt(env, ref.path);
-          if (row !== null && isImplicitRow(row)) {
-            const args = rowArgs(row);
-            const rightGap =
-              ref.index + 1 < args.length &&
-              args[ref.index] !== null &&
-              args[ref.index + 1] !== null &&
-              pairLegalJson(args[ref.index] as NodeJson, args[ref.index + 1] as NodeJson);
-            const leftGap =
-              ref.index > 0 &&
-              args[ref.index - 1] !== null &&
-              args[ref.index] !== null &&
-              pairLegalJson(args[ref.index - 1] as NodeJson, args[ref.index] as NodeJson);
-            if (dir === 'right' && rightGap) {
-              if (caret.index === len) {
-                const right = args[ref.index + 1] as NodeJson;
-                return isTokenNode(right)
-                  ? { kind: 'token', path: [...ref.path, ref.index + 1], index: Math.min(1, tokenText(right).length) }
-                  : (enterFromSide(env, [...ref.path, ref.index + 1], 'left', registry) ??
-                    legalGapSeam(env, ref.path, ref.index + 1)!);
-              }
-              if (caret.index === len - 1) return legalGapSeam(env, ref.path, ref.index + 1)!;
-            }
-            if (dir === 'left' && leftGap && caret.index === 0) {
-              return legalGapLeftEntry(env, ref.path, ref.index, registry);
-            }
           }
         }
       }

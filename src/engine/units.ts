@@ -11,15 +11,13 @@
 // op. One converted run = exactly one place op = one log entry; undo
 // restores the symbol run and its caret byte-exactly (S-083 patterns).
 //
-// Converted shape (the ruled, minimal, deterministic one): an implicit
-// multiply row of EXACTLY [num, sym] whose symbol name is a unit of the
-// session's vocabulary (the whole run — the longest match, `mm` → the unit
-// `mm`, never a shorter suffix) becomes unit{value: num, unit: sym.name}.
-// Unknown runs and every other layout stay exactly as typed (the legal
-// fallback); a settle never matches prefix-blind or partial runs.
-// 2026-12-15 rework (ruling 7's re-expression): inside an expr the same
-// conversion matches ADJACENT CELLS [num, sym-known] / [num, valueless-unit-
-// known] and collapses them into one unit cell (a whole-expr place op).
+// Converted shape (the ruled, minimal, deterministic one): adjacent expr
+// cells [num, sym] whose symbol name is a unit of the session's vocabulary
+// (the whole run — the longest match, `mm` → the unit `mm`, never a shorter
+// suffix) collapse into one unit cell unit{value: num, unit: sym.name}
+// (a whole-expr place op). Unknown runs and every other layout stay exactly
+// as typed (the legal fallback); a settle never matches prefix-blind or
+// partial runs.
 //
 // Undo discipline (OA-undo-units, 2026-12-05): a settle is one place op.
 // By default it is its OWN log entry (undo restores the symbol run and its
@@ -40,18 +38,18 @@ import {
   type Path,
 } from './caret.js';
 import { exitStation } from './nav.js';
-import { isImplicitRow, withRefSet } from './internal.js';
+import { withRefSet } from './internal.js';
 import { applyOp, envelopeOf, type EditingState, type Position } from './ops.js';
 import { unitSetOf } from './policy.js';
 
-/** A convertible unit run, in pre-order: the v1 shape (an implicit multiply
- *  row of exactly [num, sym-known]) or the expr shape (2026-12-15 rework,
- *  ruling 7's re-expression: adjacent expr cells [num, sym-known] or
- *  [num, valueless-unit-known] — the typed form of a run that autoconverted
+/** A convertible unit run, in pre-order: adjacent expr cells
+ *  [num, sym-known] or [num, valueless-unit-known] (2026-12-15 rework,
+ *  ruling 7's re-expression — the typed form of a run that autoconverted
  *  to a valueless unit cell). Null when none exists. */
-type SettleTarget =
-  | { readonly kind: 'pair'; readonly path: Path }
-  | { readonly kind: 'expr'; readonly path: Path; readonly index: number };
+interface SettleTarget {
+  readonly path: Path;
+  readonly index: number;
+}
 
 function findSettle(env: Envelope, units: ReadonlySet<string>): SettleTarget | null {
   const visit = (node: NodeJson, path: Path): SettleTarget | null => {
@@ -61,12 +59,12 @@ function findSettle(env: Envelope, units: ReadonlySet<string>): SettleTarget | n
         const a = cells[i];
         const b = cells[i + 1];
         if (a === null || b === null || a.type !== 'num') continue; // number-followed-only (OA-unit-attach)
-        if (b.type === 'sym' && units.has((b as { name: string }).name)) return { kind: 'expr', path, index: i };
+        if (b.type === 'sym' && units.has((b as { name: string }).name)) return { path, index: i };
         if (
           b.type === 'unit' && (b as { value?: unknown }).value == null &&
           units.has((b as { unit: string }).unit)
         ) {
-          return { kind: 'expr', path, index: i };
+          return { path, index: i };
         }
       }
       for (let i = 0; i < cells.length; i++) {
@@ -77,17 +75,8 @@ function findSettle(env: Envelope, units: ReadonlySet<string>): SettleTarget | n
       }
       return null;
     }
-    if (node.type === 'op' || node.type === 'fn') {
+    if (node.type === 'fn') {
       const args = rowArgs(node);
-      if (isImplicitRow(node) && args.length === 2) {
-        const [a, b] = args as readonly (NodeJson | null)[];
-        if (
-          a !== null && b !== null && a.type === 'num' && b.type === 'sym' &&
-          units.has((b as { name: string }).name)
-        ) {
-          return { kind: 'pair', path };
-        }
-      }
       for (let i = 0; i < args.length; i++) {
         const cell = args[i];
         if (cell === null) continue;
@@ -115,28 +104,6 @@ const hasPrefix = (path: Path, prefix: Path): boolean =>
  *  position for a caret that lived ON the pair's seams. */
 function outsideCaret(after: Envelope, pairPath: Path, side: 'left' | 'right'): Caret {
   return exitStation(after, pairPath, side) ?? { kind: 'node', path: pairPath };
-}
-
-/** Map a caret that lived around/inside the pair onto the converted unit:
- *  label-position token carets carry their offset onto the unit's label,
- *  in-number token carets onto the unit's value, the pair seam between
- *  value and run maps to the label start, and the seam after the run maps
- *  to the label's END token caret — the text-editor right edge of the
- *  token: typing extends the run, Left steps letter-wise, Right exits.
- *  The seam before maps to the station left of the whole unit; every other
- *  caret survives where it still resolves (a replace never shifts). */
-function mappedCaret(caret: Caret, pairPath: Path, runLen: number, after: Envelope): Caret {
-  if (caret.kind === 'token' && caret.path.length === pairPath.length + 1 && hasPrefix(caret.path, pairPath)) {
-    const step = caret.path[pairPath.length];
-    if (step === 1) return { kind: 'token', path: pairPath, index: caret.index }; // in the run's letters
-    if (step === 0) return { kind: 'token', path: [...pairPath, 'value'], index: caret.index }; // in the number
-  }
-  if (caret.kind === 'row' && caret.path.length === pairPath.length && hasPrefix(caret.path, pairPath)) {
-    if (caret.index >= 2) return { kind: 'token', path: pairPath, index: runLen }; // right after the run
-    if (caret.index === 1) return { kind: 'token', path: pairPath, index: 0 }; // between value and run
-    return outsideCaret(after, pairPath, 'left');
-  }
-  return caretResolvesIn(after, caret) ? caret : outsideCaret(after, pairPath, 'right');
 }
 
 /** The expr-shape caret mapping (ruling 7's re-expression): the adjacent
@@ -184,25 +151,8 @@ export function settleUnits(state: EditingState, opts: { readonly extendOpenUnit
       : ref.at === 'slot'
         ? { at: 'replaceSlot', path: ref.path, slot: ref.slot }
         : { at: 'replaceCell', path: ref.path, index: ref.index };
-    if (target.kind === 'pair') {
-      const pair = nodeAt(env, target.path) as NodeJson;
-      const [value, run] = rowArgs(pair) as readonly (NodeJson | null)[];
-      const unitNode = {
-        type: 'unit',
-        value: value as NodeJson,
-        unit: (run as { name: string }).name,
-      } as NodeJson;
-      const after = withRefSet(env, ref, unitNode);
-      state = applyOp(state, {
-        op: 'place',
-        node: unitNode,
-        at,
-        to: mappedCaret(state.caret, target.path, (run as { name: string }).name.length, after),
-      }, { extendOpenUnit: opts.extendOpenUnit === true });
-      continue;
-    }
-    // The expr shape (ruling 7): adjacent cells [num, run] collapse into one
-    // unit cell — the whole expr rebuilds in a single place op.
+    // Adjacent cells [num, run] collapse into one unit cell — the whole expr
+    // rebuilds in a single place op.
     const exprNode = nodeAt(env, target.path) as NodeJson;
     const cells = rowArgs(exprNode);
     const value = cells[target.index] as NodeJson;

@@ -1,12 +1,21 @@
 // Consolidated cleanup session (2026-11-10) — the banked live-check fix list,
-// engine-level byte pins. One describe per owner ruling; every pin names its
-// rule ID at the site. The DOM/overlay halves live in cleanup-oa-dom.test.ts.
+// engine-level byte pins. Ported to the v2 expr-node AST (2026-12-15 rework):
+// op rows are flat expr rows with glyph cells, groups are paren glyph cells,
+// implicit pairs are plain cell adjacency, and fence tokens / pending null
+// cells no longer exist. The rulings that survive are re-pinned on v2 seeds
+// below; the dead v1-only pins (op-row separators, group nodes, implicit-pair
+// manufacturing, pending cells) are dropped. The DOM/overlay halves live in
+// cleanup-oa-dom.test.ts.
 
 import { describe, expect, it } from 'vitest';
 
 import {
+  fromJSON,
+} from '../src/ast/index.js';
+import {
   applyOp,
   backspace,
+  caretResolves,
   caretResolvesIn,
   decideBackspace,
   decideDelete,
@@ -18,156 +27,133 @@ import {
   type Caret,
   type EditingState,
   type Envelope,
+  type ExprGlyph,
   type NavDir,
+  type NodeJson,
 } from '../src/engine/index.js';
 import { applyVerticalKey, regionKey, type VerticalMemory } from '../src/editor/vertical-memory.js';
 
 const j = (x: unknown): string => JSON.stringify(x);
-const num = (value: number) => ({ type: 'num', value });
-const sym = (name: string) => ({ type: 'sym', name });
-const expr = (...cells: unknown[]) => ({ type: 'expr', cells });
-const op = (o: string, ...args: unknown[]) => ({ type: 'op', op: o, args });
-const frac = (n: unknown, d: unknown) => ({ type: 'frac', num: n, den: d });
+const num = (value: number): NodeJson => ({ type: 'num', value });
+const sym = (name: string): NodeJson => ({ type: 'sym', name });
+const glyph = (g: ExprGlyph): NodeJson => ({ type: 'glyph', glyph: g });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
+const frac = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'frac', num: n, den: d });
+const fn = (name: string, args: (NodeJson | null)[], close = true): NodeJson =>
+  close ? { type: 'fn', name, args } : ({ type: 'fn', name, args, close: false } as NodeJson);
+const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
 const rowc = (path: (number | string)[], index: number): Caret => ({ kind: 'row', path: path as never, index });
 const tok = (path: (number | string)[], index: number): Caret => ({ kind: 'token', path: path as never, index });
 const node = (path: (number | string)[], side?: 'left' | 'right'): Caret =>
   ({ kind: 'node', path: path as never, ...(side !== undefined ? { side } : {}) });
 const slot = (path: (number | string)[], s: string): Caret => ({ kind: 'slot', path: path as never, slot: s as never });
-const envRoot = (root: unknown): Envelope => ({ v: 1, root: root as never });
-const at = (root: unknown, caret: Caret): EditingState => ({ ...initSession({ v: 1, root: root as never }), caret });
+const envRoot = (root: unknown): Envelope => ({ v: 2, root: root as never });
+const at = (root: unknown, caret: Caret): EditingState => ({ ...initSession({ v: 2, root: root as never }), caret });
 const envMoved = (root: unknown, caret: Caret, dir: NavDir): Caret | null => resolveMove(envRoot(root), caret, dir);
-const imp = (a: unknown, b: unknown) => ({ type: 'op', op: 'multiply', args: [a, b], implicit: true });
 
-describe('cleanup — OA-del-glyph (ruled 2026-11-10; corrected reading after the owner’s fix round: Delete works RIGHTWARD, Backspace leftward)', () => {
-  it('the owner’s stall case: |x+1/2 → DEL → |+1/2 → DEL → |1/2 — Del IN the pending cell removes the dangling glyph to its right', () => {
-    let s = at(op('add', sym('x'), frac(num(1), num(2))), rowc([], 0));
-    s = forwardDelete(s); // removes x → [null, frac], caret row([],0)
-    expect(j(envelopeOf(s).root)).toBe(j(op('add', null, frac(num(1), num(2)))));
+/** The engine-arc oracle: the envelope re-parses through fromJSON and the caret resolves in it. */
+const legal = (s: EditingState): void => {
+  fromJSON(envelopeOf(s));
+  expect(caretResolves(s.root, s.caret)).toBe(true);
+};
+
+describe('cleanup — OA-del-glyph (ruled 2026-11-10; v2: Del works RIGHTWARD, Backspace leftward, on flat expr cells)', () => {
+  const X_PLUS_FRAC = expr(sym('x'), glyph('+'), frac(num(1), num(2)));
+
+  it('the owner’s stall case: |x+1/2 → DEL → |+1/2 → DEL → |1/2 — Del at the seam removes the cell/glyph to its right; the frac survives as the single-cell expr', () => {
+    let s = at(X_PLUS_FRAC, rowc([], 0));
+    expect(decideDelete(envRoot(X_PLUS_FRAC), rowc([], 0)).kind).toBe('token-death'); // the x cell dies whole (one char)
+    s = forwardDelete(s);
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j(expr(glyph('+'), frac(num(1), num(2)))));
     expect(s.caret).toEqual(rowc([], 0));
-    const d = decideDelete(envRoot(JSON.parse(j(envelopeOf(s).root))), s.caret);
-    expect(d.kind).toBe('glyph'); // OA-del-glyph — no longer the parked no-op
-    s = forwardDelete(s); // the + and its pending cell splice away → the frac unwraps
-    expect(j(envelopeOf(s).root)).toBe(j(frac(num(1), num(2))));
-    // re-pinned 2026-11-11 (OA-promote-border, log rec-mwcb8j6u-7): the caret
-    // rests at the promoted fraction's LEFT border station — in front of it,
-    // not inside the numerator (the old tok(['num'], 0) landing was the bug)
-    expect(s.caret).toEqual(node([], 'left'));
+    expect(decideDelete(envRoot(JSON.parse(j(envelopeOf(s).root))), s.caret).kind).toBe('glyph'); // OA-del-glyph — the dangling `+` splices away
+    s = forwardDelete(s);
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j(expr(frac(num(1), num(2)))));
+    expect(s.caret).toEqual(rowc([], 0));
+    // Del facing the structure cell now arms the D5 highlight (no change yet)
+    expect(decideDelete(envRoot(JSON.parse(j(envelopeOf(s).root))), s.caret).kind).toBe('highlight');
   });
 
-  it('the trailing pending cell (`x+|`) has nothing right of the caret → stays the named no-op (Del works rightward)', () => {
-    expect(decideDelete(envRoot(op('add', sym('x'), null)), rowc([], 1)).kind).toBe('noop');
+  it('Del at the row end has nothing to its right → the named no-op (Del works rightward)', () => {
+    expect(decideDelete(envRoot(X_PLUS_FRAC), rowc([], 3)).kind).toBe('noop');
+    expect(envMoved(X_PLUS_FRAC, rowc([], 3), 'right')).toBe(null);
   });
 
-  it('Del at a mid-row structure’s RIGHT flank (LEFT of the glyph ahead) removes THAT glyph — rightward', () => {
-    const root = op('add', sym('x'), frac(num(1), num(2)), sym('y'));
-    const d = decideDelete(envRoot(root), node([1], 'right'));
-    expect(d.kind).toBe('glyph'); // OA-del-glyph
-    const s = forwardDelete(at(root, node([1], 'right')));
-    expect(j(envelopeOf(s).root)).toBe(j(op('add', sym('x'), imp(frac(num(1), num(2)), sym('y')))));
-    // dogfood cluster 2026-11-11 re-pin (rec-mwcmhuyq-2, supersedes B-33 (2)'s
-    // left-edge landing): the bond lands at the gap's RIGHT edge — y's offset 0
-    expect(s.caret).toEqual(tok([1, 1], 0));
-  });
-
-  it('at a FILLED seam the glyph is LEFT of the caret — Del keeps the D1/D3 mirror (unchanged); row end / □ stay no-ops; Ctrl+Del keeps the whole-token mirror', () => {
-    const d = decideDelete(envRoot(op('add', sym('x'), sym('yz'))), rowc([], 1));
-    expect(d.kind).toBe('char'); // the right cell’s first char — NOT the glyph
-    expect(decideDelete(envRoot(op('add', sym('x'), sym('y'))), rowc([], 2)).kind).toBe('noop');
-    expect(decideDelete(envRoot(frac(null, num(2))), slot([], 'num')).kind).toBe('noop');
-    const dc = decideDelete(envRoot(op('add', sym('x'), sym('yz'))), rowc([], 1), { ctrl: true });
-    expect(dc.kind).toBe('token-death'); // Ctrl+Del: the whole right token
-    const gl = forwardDelete(at(imp(sym('x'), sym('yz')), rowc([], 1)));
-    expect(j(envelopeOf(gl).root)).toBe(j(imp(sym('x'), sym('z')))); // glyph-less seam: D1 first-char mirror
-    expect(gl.caret).toEqual(rowc([], 1));
-  });
-});
-
-describe('fix round — B-33 (the consolidated cleanup session’s reported leftovers, owner-ruled 2026-11-10)', () => {
-  it('B-33 (1): Del at the before-glyph token-end station (`x|+1/2`) removes the `+` — the cells bond into the implicit pair, the caret rests at the gap’s right edge', () => {
-    const root = op('add', sym('x'), frac(num(1), num(2)));
-    const d = decideDelete(envRoot(root), tok([0], 1));
-    expect(d.kind).toBe('glyph'); // OA-del-glyph rightward — no longer the silent no-op
-    const s = forwardDelete(at(root, tok([0], 1)));
-    expect(j(envelopeOf(s).root)).toBe(j(imp(sym('x'), frac(num(1), num(2))))); // `x 1/2`
-    // dogfood cluster 2026-11-11 re-pin (rec-mwcmhuyq-2, supersedes B-33 (2)):
-    // the right edge of the new implicit gap — in front of the fraction
-    expect(s.caret).toEqual(rowc([], 1));
+  it('B-33 (1): Del at the before-glyph token-end station (`x|+1/2`) removes the `+` — the row seam and the node-caret reading are the same station', () => {
+    expect(decideDelete(envRoot(X_PLUS_FRAC), tok([0], 1)).kind).toBe('glyph'); // OA-del-glyph rightward
+    expect(decideDelete(envRoot(X_PLUS_FRAC), node([0])).kind).toBe('glyph'); // a node caret on the token reads as its right edge
+    const s = forwardDelete(at(X_PLUS_FRAC, tok([0], 1)));
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j(expr(sym('x'), frac(num(1), num(2))))); // the cells stay flat — no pair is manufactured
+    expect(s.caret).toEqual(tok([0], 1));
     expect(s.log.length).toBe(1);
-    expect(caretResolvesIn(envRoot(JSON.parse(j(envelopeOf(s).root))), s.caret)).toBe(true);
+    // the seam station itself removes the same glyph
+    const s2 = forwardDelete(at(X_PLUS_FRAC, rowc([], 1)));
+    legal(s2);
+    expect(j(envelopeOf(s2).root)).toBe(j(expr(sym('x'), frac(num(1), num(2)))));
+    expect(s2.caret).toEqual(rowc([], 1));
   });
 
-  it('B-33 (1) is uniform across right-cell kinds and station encodings; the behind-glyph seam and the dangling-ahead case are unchanged', () => {
-    // a token right cell bonds too: `x|+y` → `x y`
-    let s = forwardDelete(at(op('add', sym('x'), sym('y')), tok([0], 1)));
-    expect(j(envelopeOf(s).root)).toBe(j(imp(sym('x'), sym('y'))));
-    expect(s.caret).toEqual(tok([1], 0)); // dogfood rec-mwcmhuyq-2: the gap's right edge (token right cell)
-    // a node-on-token caret reads as the same right edge
-    expect(decideDelete(envRoot(op('add', sym('x'), frac(num(1), num(2)))), node([0])).kind).toBe('glyph');
-    // the behind-glyph row seam keeps the D1/D3 mirror (the glyph there is Backspace’s)
-    expect(decideDelete(envRoot(op('add', sym('x'), sym('yz'))), rowc([], 1)).kind).toBe('char');
-    // a dangling glyph ahead (pending cell) keeps the named no-op; the row end too
-    expect(decideDelete(envRoot(op('add', sym('x'), null)), tok([0], 1)).kind).toBe('noop');
-    expect(decideDelete(envRoot(op('add', sym('x'), sym('y'))), tok([1], 1)).kind).toBe('noop');
-    // OA-seam-family (6) re-pin (2026-11-11): an implicit row's pair gap —
-    // sym-sym is an ILLEGAL split (two edge stations, wide red gap) — Del at
-    // the LEFT-edge station (x's right edge) deletes the GAP and merges
-    // (`x`+`yz` → `xyz`, caret at the splice offset), superseding the D1
-    // first-char mirror at the two-station juxtaposition seam.
-    s = forwardDelete(at(imp(sym('x'), sym('yz')), tok([0], 1)));
-    expect(j(envelopeOf(s).root)).toBe(j(sym('xyz')));
-    expect(s.caret).toEqual(tok([], 1));
-  });
-
-  it('B-33 (2): BS at `x+|1/2` deletes the glyph and lands at the gap’s RIGHT edge — in front of the fraction, never into the numerator', () => {
-    const root = op('add', sym('x'), frac(num(1), num(2)));
-    const d = decideBackspace(envRoot(root), rowc([], 1));
-    expect(d.kind).toBe('glyph');
-    const s = backspace(at(root, rowc([], 1)));
-    expect(j(envelopeOf(s).root)).toBe(j(imp(sym('x'), frac(num(1), num(2)))));
-    // dogfood cluster 2026-11-11 re-pin (rec-mwcmhuyq-2, supersedes B-33 (2)'s
-    // left-edge landing): the right edge of the gap — the row seam in front of
-    // the fraction (container right cell)
+  it('B-33 (2): BS at `x+|1/2` (the seam after the glyph) deletes the glyph cell and lands at the seam — in front of the fraction, never into the numerator', () => {
+    expect(decideBackspace(envRoot(X_PLUS_FRAC), rowc([], 2)).kind).toBe('glyph');
+    const s = backspace(at(X_PLUS_FRAC, rowc([], 2)));
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j(expr(sym('x'), frac(num(1), num(2)))));
     expect(s.caret).toEqual(rowc([], 1));
-    // the landing is a normal nav walk stop (no twin): → from it enters the fraction’s numerator
+    // the landing is a normal nav walk stop: → from it enters the fraction’s numerator
     expect(resolveMove(envRoot(JSON.parse(j(envelopeOf(s).root))), s.caret, 'right')).toEqual(tok([1, 'num'], 0));
   });
+
+  it('at a FILLED seam the left cell is the deletable object — BS keeps the D1/D3 mirror; Ctrl+Del at the before-glyph station takes the whole glyph cell', () => {
+    const root = expr(sym('x'), glyph('+'), sym('yz'));
+    expect(decideBackspace(envRoot(root), rowc([], 2)).kind).toBe('glyph'); // the `+` is the left cell
+    expect(decideDelete(envRoot(root), rowc([], 1)).kind).toBe('glyph'); // Del facing the glyph from its left seam
+    expect(decideDelete(envRoot(expr(sym('x'), glyph('+'), sym('yz'))), tok([2], 1)).kind).toBe('char'); // mid-token Del: the right cell’s char
+    expect(decideDelete(envRoot(root), rowc([], 3)).kind).toBe('noop');
+    expect(decideDelete(envRoot(frac(null, num(2))), slot([], 'num')).kind).toBe('noop');
+    expect(decideDelete(envRoot(root), tok([0], 1), { ctrl: true }).kind).toBe('glyph'); // Ctrl+Del: the whole glyph cell, not a token death
+  });
 });
 
-describe('cleanup — OA-closeparen-exit (ruled 2026-11-10): a retyped close paren landing is the group’s right flank INSIDE the enclosing structure', () => {
-  const openGroup = (child: unknown) => ({ type: 'group', parens: 'always', close: false, child });
-
-  it('the M-12/S-097 case: 1/(a+b| + `)` lands at node(["den"],"right") — never right of the whole fraction', () => {
-    const root = { type: 'frac', num: num(1), den: openGroup(op('add', sym('a'), sym('b'))) };
-    const s = typeToken(at(root, tok(['den', 'child', 1], 1)), { t: 'groupClose' });
-    expect(j(envelopeOf(s).root)).toBe(j({ type: 'frac', num: num(1), den: { type: 'group', parens: 'always', child: op('add', sym('a'), sym('b')) } }));
+describe('cleanup — OA-closeparen-exit (ruled 2026-11-10; v2: `)` completes an open fn ancestor, else splices a `)` glyph cell — never a fence token)', () => {
+  it('the M-12/S-097 case: 1/sin(a+b| + `)` lands at node(["den"],"right") — never right of the whole fraction', () => {
+    const root = { type: 'frac', num: num(1), den: fn('sin', [expr(sym('a'), glyph('+'), sym('b'))], false) };
+    const s = typeToken(at(root, tok(['den', 0, 2], 1)), { t: 'groupClose' });
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j({ type: 'frac', num: num(1), den: fn('sin', [expr(sym('a'), glyph('+'), sym('b'))]) }));
     expect(s.caret).toEqual(node(['den'], 'right')); // OA-closeparen-exit
   });
 
-  it('mid-row: x + (a+b| + `)` lands at the group’s right flank node([1],"right")', () => {
-    const root = op('add', sym('x'), openGroup(op('add', sym('a'), sym('b'))), sym('y'));
-    const s = typeToken(at(root, tok([1, 'child', 1], 1)), { t: 'groupClose' });
-    expect(s.caret).toEqual(node([1], 'right')); // OA-closeparen-exit
+  it('mid-row: x + sin(a| + `)` inside a root expr lands at the fn cell’s right flank row([],1) — inside the enclosing row', () => {
+    const root = expr(glyph('('), sym('x'), glyph('+'), fn('sin', [expr(sym('a'))], false), glyph(')'));
+    // caret at the arg expr’s cell 0 end: tok([3,0,0],1)
+    const s = typeToken(at(root, tok([3, 0, 0], 1)), { t: 'groupClose' });
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j(expr(glyph('('), sym('x'), glyph('+'), fn('sin', [expr(sym('a'))]), glyph(')'))));
+    expect(s.caret).toEqual(rowc([], 4)); // the fn cell’s right flank — the row seam after cell 3
   });
 
-  it('a bare root group lands at the lone-root after-station node([],"right") (unchanged)', () => {
-    const root = openGroup(sym('a'));
-    const s = typeToken(at(root, tok(['child'], 1)), { t: 'groupClose' });
-    expect(s.caret).toEqual(node([], 'right'));
+  it('with no unclosed fn ancestor, `)` at a root-expr seam splices a `)` glyph cell (ruling 4: no fence token is minted)', () => {
+    const root = expr(sym('a'), glyph('+'), sym('b'), glyph('('));
+    const s = typeToken(at(root, rowc([], 4)), { t: 'groupClose' });
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j(expr(sym('a'), glyph('+'), sym('b'), glyph('('), glyph(')'))));
+    expect(s.caret).toEqual(rowc([], 5));
   });
 
   it('an fn close in a slot: 1/sin(a| + `)` lands inside the denominator at the fn’s right flank', () => {
-    const root = {
-      type: 'frac', num: num(1),
-      den: { type: 'fn', name: 'sin', args: [sym('a')], close: false },
-    };
+    const root = { type: 'frac', num: num(1), den: fn('sin', [sym('a')], false) };
     const s = typeToken(at(root, tok(['den', 0], 1)), { t: 'groupClose' });
-    expect(j(envelopeOf(s).root)).toBe(j({ type: 'frac', num: num(1), den: { type: 'fn', name: 'sin', args: [sym('a')] } }));
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j({ type: 'frac', num: num(1), den: fn('sin', [sym('a')]) }));
     expect(s.caret).toEqual(node(['den'], 'right')); // OA-closeparen-exit
   });
 });
 
-describe('cleanup — OA-sinarg-merge (ruled 2026-11-10): the fn argument start and the painting row seam are ONE station (D7b extends)', () => {
-  const SIN_AB = { type: 'fn', name: 'sin', args: [op('add', sym('a'), sym('b'))] };
+describe('cleanup — OA-sinarg-merge (ruled 2026-11-10; v2: fn args are exprs — the arg-content start and the fn-row seam are ONE station)', () => {
+  const SIN_AB = fn('sin', [expr(sym('a'), glyph('+'), sym('b'))]);
 
   it('BS at the arg-content-start landing token [0,0] @0 acts exactly as the row seam row [] #0 (D7b head delete)', () => {
     const atSeam = decideBackspace(envRoot(SIN_AB), rowc([], 0), {});
@@ -176,23 +162,22 @@ describe('cleanup — OA-sinarg-merge (ruled 2026-11-10): the fn argument start 
     expect(atToken.kind).toBe('open-fence'); // OA-sinarg-merge — no silent no-op
     expect(j(atToken.ops)).toBe(j(atSeam.ops));
     expect(j(atToken.caret)).toBe(j(atSeam.caret));
-    // and it applies: the head dies, content + `)` survive as the pair
+    // and it applies: the head dies, the content survives as the root expr
     let s = at(SIN_AB, tok([0, 0], 0));
     for (const o of atToken.ops) s = applyOp(s, o as never);
-    expect(j(envelopeOf(s).root)).toBe(
-      j(imp(op('add', sym('a'), sym('b')), { type: 'fence', side: 'close' })),
-    );
-    expect(s.caret).toEqual(rowc([], 0)); // the payload’s outer seam (twin collapse)
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j(expr(sym('a'), glyph('+'), sym('b'))));
+    expect(s.caret).toEqual(tok([0], 0)); // the payload’s outer seam (twin collapse)
   });
 
   it('the empty first argument keeps the □ reading (S-023 A) at both stations', () => {
-    const empty = { type: 'fn', name: 'sin', args: [null] };
+    const empty = fn('sin', [null]);
     expect(decideBackspace(envRoot(empty), rowc([], 0), {}).kind).toBe('container-death');
   });
 });
 
 describe('cleanup — OA-unit-single-seam (ruled live 2026-11-10): one seam at 50|mm; the typed key decides the channel', () => {
-  const U = { type: 'unit', value: num(50), unit: 'mm' };
+  const U = unit(num(50), 'mm');
 
   it('the walk has ONE stop at the value/label boundary: |50 mm → 5|0 mm → 50|mm → 50 m|m → 50 mm|', () => {
     expect(envMoved(U, tok(['value'], 0), 'right')).toEqual(tok(['value'], 1));
@@ -205,77 +190,82 @@ describe('cleanup — OA-unit-single-seam (ruled live 2026-11-10): one seam at 5
     expect(envMoved(U, tok(['value'], 0), 'left')).toBe(null);
   });
 
-  it('digit at the RIGHT edge glues into the LABEL (lands at the caret, amended 2026-12-14); digit/dot at the LEFT edge state goes to the VALUE channel; letter at the value end goes to the LABEL channel', () => {
-    // `50 mm|` + 5 → 50·mm5 (mm5 is blocked as a unit → symbol pair), caret at the grown label's end
+  it('digit at the RIGHT edge glues into the LABEL (an unknown run reverts to the flat [value, sym] cells in ONE expr, v2); digit/dot at the value end go to the VALUE channel; a digit at the label START is an illegal name → silent no-op', () => {
+    // `50 mm|` + 5 → 50·mm5 (mm5 is blocked as a unit → the [value, sym] expr pair), caret at the grown symbol’s end
     let s = typeToken(at(U, tok([], 2)), { t: 'leaf', node: num(5) });
-    expect(j(envelopeOf(s).root)).toBe(j(imp(num(50), sym('mm5'))));
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j(expr(num(50), sym('mm5'))));
     expect(s.caret).toEqual(tok([1], 3));
-    // `50|mm` + 5 → the same (the seam is one station)
-    s = typeToken(at(U, tok([], 0)), { t: 'leaf', node: num(5) });
-    expect(j(envelopeOf(s).root)).toBe(j({ type: 'unit', value: num(505), unit: 'mm' }));
-    expect(s.caret).toEqual(tok(['value'], 3));
-    // `50 mm|` + `.` → 50. mm
+    // `50 mm|` + `.` → 50. mm (the dot joins the value)
     s = typeToken(at(U, tok([], 2)), { t: 'dot' });
-    expect(j(envelopeOf(s).root)).toBe(j({ type: 'unit', value: { type: 'num', value: 50, dot: true }, unit: 'mm' }));
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j(unit({ type: 'num', value: 50, dot: true }, 'mm')));
     expect(s.caret).toEqual(tok(['value'], 3));
-    // a letter at the value’s end (click-placed `50| mm`) prepends to the label; unknown reverts (S-104)
+    // `50|` (the value’s end) + 5 → 505 in the value channel
+    s = typeToken(at(U, tok(['value'], 2)), { t: 'leaf', node: num(5) });
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j(unit(num(505), 'mm')));
+    expect(s.caret).toEqual(tok(['value'], 3));
+    // a letter at the value’s end juxtaposes INSIDE the value slot (v2: slots hold exprs) → value = expr(50, x)
     s = typeToken(at(U, tok(['value'], 2)), { t: 'leaf', node: sym('x') });
-    expect(j(envelopeOf(s).root)).toBe(j(imp(num(50), sym('xmm'))));
-    expect(s.caret).toEqual(tok([1], 1));
-    // a still-known letter prepended at the seam stays attached (m + m → mm)
-    const U1 = { type: 'unit', value: num(50), unit: 'm' };
-    s = typeToken(at(U1, tok(['value'], 2)), { t: 'leaf', node: sym('m') });
-    expect(j(envelopeOf(s).root)).toBe(j({ type: 'unit', value: num(50), unit: 'mm' }));
-    expect(s.caret).toEqual(tok([], 1));
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j(unit(expr(num(50), sym('x')), 'mm')));
+    expect(s.caret).toEqual(tok(['value', 1], 1));
+    // a digit at the label START (`|mm`) grows an illegal name → silent no-op (v2: the label start is not the value-channel twin for typing)
+    const before = at(U, tok([], 0));
+    s = typeToken(before, { t: 'leaf', node: num(5) });
+    expect(s).toBe(before);
+    // a still-known letter at the label END stays attached (m + m → mm)
+    const U1 = unit(num(50), 'm');
+    s = typeToken(at(U1, tok([], 1)), { t: 'leaf', node: sym('m') });
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j(unit(num(50), 'mm')));
+    expect(s.caret).toEqual(tok([], 2));
   });
 
   it('BS/Del at the seam act on the adjacent characters (no jump to the row rules)', () => {
-    // BS at `50|mm` peels the value’s last char → `5|0 mm`... caret at value len-1
-    let s = at(U, tok([], 0));
-    s = backspace(s);
-    expect(j(envelopeOf(s).root)).toBe(j({ type: 'unit', value: num(5), unit: 'mm' }));
+    // BS at `50|mm` (the label start = the seam station) peels the value’s last char → `5|0 mm`, caret at the value’s end
+    let s = backspace(at(U, tok([], 0)));
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j(unit(num(5), 'mm')));
     expect(s.caret).toEqual(tok(['value'], 1)); // `5|mm` — the value’s end after the peel
-    // Del at `50| mm` (value end, click-placed) removes the label’s first char → 50 m
+    // Del at `50| mm` (the value end) removes the label’s first char → 50 m
     s = forwardDelete(at(U, tok(['value'], 2)));
-    expect(j(envelopeOf(s).root)).toBe(j({ type: 'unit', value: num(50), unit: 'm' }));
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j(unit(num(50), 'm')));
     expect(s.caret).toEqual(tok(['value'], 2));
-    // mid-row: BS at the seam no longer eats the row’s left glyph
-    const mid = op('add', sym('a'), U, sym('b'));
+    // mid-row: BS at the unit cell’s label start inside an expr peels the value — the row’s left cell is untouched
+    const mid = expr(sym('a'), unit(num(50), 'mm'), sym('b'));
     s = backspace(at(mid, tok([1], 0)));
-    expect(j(envelopeOf(s).root)).toBe(j(op('add', sym('a'), { type: 'unit', value: num(5), unit: 'mm' }, sym('b'))));
-    expect(s.caret).toEqual(tok([1, 'value'], 1)); // the value's end after the peel
+    legal(s);
+    expect(j(envelopeOf(s).root)).toBe(j(expr(sym('a'), unit(num(5), 'mm'), sym('b'))));
+    expect(s.caret).toEqual(tok([1, 'value'], 1)); // the value’s end after the peel
   });
 });
 
-describe('cleanup — twin collapses (OA-visual-trumps): one producer per visual spot', () => {
-  it('rowEndStation sees through an op-row border cell: V-16’s pair start is one spot (← at token [0,0] @0 clamps to a no-op)', () => {
-    const v16 = { type: 'op', op: 'multiply', args: [imp(num(5), sym('x')), num(3)] };
-    // was row([],0) — the twin seam; now the border resolves to the same
-    // in-token state, so the press is the defined same-state no-op
-    expect(j(envMoved(v16, tok([0, 0], 0), 'left'))).toBe(j(tok([0, 0], 0)));
-    expect(j(envMoved(v16, tok([1], 1), 'right'))).toBe(j(tok([1], 1))); // the 3’s in-token end IS the row end
-    // a text-first root row: the border seam collapses onto the in-token edge
-    const ab = op('add', sym('ab'), sym('c'));
-    expect(j(envMoved(ab, tok([1], 1), 'right'))).toBe(j(tok([1], 1)));
-  });
-
-  it('the open-fence/head-delete payload lands on the OUTER row seam (row [0] #0 vs row [] #0 collapsed)', () => {
-    const root = op('add', sym('x'), { type: 'group', parens: 'always', child: sym('b') }, sym('y'));
-    const d = decideDelete(envRoot(root), node([1], 'left')); // OA-fence-flank: removes the `(`
-    expect(d.kind).toBe('open-fence');
-    expect(d.caret).toEqual(rowc([], 1)); // the outer seam before the payload cell — not the pair’s inner row([1],0)
+describe('cleanup — twin collapses (OA-visual-trumps; v2: one producer per visual spot in the flat row)', () => {
+  it('the row end is one spot: → at the last cell’s in-token end clamps to the same-state no-op; ← at a cell’s start crosses the seam in ONE step', () => {
+    const v16 = expr(num(5), sym('x'), num(3)); // `5x3` — the x–3 seam is illegal (sym-num), rendered from the gate
+    // the 3’s in-token end IS the row end — the press is the defined same-state no-op
+    expect(j(envMoved(v16, tok([2], 1), 'right'))).toBe(j(tok([2], 1)));
+    expect(envMoved(v16, rowc([], 3), 'right')).toBe(null);
+    // ← at x@0 crosses the whole gap in one step to the 5’s end (no twin seam station)
+    expect(j(envMoved(v16, tok([1], 0), 'left'))).toBe(j(tok([0], 1)));
+    // a text-first root row: → at the last cell’s end clamps the same way
+    const ab = expr(sym('ab'), glyph('+'), sym('c'));
+    expect(j(envMoved(ab, tok([2], 1), 'right'))).toBe(j(tok([2], 1)));
   });
 });
 
-describe('cleanup — M-17 fix: the vmem nesting chain wins over the arrival region’s own store on descents', () => {
+describe('cleanup — M-17 fix: the vmem nesting chain wins over the arrival region’s own store on descents (v2 expr seed)', () => {
   const NEST = {
     type: 'frac', num: num(1),
-    den: { type: 'group', parens: 'always', child: { type: 'op', op: 'add', args: [num(2), { type: 'frac', num: num(3), den: num(4) }] } },
-  };
+    den: expr(num(2), glyph('+'), frac(num(3), num(4))),
+  } as unknown as NodeJson;
   const env = envRoot(NEST);
-  const AT_PLUS = tok(['den', 'child', 0], 1);
-  const AT_3 = tok(['den', 'child', 1, 'num'], 0);
-  const NEST_NUM = regionKey({ parentPath: ['den', 'child', 1], slot: 'num' });
+  const AT_PLUS = tok(['den', 0], 1); // the 2’s end — the seam at the `+`
+  const AT_3 = tok(['den', 2, 'num'], 0);
+  const NEST_NUM = regionKey({ parentPath: ['den', 2], slot: 'num' });
 
   it('the owner’s live sequence on ONE memory: scenario 1 first (big-den store), then into the nested 3 — ↑↓ still retraces to the 3', () => {
     let mem: VerticalMemory = new Map();
@@ -304,11 +294,11 @@ describe('cleanup — M-17 fix: the vmem nesting chain wins over the arrival reg
 
 describe('cleanup — the mroot □-index flag-drop (K-12/K-17)', () => {
   it('typing a digit fills the index and drops mroot; a structure key does the same; the flag survives only while the slot is empty', () => {
-    const s = initSession({ v: 1, root: { type: 'root', radicand: num(5), mroot: true } as never });
+    const s = initSession({ v: 2, root: { type: 'root', radicand: num(5), mroot: true } as never });
     const d = typeToken(s, { t: 'leaf', node: num(3) });
     expect(j(envelopeOf(d).root)).toBe(j({ type: 'root', radicand: num(5), index: expr(num(3)) })); // typed slot content wraps in an expr
     expect(d.caret).toEqual(tok(['index', 0], 1));
-    const s2 = initSession({ v: 1, root: { type: 'root', radicand: num(5), mroot: true } as never });
+    const s2 = initSession({ v: 2, root: { type: 'root', radicand: num(5), mroot: true } as never });
     const dv = typeToken(s2, { t: 'divide' });
     expect(j(envelopeOf(dv).root)).toBe(j({ type: 'root', radicand: num(5), index: { type: 'frac', num: null, den: null } }));
     expect(dv.caret).toEqual(slot(['index'], 'num'));

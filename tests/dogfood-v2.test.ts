@@ -15,6 +15,7 @@ import { mount, unmount } from 'svelte';
 import App from '../demo/App.svelte';
 import { INGEST_URL, Recorder } from '../demo/recorder.js';
 import {
+  LOG_VERSION,
   parseBatch,
   recordingsFromLogFile,
   preflaggedWindow,
@@ -102,7 +103,7 @@ describe('dogfood v2 chunk A — continuous session (dev emitter)', () => {
     expect(base.seq).toBe(0);
     expect(base.input).toEqual({ kind: 'session-open' });
     // full baseline: every field present
-    expect(base.ast).toEqual({ v: 1, root: null });
+    expect(base.ast).toEqual({ v: 2, root: null });
     expect(base.caret).toEqual({ kind: 'empty' });
     expect(base.rects).toHaveProperty('math');
     expect(base.styles).toHaveProperty('math');
@@ -126,8 +127,8 @@ describe('dogfood v2 chunk A — continuous session (dev emitter)', () => {
     expect(mock.calls.length).toBe(0);
     const e1 = ses.entries[1];
     expect(e1.input).toMatchObject({ kind: 'key', key: '5' });
-    expect(e1.ast).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
-    expect(ses.entries[2].ast).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
+    expect(e1.ast).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
+    expect(ses.entries[2].ast).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
     expect(ses.entries[2].rects).toBeUndefined(); // diff rule holds on the session too
 
     await rec.flushNow();
@@ -225,12 +226,12 @@ describe('dogfood v2 chunk A — continuous session (dev emitter)', () => {
     rec.recordCommit();
     let last = ses.entries[ses.entries.length - 1];
     expect(last.input).toEqual({ kind: 'commit' });
-    expect(last.ast).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } }); // full snapshot present
+    expect(last.ast).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } }); // full snapshot present
     expect(last.rects).toBeDefined();
     rec.recordCommit(); // no state change since — a plain diff would carry NO ast
     last = ses.entries[ses.entries.length - 1];
     expect(last.input).toEqual({ kind: 'commit' });
-    expect(last.ast).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } }); // anchor: still full
+    expect(last.ast).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } }); // anchor: still full
 
     // case-load anchor: loading the SAME case twice — the second load changes
     // nothing, so only a full-snapshot anchor carries ast
@@ -359,11 +360,14 @@ describe('dogfood v2 chunk A — flags + incident windows + import', () => {
     expect(() => parseBatch('{"nope":true}')).toThrow();
     expect(() => parseBatch('not json')).toThrow();
     expect(parseBatch(JSON.stringify({ sessionId: 's', flushedAt: 't', entries: [], flags: [] })).sessionId).toBe('s');
-    const bug = JSON.stringify({ format: 'integral-testlog', version: 1, kind: 'bug', id: 'r1', title: 't', recordedAt: '2026-12-13T00:00:00.000Z', entries: [{ seq: 0, t: 1, input: { kind: 'record-start' } }] });
+    const bug = JSON.stringify({ format: 'integral-testlog', version: LOG_VERSION, kind: 'bug', id: 'r1', title: 't', recordedAt: '2026-12-13T00:00:00.000Z', entries: [{ seq: 0, t: 1, input: { kind: 'record-start' } }] });
     const recs = recordingsFromLogFile(bug);
     expect(recs.length).toBe(1);
     expect(recs[0].id).toBe('r1');
     expect(recs[0].entries.length).toBe(1);
+    // a v1 testlog blob is rejected at the cutover (no v1 reader — stored v1 data is wiped)
+    const bugV1 = JSON.stringify({ format: 'integral-testlog', version: 1, kind: 'bug', id: 'r0', title: 't', recordedAt: '2026-12-13T00:00:00.000Z', entries: [{ seq: 0, t: 1, input: { kind: 'record-start' } }] });
+    expect(() => recordingsFromLogFile(bugV1)).toThrow();
     const pf = preflaggedWindow(recs[0], '2026-12-14T00:00:00.000Z');
     expect(pf.seq).toBe(0);
     expect(pf.window).toEqual({ before: 1, after: 0 });
@@ -453,7 +457,7 @@ describe('dogfood v2 chunk C — flag chord (Ctrl+Alt+F) + flag inbox UI', () =>
     expect(row2.classList.contains('flag-target')).toBe(true); // scrolled-to + highlighted
     expect(editor.classList.contains('input-locked')).toBe(true);
     const st = app.getController()!.getState();
-    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
+    expect(envelopeOf(st)).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
     expect(st.caret).toEqual({ kind: 'token', path: [0], index: 2 }); // the flagged step's caret
     expect(li.classList.contains('viewing')).toBe(true);
     expect(ses.entries.length).toBe(4); // the row click appended nothing
@@ -563,7 +567,7 @@ describe('dogfood v2 chunk C — flag chord (Ctrl+Alt+F) + flag inbox UI', () =>
     mockFetch(rec);
     const bugText = JSON.stringify({
       format: 'integral-testlog',
-      version: 1,
+      version: LOG_VERSION,
       kind: 'bug',
       id: 'r9',
       title: 'old bug',
@@ -572,10 +576,10 @@ describe('dogfood v2 chunk C — flag chord (Ctrl+Alt+F) + flag inbox UI', () =>
         {
           seq: 0, t: 1, input: { kind: 'record-start' },
           caret: { kind: 'empty' }, caretRect: { x: 0, y: 0, w: 2, h: 16 },
-          ast: { v: 1, root: null }, mathml: '',
+          ast: { v: 2, root: null }, mathml: '',
           rects: { math: { x: 0, y: 0, w: 100, h: 20 } }, styles: { math: { display: 'block' } },
         },
-        { seq: 1, t: 2, input: { kind: 'key', type: 'keydown', key: '5', code: 'Digit5', mods: '' }, caret: { kind: 'token', path: [], index: 1 }, ast: { v: 1, root: { type: 'num', value: 5 } } },
+        { seq: 1, t: 2, input: { kind: 'key', type: 'keydown', key: '5', code: 'Digit5', mods: '' }, caret: { kind: 'token', path: [0], index: 1 }, ast: { v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } } },
       ],
     });
     const input = target.querySelector('input[data-import-log]') as HTMLInputElement;
@@ -601,13 +605,13 @@ describe('dogfood v2 chunk C — flag chord (Ctrl+Alt+F) + flag inbox UI', () =>
     expect(editor.classList.contains('input-locked')).toBe(true);
     expect(li.classList.contains('viewing')).toBe(true);
     const impSt = app.getController()!.getState();
-    expect(envelopeOf(impSt)).toEqual({ v: 1, root: { type: 'num', value: 5 } }); // the imported end state
-    expect(impSt.caret).toEqual({ kind: 'token', path: [], index: 1 });
+    expect(envelopeOf(impSt)).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } }); // the imported end state
+    expect(impSt.caret).toEqual({ kind: 'token', path: [0], index: 1 });
     // jump-to-HEAD returns to the live session state and lifts the lock
     click(target.querySelector('button[data-jump-head]') as HTMLButtonElement);
     await tick();
     expect(editor.classList.contains('input-locked')).toBe(false);
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: null }); // live session baseline (empty)
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 2, root: null }); // live session baseline (empty)
     expect(document.activeElement).toBe(editor);
     await unmount(app as never);
   });
@@ -628,7 +632,7 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
     expect(ses.entries.length).toBe(3);
     await tick();
     expect(target.querySelectorAll('button[data-entry-seq]').length).toBe(3);
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
 
     // click step 1 (an old step) → the EDITOR loads the step-1 snapshot (expr[num 5],
     // caret token[0]@1) and locks; the click appends no entry (row takes focus first)
@@ -645,7 +649,7 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
     // the case-grid buttons are VISIBLY inert while locked (disabled, not silently dead)
     expect((target.querySelector('button[data-case-id="K-16"]') as HTMLButtonElement).disabled).toBe(true);
     let st = app.getController()!.getState();
-    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } }); // the viewed state
+    expect(envelopeOf(st)).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } }); // the viewed state
     expect(st.caret).toEqual({ kind: 'token', path: [0], index: 1 });
     expect(editor.querySelector('mn')!.textContent).toBe('5');
 
@@ -658,12 +662,12 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
     expect(keyEv.defaultPrevented).toBe(true);
     expect(clickEv.defaultPrevented).toBe(true);
     expect(ses.entries.length).toBe(contBefore); // nothing logged
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
     // a programmatic editor action (recordAction — a case load) no-ops while locked — no unlogged state jump
     click(target.querySelector('button[data-case-id="K-16"]') as HTMLButtonElement);
     await tick();
     expect(app.getActiveCaseId()).toBeNull();
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
     expect(ses.entries.length).toBe(contBefore);
     // the flag chord still fires while locked (document-level, ahead of the guard) — on the VIEWED step
     editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', code: 'KeyF', ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
@@ -679,7 +683,7 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
     expect((target.querySelector('button[data-case-id="K-16"]') as HTMLButtonElement).disabled).toBe(false);
     expect(document.activeElement).toBe(editor);
     st = app.getController()!.getState();
-    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
+    expect(envelopeOf(st)).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
     expect(st.caret).toEqual({ kind: 'token', path: [0], index: 2 });
     expect(ses.entries.length).toBe(contBefore); // the jump logged nothing
 
@@ -688,13 +692,13 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
     // does NOT re-lock the editor
     press(editor, '7'); // caret token[0]@2 (end of 50) → 507
     await tick();
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 507 }] } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 507 }] } });
     expect(ses.entries.length).toBe(contBefore + 1);
     expect(editor.classList.contains('input-locked')).toBe(false);
     press(editor, '8'); // one more input after jump-to-HEAD → 5078, still unlocked
     await tick();
     expect(editor.classList.contains('input-locked')).toBe(false);
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5078 }] } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5078 }] } });
     expect(ses.entries.length).toBe(contBefore + 2);
     await unmount(app as never);
   });
@@ -715,25 +719,25 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
     await tick();
     expect(editor.classList.contains('input-locked')).toBe(false);
     expect(target.querySelector('button[data-jump-head]')).toBeNull();
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
     press(editor, '7'); // caret token[0]@2 (end of 50) → 507
     await tick();
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 507 }] } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 507 }] } });
 
     // click an old step → locked, editor loads the step-1 state; click it again (collapse) → HEAD restored, unlocked
     const row1 = target.querySelector('button[data-entry-seq="1"]') as HTMLButtonElement;
     click(row1);
     await tick();
     expect(editor.classList.contains('input-locked')).toBe(true);
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
     click(row1); // toggle off → back to HEAD
     await tick();
     expect(editor.classList.contains('input-locked')).toBe(false);
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 507 }] } }); // HEAD = seq 3 now
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 507 }] } }); // HEAD = seq 3 now
     expect(app.getController()!.getState().caret).toEqual({ kind: 'token', path: [0], index: 3 });
     press(editor, '8'); // caret token[0]@3 (end of 507) → 5078
     await tick();
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5078 }] } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5078 }] } });
     await unmount(app as never);
   });
 
@@ -787,31 +791,40 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
 });
 
 describe('dogfood v2 chunk F — engine noop classification in the demo (pill + auto-flag + entry tag)', () => {
-  /** add[5, x^2] — the pow base token's right edge rejects `+` at the contract gate. */
+  /** 5 + x+^2 (v2: one flat expr row; the pow's slots hold exprs) — the pow
+   *  base expr carries a dangling `+` (one operand unit, legal); a leaf at
+   *  its end seam would make the base a multi-unit unfenced expr —
+   *  powBaseViolation, rejected at the contract gate. */
   const addPowEnvelope = {
-    v: 1,
+    v: 2,
     root: {
-      type: 'op',
-      op: 'add',
-      args: [
+      type: 'expr',
+      cells: [
         { type: 'num', value: 5 },
-        { type: 'pow', base: { type: 'sym', name: 'x' }, exp: { type: 'num', value: 2 } },
+        { type: 'glyph', glyph: '+' },
+        {
+          type: 'pow',
+          base: { type: 'expr', cells: [{ type: 'sym', name: 'x' }, { type: 'glyph', glyph: '+' }] },
+          exp: { type: 'expr', cells: [{ type: 'num', value: 2 }] },
+        },
       ],
     },
   } as const;
 
-  it('gate no-op (`+` at the pow base flank): pill with the gate code, the entry is tagged, and an auto-flag lands on exactly that seq', async () => {
+  it('gate no-op (a leaf at the pow base expr’s end seam): pill with the gate code, the entry is tagged, and an auto-flag lands on exactly that seq', async () => {
     const { target, app } = mountApp();
     await tick();
     const editor = editorOf(target);
     editor.focus();
     const rec = app.getRecorder()!;
     const mock = mockFetch(rec);
-    app.getController()!.reset(addPowEnvelope, { kind: 'token', path: [1, 'base'], index: 1 });
-    press(editor, '+');
+    // caret at the pow base expr's end seam (path [2,'base'] row index 2) — a `5`
+    // there would splice a second operand unit into the base → gate rejection
+    app.getController()!.reset(addPowEnvelope, { kind: 'row', path: [2, 'base'], index: 2 });
+    press(editor, '5');
     const ses = rec.continuousSession()!;
     const entry = ses.entries[ses.entries.length - 1];
-    expect((entry.input as { key?: string }).key).toBe('+');
+    expect((entry.input as { key?: string }).key).toBe('5');
     expect(entry.noop).toEqual({ cls: 'gate', rule: 'contract-rejected' });
     // auto-flag on the continuous session at the tagged entry's seq
     const flags = rec.listFlags();
@@ -894,7 +907,7 @@ describe('dogfood v2 chunk F — engine noop classification in the demo (pill + 
     const last = ses.entries[ses.entries.length - 1];
     expect(arrow.noop).toEqual({ cls: 'silent' });
     expect(last.noop).toBeUndefined();
-    expect(last.ast).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
+    expect(last.ast).toEqual({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
     await tick();
     expect(target.querySelector('[data-noop-pill]')).toBeNull();
     await unmount(app as never);

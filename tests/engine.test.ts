@@ -9,6 +9,9 @@
 //  5. op log — length tracks applied ops, undo pops exactly one entry,
 //     empty-log undo is a defined no-op.
 // Plus unit pins for the relocation rules and the error surface.
+// v2 (expr-node rework): flat rows are expr cells — op rows seed as
+// {type:'expr', cells:[…]} with glyph cells between operands; group(child)
+// seeds as a paren span of glyph cells inside the row.
 
 import { describe, expect, it } from 'vitest';
 import { ValidationError, fromJSON, toJSON, type NodeJson, type StaticVocabulary } from '../src/ast/index.js';
@@ -28,6 +31,11 @@ import {
 
 const num = (value: number): NodeJson => ({ type: 'num', value });
 const sym = (name: string): NodeJson => ({ type: 'sym', name });
+const glyph = (g: string): NodeJson => ({ type: 'glyph', glyph: g as never });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
+/** n-ary add as a flat expr row with '+' glyph cells between the operands. */
+const add = (...args: NodeJson[]): NodeJson =>
+  expr(...args.flatMap((a, i) => (i === 0 ? [a] : [glyph('+'), a])));
 
 // ——— Corpus ———
 // Every node type, incomplete trees (empty slots, empty rows, empty name
@@ -35,52 +43,44 @@ const sym = (name: string): NodeJson => ({ type: 'sym', name });
 // fromJSON, so every seed must be legal contract JSON.
 
 const SEEDS: Record<string, unknown> = {
-  empty: { v: 1, root: null },
-  num: { v: 1, root: { type: 'num', value: 42 } },
-  emptyName: { v: 1, root: { type: 'sym', name: '' } },
-  chain: { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b'), sym('c')] } },
+  empty: { v: 2, root: null },
+  num: { v: 2, root: { type: 'num', value: 42 } },
+  emptyName: { v: 2, root: { type: 'sym', name: '' } },
+  chain: { v: 2, root: add(sym('a'), sym('b'), sym('c')) },
   canonical: {
-    v: 1,
+    v: 2,
     root: {
       type: 'frac',
-      num: {
-        type: 'group',
-        parens: 'always',
-        child: { type: 'op', op: 'add', args: [num(5), { type: 'op', op: 'multiply', args: [num(4), num(3)] }] },
-      },
+      num: expr(glyph('('), num(5), glyph('+'), num(4), glyph('*'), num(3), glyph(')')),
       den: { type: 'num', value: 2 },
     },
   },
   allTypes: {
-    v: 1,
+    v: 2,
     root: {
       type: 'fn',
       name: 'round',
       args: [
-        {
-          type: 'op',
-          op: 'add',
-          args: [
-            { type: 'pow', base: num(2), exp: { type: 'frac', num: num(1), den: num(2) } },
-            { type: 'root', radicand: num(16), index: num(3) },
-            { type: 'sub', base: 'x', sub: 'max' },
-            { type: 'unit', value: num(50), unit: 'mm' },
-          ],
-        },
+        expr(
+          { type: 'pow', base: num(2), exp: { type: 'frac', num: num(1), den: num(2) } },
+          { type: 'root', radicand: num(16), index: num(3) },
+          { type: 'sub', base: 'x', sub: 'max' },
+          { type: 'unit', value: num(50), unit: 'mm' },
+        ),
       ],
     },
   },
-  zeroArgFn: { v: 1, root: { type: 'fn', name: 'f', args: [] } },
-  unary: { v: 1, root: { type: 'op', op: 'unaryMinus', args: [sym('x')] } },
-  emptyRow: { v: 1, root: { type: 'op', op: 'add', args: [] } },
-  pow2: { v: 1, root: { type: 'op', op: 'pow', args: [sym('x'), sym('y')] } },
-  addWithGap: { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), null] } },
-  incompleteFrac: { v: 1, root: { type: 'frac', num: null, den: num(2) } },
-  powWithGap: { v: 1, root: { type: 'op', op: 'pow', args: [sym('x'), null] } },
-  squareRootNoIndex: { v: 1, root: { type: 'root', radicand: num(9) } },
-  groupEmptyChild: { v: 1, root: { type: 'group', parens: 'always', child: null } },
-  unitIncomplete: { v: 1, root: { type: 'unit', value: null, unit: '' } },
-  fnIncomplete: { v: 1, root: { type: 'fn', name: '', args: [sym('y'), null] } },
+  zeroArgFn: { v: 2, root: { type: 'fn', name: 'f', args: [] } },
+  unary: { v: 2, root: expr(glyph('-'), sym('x')) },
+  emptyRow: { v: 2, root: expr() },
+  pow2: { v: 2, root: { type: 'pow', base: sym('x'), exp: sym('y') } },
+  fnWithGap: { v: 2, root: { type: 'fn', name: 'f', args: [sym('a'), null] } },
+  incompleteFrac: { v: 2, root: { type: 'frac', num: null, den: num(2) } },
+  powWithGap: { v: 2, root: { type: 'pow', base: sym('x'), exp: null } },
+  squareRootNoIndex: { v: 2, root: { type: 'root', radicand: num(9) } },
+  assignIncomplete: { v: 2, root: { type: 'assign', lhs: sym('x'), rhs: null } },
+  unitIncomplete: { v: 2, root: { type: 'unit', value: null, unit: '' } },
+  fnIncomplete: { v: 2, root: { type: 'fn', name: '', args: [sym('y'), null] } },
 };
 
 /** Insert payloads: every node type, complete and incomplete subtrees. */
@@ -89,11 +89,12 @@ const PAYLOADS: readonly NodeJson[] = [
   sym('t'),
   { type: 'sub', base: 'a', sub: '1' },
   { type: 'frac', num: null, den: null },
-  { type: 'op', op: 'add', args: [num(1), null] },
-  { type: 'group', parens: 'always', child: sym('g') },
+  expr(num(1)),
+  expr(glyph('('), num(1), glyph(')')),
   { type: 'root', radicand: null },
   { type: 'unit', value: num(1), unit: 'kg' },
   { type: 'fn', name: 'sin', args: [] },
+  { type: 'assign', lhs: sym('q'), rhs: num(0) },
 ];
 
 // ——— Test-side enumeration (walks the seed JSON; slot knowledge comes from
@@ -105,9 +106,10 @@ function allNodes(root: NodeJson | null): { path: Path; node: NodeJson }[] {
   const visit = (node: NodeJson | null, path: Path): void => {
     if (node === null) return;
     out.push({ path, node });
-    if (node.type === 'op' || node.type === 'fn') {
-      const args = (node as { args: (NodeJson | null)[] }).args ?? [];
-      args.forEach((arg, i) => visit(arg, [...path, i]));
+    if (node.type === 'expr' || node.type === 'fn') {
+      const args = (node as { cells?: (NodeJson | null)[]; args?: (NodeJson | null)[] });
+      const row = node.type === 'expr' ? args.cells : args.args;
+      (row ?? []).forEach((arg, i) => visit(arg, [...path, i]));
       return;
     }
     for (const slot of slotsOf(node)) {
@@ -134,15 +136,15 @@ function opsForTree(seed: unknown, payloads: readonly NodeJson[]): Op[] {
   ops.push({ op: 'deleteAt', at: { at: 'root' } });
   for (const { path, node } of allNodes(root)) {
     ops.push({ op: 'moveCaret', to: { kind: 'node', path } });
-    if (node.type === 'op' || node.type === 'fn') {
-      const args = (node as { args: (NodeJson | null)[] }).args ?? [];
-      for (let i = 0; i <= args.length; i += 1) {
+    if (node.type === 'expr' || node.type === 'fn') {
+      const row = node.type === 'expr' ? (node as { cells: (NodeJson | null)[] }).cells : (node as { args: (NodeJson | null)[] }).args;
+      for (let i = 0; i <= row.length; i += 1) {
         ops.push({ op: 'moveCaret', to: { kind: 'row', path, index: i } });
         for (const payload of payloads) {
           ops.push({ op: 'insert', node: payload, at: { at: 'row', path, index: i } });
         }
       }
-      args.forEach((arg, i) => {
+      row.forEach((arg, i) => {
         if (arg !== null) ops.push({ op: 'deleteAt', at: { at: 'row', path, index: i } });
       });
       continue;
@@ -231,13 +233,13 @@ describe('editing engine: N ops then N undos restore the original state', () => 
 describe('initSession', () => {
   it('defaults to the empty formula with the empty caret', () => {
     const state = initSession();
-    expect(JSON.stringify(envelopeOf(state))).toBe('{"v":1,"root":null}');
+    expect(JSON.stringify(envelopeOf(state))).toBe('{"v":2,"root":null}');
     expect(state.caret).toEqual({ kind: 'empty' });
     expect(state.log).toEqual([]);
   });
 
   it('accepts the explicit empty envelope', () => {
-    expect(JSON.stringify(envelopeOf(initSession({ v: 1, root: null })))).toBe('{"v":1,"root":null}');
+    expect(JSON.stringify(envelopeOf(initSession({ v: 2, root: null })))).toBe('{"v":2,"root":null}');
   });
 
   it('places the initial caret at the visual start station (4a re-pin: OA-visual-trumps)', () => {
@@ -247,8 +249,8 @@ describe('initSession', () => {
   });
 
   it('validates the envelope through fromJSON', () => {
-    expect(() => initSession({ v: 1, root: { type: 'bogus' } })).toThrowError(ValidationError);
-    expect(() => initSession({ v: 2, root: null })).toThrowError(ValidationError);
+    expect(() => initSession({ v: 2, root: { type: 'bogus' } })).toThrowError(ValidationError);
+    expect(() => initSession({ v: 1, root: null })).toThrowError(ValidationError);
   });
 });
 
@@ -267,19 +269,20 @@ describe('undo', () => {
     expect(state.log.length).toBe(1);
     state = undo(state);
     expect(state.log.length).toBe(0);
-    // 4a re-pin (OA-visual-trumps): the seed caret is the visual start station
-    expect(JSON.stringify(state.caret)).toBe(JSON.stringify({ kind: 'token', path: [2], index: 1 }));
+    // 4a re-pin (OA-visual-trumps): the seed caret is the visual start station —
+    // for an expr root, the last cell's in-token end
+    expect(JSON.stringify(state.caret)).toBe(JSON.stringify({ kind: 'token', path: [4], index: 1 }));
     expect(JSON.stringify(envelopeOf(state))).toBe(treeBytes);
   });
 
   it('pops exactly one entry from a multi-op log', () => {
-    let state = initSession({ v: 1, root: null });
+    let state = initSession({ v: 2, root: null });
     state = applyOp(state, { op: 'insert', node: num(1), at: { at: 'root' } });
     state = applyOp(state, { op: 'deleteAt', at: { at: 'root' } });
     expect(state.log.length).toBe(2);
     state = undo(state);
     expect(state.log.length).toBe(1);
-    expect(JSON.stringify(envelopeOf(state))).toBe('{"v":1,"root":{"type":"num","value":1}}');
+    expect(JSON.stringify(envelopeOf(state))).toBe('{"v":2,"root":{"type":"num","value":1}}');
     expect(state.caret).toEqual({ kind: 'node', path: [] });
   });
 
@@ -327,10 +330,10 @@ describe('caret relocation after ops', () => {
     state = applyOp(state, { op: 'insert', node: num(9), at: { at: 'row', path: [], index: 1 } });
     expect(state.caret).toEqual({ kind: 'row', path: [], index: 2 });
 
-    // a node caret on the shifted arg moves with it
-    state = applyOp(state, { op: 'moveCaret', to: { kind: 'node', path: [2] } });
-    state = applyOp(state, { op: 'insert', node: num(8), at: { at: 'row', path: [], index: 2 } });
-    expect(state.caret).toEqual({ kind: 'node', path: [3] });
+    // a node caret on the shifted cell moves with it
+    state = applyOp(state, { op: 'moveCaret', to: { kind: 'node', path: [3] } });
+    state = applyOp(state, { op: 'insert', node: num(8), at: { at: 'row', path: [], index: 3 } });
+    expect(state.caret).toEqual({ kind: 'node', path: [4] });
   });
 
   it('row delete: coordinates after the removal index shift left; positions at it stay', () => {
@@ -340,12 +343,12 @@ describe('caret relocation after ops', () => {
     expect(state.caret).toEqual({ kind: 'row', path: [], index: 1 });
   });
 
-  it('row delete: a caret inside the removed arg falls back to the seam', () => {
+  it('row delete: a caret inside the removed cell falls back to the seam', () => {
     let state = initSession(SEEDS.chain);
     state = applyOp(state, { op: 'moveCaret', to: { kind: 'node', path: [1] } });
     state = applyOp(state, { op: 'deleteAt', at: { at: 'row', path: [], index: 1 } });
     expect(state.caret).toEqual({ kind: 'row', path: [], index: 1 });
-    // seam at the end stays in range when the last arg was removed
+    // seam at the end stays in range when the last cell was removed
     state = applyOp(state, { op: 'moveCaret', to: { kind: 'row', path: [], index: 1 } });
     state = applyOp(state, { op: 'deleteAt', at: { at: 'row', path: [], index: 1 } });
     expect(state.caret).toEqual({ kind: 'row', path: [], index: 1 });
@@ -353,7 +356,7 @@ describe('caret relocation after ops', () => {
 
   it('slot delete: a caret inside the removed subtree falls back to the now-empty slot', () => {
     let state = initSession(SEEDS.canonical);
-    state = applyOp(state, { op: 'moveCaret', to: { kind: 'node', path: ['num', 'child', 0] } });
+    state = applyOp(state, { op: 'moveCaret', to: { kind: 'node', path: ['num', 0] } });
     state = applyOp(state, { op: 'deleteAt', at: { at: 'slot', path: [], slot: 'num' } });
     expect(state.caret).toEqual({ kind: 'slot', path: [], slot: 'num' });
   });
@@ -372,13 +375,13 @@ describe('caret relocation after ops', () => {
     expect(state.caret).toEqual({ kind: 'node', path: [] });
   });
 
-  it('a caret on a null args entry (empty row slot) survives row splices around it', () => {
-    let state = initSession(SEEDS.addWithGap); // op add [a, null]
+  it('a caret on a null args entry (empty fn row slot) survives row splices around it', () => {
+    let state = initSession(SEEDS.fnWithGap); // fn f [a, null]
     state = applyOp(state, { op: 'moveCaret', to: { kind: 'row', path: [], index: 1 } });
     state = applyOp(state, { op: 'insert', node: num(2), at: { at: 'row', path: [], index: 0 } });
     expect(state.caret).toEqual({ kind: 'row', path: [], index: 2 });
     expect(JSON.stringify(envelopeOf(state))).toBe(
-      '{"v":1,"root":{"type":"op","op":"add","args":[{"type":"num","value":2},{"type":"sym","name":"a"},null]}}',
+      '{"v":2,"root":{"type":"fn","name":"f","args":[{"type":"num","value":2},{"type":"sym","name":"a"},null]}}',
     );
   });
 });
@@ -420,10 +423,10 @@ describe('invalid ops throw typed errors and change nothing', () => {
     );
   });
 
-  it('deleteAt at a null args entry', () => {
+  it('deleteAt on an empty structure slot (the v1 null args entry analog)', () => {
     expectEngineError(
       initSession(SEEDS.powWithGap),
-      { op: 'deleteAt', at: { at: 'row', path: [], index: 1 } },
+      { op: 'deleteAt', at: { at: 'slot', path: [], slot: 'exp' } },
       'slot-empty',
     );
   });
@@ -434,8 +437,8 @@ describe('invalid ops throw typed errors and change nothing', () => {
 
   it('row insert past the end', () => {
     expectEngineError(
-      initSession(SEEDS.chain),
-      { op: 'insert', node: num(1), at: { at: 'row', path: [], index: 4 } },
+      initSession(SEEDS.chain), // 5 cells: valid indices 0..5
+      { op: 'insert', node: num(1), at: { at: 'row', path: [], index: 6 } },
       'index-out-of-range',
     );
   });
@@ -443,7 +446,7 @@ describe('invalid ops throw typed errors and change nothing', () => {
   it('row delete out of range', () => {
     expectEngineError(
       initSession(SEEDS.chain),
-      { op: 'deleteAt', at: { at: 'row', path: [], index: 3 } },
+      { op: 'deleteAt', at: { at: 'row', path: [], index: 5 } },
       'index-out-of-range',
     );
   });
@@ -491,15 +494,48 @@ describe('contract violations propagate from fromJSON', () => {
     expectValidationError(initSession(), { op: 'insert', node: { type: 'bogus' } as unknown as NodeJson, at: { at: 'root' } });
   });
 
-  it('rejects the arity violations the contract forbids (op pow 3 args, unary 2 args)', () => {
+  it('rejects the cell-shape violations the v2 contract forbids (null expr cell, nested expr cell, bare glyph, illegal sym name)', () => {
     expectValidationError(
-      initSession(SEEDS.pow2),
-      { op: 'insert', node: num(7), at: { at: 'row', path: [], index: 1 } },
+      initSession(),
+      { op: 'insert', node: { type: 'expr', cells: [num(1), null] } as unknown as NodeJson, at: { at: 'root' } },
     );
     expectValidationError(
-      initSession(SEEDS.unary),
-      { op: 'insert', node: num(7), at: { at: 'row', path: [], index: 0 } },
+      initSession(),
+      { op: 'insert', node: { type: 'expr', cells: [expr(num(1))] } as unknown as NodeJson, at: { at: 'root' } },
     );
+    expectValidationError(
+      initSession(),
+      { op: 'insert', node: glyph('+'), at: { at: 'root' } },
+    );
+    expectValidationError(
+      initSession(),
+      { op: 'insert', node: expr({ type: 'sym', name: '1x' }), at: { at: 'root' } },
+    );
+  });
+
+  it('rejects an unfenced multi-unit pow base (ruling 8) at the fromJSON boundary', () => {
+    expect(() =>
+      initSession({ v: 2, root: { type: 'pow', base: expr(num(1), glyph('+'), num(2)), exp: num(3) } }),
+    ).toThrowError(ValidationError);
+  });
+
+  it('the reducer pow-base backstop rejects the same shape as a typed contract-rejected no-op', () => {
+    const state = initSession();
+    const tree = JSON.stringify(envelopeOf(state));
+    let caught: unknown;
+    try {
+      applyOp(state, {
+        op: 'insert',
+        node: { type: 'pow', base: expr(num(1), glyph('+'), num(2)), exp: num(3) },
+        at: { at: 'root' },
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(EngineError);
+    expect((caught as EngineError).code).toBe('contract-rejected');
+    expect(JSON.stringify(envelopeOf(state))).toBe(tree);
+    expect(state.log.length).toBe(0);
   });
 
   it('rejects a unit outside the session vocabulary', () => {
@@ -512,17 +548,17 @@ describe('contract violations propagate from fromJSON', () => {
 
   it('accepts the same unit under the session vocabulary passed at init', () => {
     const vocabulary: StaticVocabulary = { constants: [], units: ['flurbx'], functions: [] };
-    let state = initSession({ v: 1, root: null }, vocabulary);
+    let state = initSession({ v: 2, root: null }, vocabulary);
     state = applyOp(state, {
       op: 'insert',
       node: { type: 'unit', value: num(1), unit: 'flurbx' },
       at: { at: 'root' },
     });
     expect(JSON.stringify(envelopeOf(state))).toBe(
-      '{"v":1,"root":{"type":"unit","value":{"type":"num","value":1},"unit":"flurbx"}}',
+      '{"v":2,"root":{"type":"unit","value":{"type":"num","value":1},"unit":"flurbx"}}',
     );
     state = undo(state);
-    expect(JSON.stringify(envelopeOf(state))).toBe('{"v":1,"root":null}');
+    expect(JSON.stringify(envelopeOf(state))).toBe('{"v":2,"root":null}');
   });
 });
 

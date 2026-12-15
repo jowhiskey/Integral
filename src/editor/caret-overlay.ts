@@ -36,9 +36,9 @@
 //                    (OA-unit-seam-paint, I-22).
 
 import type { Envelope, NodeJson } from '../ast/json.js';
+import { exprSeamIndicesJson } from '../ast/validation.js';
 
 import { isRowNode, nodeAt, rowArgs, tokenText, type Caret, type Path } from '../engine/caret.js';
-import { isImplicitRow, pairLegalJson } from '../engine/internal.js';
 
 import { caretKey, pathKey, type RenderedMath } from './mathml-dom.js';
 
@@ -119,7 +119,7 @@ export function seamAnchorSpec(env: Envelope, caret: Caret, registry: NavRegistr
     // edge) — never the following cell's full extent (a caret as tall as the
     // fraction while standing LEFT of it at the flank's x is the ruled-out
     // shape).
-    if (caret.index > 0 && ((row.type === 'op' && (row as { implicit?: boolean }).implicit !== true) || row.type === 'fn')) {
+    if (caret.index > 0 && row.type === 'fn') {
       return { kind: 'separator', rowPath: caret.path, index: caret.index };
     }
     return { kind: 'element', path: [...caret.path, caret.index] }; // the row start: the current element (the offset-0-of-current exception)
@@ -184,9 +184,16 @@ function unitSeamMidX(rendered: RenderedMath, unitPath: Path): number | null {
   return (valueRect.right + labelRect.left) / 2;
 }
 
-/** OA-seam-family (1): the gap a caret stands at when it is a legal implicit
- *  pair's seam or one of its edge twins — the right cell's offset 0, the
- *  left cell's in-token end, or the row gap of a container right cell.
+/** A legal juxtaposition pair of expr cells (2026-12-15 rework): no illegal
+ *  seam between the two — the gate's own pairwise check (exprSeamIndicesJson)
+ *  run on the two-cell row. */
+function pairLegal(l: NodeJson, r: NodeJson): boolean {
+  return exprSeamIndicesJson([l, r]).length === 0;
+}
+
+/** OA-seam-family (1): the gap a caret stands at when it is a legal expr
+ *  juxtaposition's seam or one of its edge twins — the right cell's offset 0,
+ *  the left cell's in-token end, or the row gap between the two cells.
  *  Null otherwise (illegal splits keep both edge stations — no midway
  *  paint there; the wide red gap separates them). */
 function pairSeamGap(env: Envelope, caret: Caret): { readonly rowPath: Path; readonly i: number } | null {
@@ -194,20 +201,20 @@ function pairSeamGap(env: Envelope, caret: Caret): { readonly rowPath: Path; rea
     const ref = refOfPath(caret.path);
     if (ref.at !== 'cell') return null;
     const row = nodeAt(env, ref.path);
-    if (row === null || !isImplicitRow(row)) return null;
+    if (row === null || row.type !== 'expr') return null;
     const args = rowArgs(row);
     const node = nodeAt(env, caret.path);
     if (node === null) return null;
     const len = tokenText(node).length;
     if (
       caret.index === 0 && ref.index > 0 && args[ref.index - 1] !== null &&
-      pairLegalJson(args[ref.index - 1] as NodeJson, node)
+      pairLegal(args[ref.index - 1] as NodeJson, node)
     ) {
       return { rowPath: ref.path, i: ref.index };
     }
     if (
       caret.index === len && ref.index + 1 < args.length && args[ref.index + 1] !== null &&
-      pairLegalJson(node, args[ref.index + 1] as NodeJson)
+      pairLegal(node, args[ref.index + 1] as NodeJson)
     ) {
       return { rowPath: ref.path, i: ref.index + 1 };
     }
@@ -215,12 +222,12 @@ function pairSeamGap(env: Envelope, caret: Caret): { readonly rowPath: Path; rea
   }
   if (caret.kind === 'row') {
     const row = nodeAt(env, caret.path);
-    if (row === null || !isImplicitRow(row)) return null;
+    if (row === null || row.type !== 'expr') return null;
     const args = rowArgs(row);
     if (
       caret.index > 0 && caret.index < args.length &&
       args[caret.index - 1] !== null && args[caret.index] !== null &&
-      pairLegalJson(args[caret.index - 1] as NodeJson, args[caret.index] as NodeJson)
+      pairLegal(args[caret.index - 1] as NodeJson, args[caret.index] as NodeJson)
     ) {
       return { rowPath: caret.path, i: caret.index };
     }

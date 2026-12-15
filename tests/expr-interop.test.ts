@@ -9,9 +9,9 @@
 // `)` completes an open fn ancestor before splicing a glyph; a comma splits a
 // direct fn-arg expr into two expr args; typing into an empty slot/arg inside
 // an expr subtree wraps the content in an expr; insertRoot/insertSubscript
-// take expr runs/cells. assignLhsName unwraps a single-cell expr. v1 surfaces
-// outside exprs are untouched (pinned). Every state is pinned fromJSON-legal
-// with a resolving caret.
+// take expr runs/cells. assignLhsName unwraps a single-cell expr. Slots
+// universally hold exprs — a slot outside any expr subtree wraps on typing
+// too. Every state is pinned fromJSON-legal with a resolving caret.
 
 import { describe, expect, it } from 'vitest';
 
@@ -53,10 +53,10 @@ const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', v
 const sub = (base: string, s: string): NodeJson => ({ type: 'sub', base, sub: s });
 const rootn = (radicand: NodeJson | null): NodeJson => ({ type: 'root', radicand });
 const assign = (lhs: NodeJson | null, rhs: NodeJson | null): NodeJson => ({ type: 'assign', lhs, rhs });
-const env = (root: NodeJson | null): Envelope => ({ v: 1, root });
+const env = (root: NodeJson | null): Envelope => ({ v: 2, root });
 
 const wrap = (x: unknown): unknown =>
-  x !== null && typeof x === 'object' && !Array.isArray(x) && (x as { v?: unknown }).v === 1 ? x : { v: 1, root: x };
+  x !== null && typeof x === 'object' && !Array.isArray(x) && (x as { v?: unknown }).v === 2 ? x : { v: 2, root: x };
 const at = (seed: unknown, caret: Caret): EditingState => ({ ...initSession(wrap(seed)), caret });
 
 const row = (path: readonly (number | string)[], index: number): Caret => ({ kind: 'row', path, index });
@@ -86,7 +86,7 @@ describe('chunk 5 — structure keys (/ ^) inside an expr', () => {
     expect(cellsOf(s1)).toEqual([num(2), glyph('+'), frac(expr(num(3)), null)]);
     expect(s1.caret).toEqual(slotc([2], 'den'));
   });
-  it('seam after an operator glyph grabs the operand across the glyph (v1 seam reading)', () => {
+  it('seam after an operator glyph grabs the operand across the glyph', () => {
     const s1 = typeToken(at(expr(num(2), glyph('+'), num(3)), row([], 2)), { t: 'divide' });
     legal(s1);
     expect(cellsOf(s1)).toEqual([frac(expr(num(2)), null), glyph('+'), num(3)]);
@@ -271,19 +271,17 @@ describe('chunk 5 — void slots inside an expr subtree fill with exprs (slots h
     expect(cellsOf(s1)).toEqual([frac(expr(sym('a')), expr(glyph('+')))]);
     expect(s1.caret).toEqual(row([0, 'den'], 1));
   });
-  it('chunk 6 rewire: a v1 slot OUTSIDE any expr subtree now wraps too (slots universally hold exprs); only a v1 op-row pending cell keeps the bare fill', () => {
+  it('chunk 6 rewire: a slot OUTSIDE any expr subtree wraps too (slots universally hold exprs)', () => {
     const s0 = at(frac(num(1), null), slotc([], 'den'));
     const s1 = typeToken(s0, digit(5));
     legal(s1);
     expect(rootOf(s1)).toEqual(frac(num(1), expr(num(5))));
     expect(s1.caret).toEqual(token(['den', 0], 1));
-    // the exception: a pending null cell of a v1 op row is the glyph's
-    // pending operand — typing fills it bare, no expr wrap
-    const v0 = at({ type: 'op', op: 'add', args: [num(1), null] } as NodeJson, row([], 1));
-    const v1 = typeToken(v0, digit(5));
-    legal(v1);
-    expect(rootOf(v1)).toEqual({ type: 'op', op: 'add', args: [num(1), num(5)] });
-    expect(v1.caret).toEqual(token([1], 1));
+    // a pending fn arg outside any expr wraps the same way
+    const s2 = typeToken(at(fn('f', null), row([], 0)), letter('x'));
+    legal(s2);
+    expect(rootOf(s2)).toEqual(fn('f', expr(sym('x'))));
+    expect(s2.caret).toEqual(token([0, 0], 1));
   });
   it('typing into a pending fn arg cell inside an expr wraps it in an expr', () => {
     const s0 = at(expr(fn('f', null)), row([0], 0));

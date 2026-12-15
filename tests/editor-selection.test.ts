@@ -21,7 +21,9 @@ afterEach(() => vi.restoreAllMocks());
 
 const num = (value: number) => ({ type: 'num', value }) as const;
 const sym = (name: string) => ({ type: 'sym', name }) as const;
+const glyph = (g: string) => ({ type: 'glyph', glyph: g }) as const;
 const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
+const frac = (n: unknown, d: unknown) => ({ type: 'frac', num: n, den: d }) as const;
 const j = (x: unknown): string => JSON.stringify(x);
 
 const nod = (path: Path, side?: 'left' | 'right'): Caret => ({ kind: 'node', path, side });
@@ -29,11 +31,11 @@ const rowc = (path: Path, index: number): Caret => ({ kind: 'row', path, index }
 const sl = (path: Path, slot: SlotName): Caret => ({ kind: 'slot', path, slot });
 const tok = (path: Path, index: number): Caret => ({ kind: 'token', path, index });
 
-const EMPTY = { v: 1, root: null };
-const SEED_A = { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b')] } };
-const SEED_B = { v: 1, root: { type: 'frac', num: num(1), den: num(2) } };
-const SEED_PEND = { v: 1, root: { type: 'frac', num: num(1), den: null } };
-const NUM12 = { v: 1, root: num(12) };
+const EMPTY = { v: 2, root: null };
+const SEED_A = { v: 2, root: expr(sym('a'), glyph('+'), sym('b')) };
+const SEED_B = { v: 2, root: frac(num(1), num(2)) };
+const SEED_PEND = { v: 2, root: frac(num(1), null) };
+const NUM12 = { v: 2, root: num(12) };
 
 function make(
   envelope: unknown,
@@ -69,7 +71,7 @@ describe('getSelectionState / setSelectionState — round-trip and snapshot deco
     expect(j(JSON.parse(j(snap)))).toBe(j(snap)); // plain JSON data
     // later movement does not mutate a snapshot already taken
     controller.placeCaret(rowc([], 0));
-    expect(j(snap)).toBe(j(tok([1], 1))); // the SEED_A mount caret (row end = last token's in-token end)
+    expect(j(snap)).toBe(j(tok([2], 1))); // the SEED_A mount caret (row end = last cell's in-token end; cell 1 is the + glyph)
     expect(j(controller.getState().caret)).toBe(j(rowc([], 0)));
   });
 
@@ -163,7 +165,7 @@ describe('reset(envelope, selection?) — the selection restores into the reseed
       controller.reset(envelope, sel);
       expect(controller.getState().caret, j(sel)).toEqual(sel); // placed exactly
       expect(controller.getSelectionState(), j(sel)).toEqual(sel);
-      expect(j(controller.getEnvelope())).toBe(j({ v: 1, root: (envelope as { root: unknown }).root }));
+      expect(j(controller.getEnvelope())).toBe(j({ v: 2, root: (envelope as { root: unknown }).root }));
       expect(controller.getState().log).toEqual([]); // fresh session: nothing to undo
       expect(controller.getState().redo).toEqual([]);
     }
@@ -173,7 +175,7 @@ describe('reset(envelope, selection?) — the selection restores into the reseed
   it('omitted selection keeps the mount-equivalent initial caret of the new document (unchanged behavior)', () => {
     const { controller } = make(NUM12);
     controller.reset(SEED_A);
-    expect(controller.getState().caret).toEqual(tok([1], 1));
+    expect(controller.getState().caret).toEqual(tok([2], 1));
     expect(controller.getState().caret).toEqual(make(SEED_A).controller.getState().caret); // identical to a fresh mount
     controller.reset(SEED_PEND);
     expect(controller.getState().caret).toEqual(sl([], 'den'));
@@ -189,7 +191,7 @@ describe('reset(envelope, selection?) — the selection restores into the reseed
     const envBefore = j(controller.getEnvelope());
     const bad: [string, SelectionState][] = [
       ['empty on a non-empty document', { kind: 'empty' }],
-      // valid in the live tree (add[a,b,7] — index 3 = row end), unresolvable in the frac target
+      // valid in the live tree (expr[a,+,7,b] — index 3 = before b), unresolvable in the frac target
       ['row caret valid live, not in the new document', rowc([], 3)],
       ['garbage', 42 as never],
     ];
@@ -202,7 +204,7 @@ describe('reset(envelope, selection?) — the selection restores into the reseed
       expect(controller.getState().log.length, label).toBe(1);
     }
     // the envelope gate still fires first: a bad envelope + a valid selection rejects as ValidationError
-    const e2 = catchErr(() => controller.reset({ v: 2, root: null }, rowc([], 0)));
+    const e2 = catchErr(() => controller.reset({ v: 1, root: null }, rowc([], 0)));
     expect(e2).toBeInstanceOf(ValidationError);
     expect(controller.getState()).toBe(stateBefore);
     // a valid reset with a valid selection still lands afterwards
@@ -229,15 +231,13 @@ describe('reset(envelope, selection?) — the selection restores into the reseed
     expect(j(b.controller.getEnvelope().root)).toBe(j(num(132)));
     expect(b.controller.getState().caret).toEqual(tok([], 2));
 
-    // row restore: reset(SEED_A, row offset 0) — "5" inserts at the caret, caret follows the inserted token
+    // row restore: reset(SEED_A, row offset 0) — "5" splices a fresh num cell at the caret (plain juxtaposition, no implicit op row), caret follows the inserted token
     const c = make(NUM12);
     c.controller.reset(SEED_A, rowc([], 0));
     c.container.focus();
     press(c.container, '5');
-    expect(j(c.controller.getEnvelope().root)).toBe(
-      j({ type: 'op', op: 'add', args: [{ type: 'op', op: 'multiply', args: [num(5), sym('a')], implicit: true }, sym('b')] }),
-    );
-    expect(c.controller.getState().caret).toEqual(tok([0, 0], 1));
+    expect(j(c.controller.getEnvelope().root)).toBe(j(expr(num(5), sym('a'), glyph('+'), sym('b'))));
+    expect(c.controller.getState().caret).toEqual(tok([0], 1));
   });
 });
 
@@ -248,9 +248,9 @@ describe('undo/redo carry the selection (controller level)', () => {
     const before = controller.getSelectionState();
     expect(j(before)).toBe(j(rowc([], 0)));
     container.focus();
-    press(container, '5'); // inserts at the caret (the juxtaposition forms an implicit multiply)
+    press(container, '5'); // splices a fresh num cell at the caret (juxtaposition is plain adjacency)
     const after = controller.getSelectionState();
-    expect(j(after)).toBe(j(tok([0, 0], 1)));
+    expect(j(after)).toBe(j(tok([0], 1)));
     expect(j(after)).not.toBe(j(before));
 
     controller.undo();
@@ -260,10 +260,8 @@ describe('undo/redo carry the selection (controller level)', () => {
 
     controller.redo();
     expect(controller.getSelectionState()).toEqual(after); // redo replays the post-edit selection byte-exactly
-    expect(j(controller.getSelectionState())).toBe(j(tok([0, 0], 1)));
-    expect(j(controller.getEnvelope().root)).toBe(
-      j({ type: 'op', op: 'add', args: [{ type: 'op', op: 'multiply', args: [num(5), sym('a')], implicit: true }, sym('b')] }),
-    );
+    expect(j(controller.getSelectionState())).toBe(j(tok([0], 1)));
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(5), sym('a'), glyph('+'), sym('b'))));
   });
 
   it('the empty-formula selection round-trips through undo/redo', () => {
@@ -313,7 +311,7 @@ describe('undo/redo carry the selection (controller level)', () => {
 
     // the outer-layer seam: reseed a stored envelope together with its stored selection
     controller.reset(beforeEnv, beforeSel);
-    expect(j(controller.getEnvelope())).toBe(j({ v: 1, root: expr(num(5)) }));
+    expect(j(controller.getEnvelope())).toBe(j({ v: 2, root: expr(num(5)) }));
     expect(j(controller.getSelectionState())).toBe(j(beforeSel)); // caret exactly where it was
     expect(controller.getState().log).toEqual([]); // fresh session — the reset is not undoable
     expect(controller.getState().redo).toEqual([]);

@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   AssignNode,
+  ExprNode,
   FractionNode,
   FunctionNode,
-  GroupNode,
+  GlyphNode,
   MathNode,
   NumberNode,
-  OperatorNode,
   PowerNode,
   RootNode,
   SubscriptNode,
@@ -15,35 +15,43 @@ import {
   isEvaluable,
 } from '../src/ast/index.js';
 
-describe('isEvaluable — all slots filled, no dangling operators', () => {
+describe('isEvaluable — all slots filled, no dangling glyphs, no illegal seams', () => {
   it('accepts complete trees of every node type', () => {
     const evaluable: [string, MathNode][] = [
       ['num', new NumberNode(5)],
       ['sym', new SymbolNode('x')],
-      ['op binary', new OperatorNode('add', [new NumberNode(1), new NumberNode(2)])],
-      ['op n-ary', new OperatorNode('add', [new SymbolNode('a'), new SymbolNode('b'), new SymbolNode('c')])],
-      ['op unary', new OperatorNode('unaryMinus', [new NumberNode(5)])],
+      ['expr binary', new ExprNode([new NumberNode(1), new GlyphNode('+'), new NumberNode(2)])],
+      ['expr n-ary', new ExprNode([new SymbolNode('a'), new GlyphNode('+'), new SymbolNode('b'), new GlyphNode('+'), new SymbolNode('c')])],
+      ['expr unary', new ExprNode([new GlyphNode('-'), new NumberNode(5)])],
+      ['expr with a structure cell', new ExprNode([new NumberNode(2), new GlyphNode('+'), new FractionNode(new NumberNode(1), new NumberNode(2))])],
+      ['expr paren span', new ExprNode([new GlyphNode('('), new NumberNode(5), new GlyphNode('+'), new NumberNode(3), new GlyphNode(')')])],
       ['fn', new FunctionNode('sqrt', [new NumberNode(16)])],
-      ['group', new GroupNode(new NumberNode(5))],
       ['frac', new FractionNode(new NumberNode(1), new NumberNode(2))],
       ['pow', new PowerNode(new NumberNode(2), new NumberNode(3))],
+      ['pow with an expr exponent', new PowerNode(new NumberNode(2), new ExprNode([new NumberNode(3), new GlyphNode('+'), new NumberNode(4)]))],
       ['root square', new RootNode(new NumberNode(16))],
       ['root nth', new RootNode(new NumberNode(16), new NumberNode(3))],
       ['sub', new SubscriptNode('x', 'max')],
       ['unit', new UnitNode(new NumberNode(50), 'mm')],
       [
         'composite (5+3)*2',
-        new OperatorNode('multiply', [
-          new GroupNode(new OperatorNode('add', [new NumberNode(5), new NumberNode(3)])),
+        new ExprNode([
+          new GlyphNode('('),
+          new NumberNode(5),
+          new GlyphNode('+'),
+          new NumberNode(3),
+          new GlyphNode(')'),
+          new GlyphNode('*'),
           new NumberNode(2),
         ]),
       ],
       [
-        'composite 2 * (50 mm)',
-        new OperatorNode('multiply', [new NumberNode(2), new GroupNode(new UnitNode(new NumberNode(50), 'mm'))]),
+        'composite 2 * 50 mm (unit cell in the row)',
+        new ExprNode([new NumberNode(2), new GlyphNode('*'), new UnitNode(new NumberNode(50), 'mm')]),
       ],
       ['assign, bare sym lhs', new AssignNode(new SymbolNode('x'), new NumberNode(5))],
       ['assign, sub lhs (OA-sub-lhs)', new AssignNode(new SubscriptNode('x', 'max'), new NumberNode(5))],
+      ['assign, expr-wrapped single-cell lhs', new AssignNode(new ExprNode([new SymbolNode('x')]), new ExprNode([new NumberNode(5), new GlyphNode('+'), new NumberNode(3)]))],
     ];
     for (const [label, ast] of evaluable) {
       expect(isEvaluable(ast), label).toBe(true);
@@ -54,32 +62,40 @@ describe('isEvaluable — all slots filled, no dangling operators', () => {
     const notEvaluable: [string, MathNode | null][] = [
       ['null', null],
       ['empty sym name', new SymbolNode('')],
-      ['dangling op 5+', new OperatorNode('add', [new NumberNode(5), null])],
-      ['dangling op, single arg', new OperatorNode('add', [new NumberNode(5)])],
-      ['empty op name', new OperatorNode('', [new NumberNode(1), new NumberNode(2)])],
-      ['unknown op', new OperatorNode('bogus', [new NumberNode(1), new NumberNode(2)])],
-      ['unary with two args', new OperatorNode('unaryMinus', [new NumberNode(1), new NumberNode(2)])],
+      ['glyph alone (never a value by itself)', new GlyphNode('+')],
+      ['empty expr (no cells)', new ExprNode([])],
+      ['dangling glyph 5+', new ExprNode([new NumberNode(5), new GlyphNode('+')])],
+      ['dangling close paren (parses no)', new ExprNode([new NumberNode(2), new GlyphNode('+'), new NumberNode(3), new GlyphNode(')')])],
+      ['illegal seam [5, 3]', new ExprNode([new NumberNode(5), new NumberNode(3)])],
+      ['illegal seam [a, b]', new ExprNode([new SymbolNode('a'), new SymbolNode('b')])],
       ['empty fn name', new FunctionNode('', [])],
       ['fn with empty slot', new FunctionNode('sqrt', [null])],
-      ['empty group', new GroupNode(null)],
+      ['fn with close: false', new FunctionNode('sqrt', [new NumberNode(16)], false)],
       ['frac with empty den', new FractionNode(new NumberNode(1), null)],
       ['pow with empty exp', new PowerNode(new NumberNode(2), null)],
       ['root with empty radicand', new RootNode(null)],
       ['root with incomplete index', new RootNode(new NumberNode(16), new SymbolNode(''))],
+      ['mroot with an empty index slot', new RootNode(new NumberNode(16), null, true)],
       ['empty sub label', new SubscriptNode('x', '')],
       ['empty unit name', new UnitNode(new NumberNode(5), '')],
       ['unit with empty value', new UnitNode(null, 'mm')],
-      ['nested incomplete', new OperatorNode('add', [new NumberNode(1), new FractionNode(null, null)])],
+      ['nested incomplete', new ExprNode([new NumberNode(1), new GlyphNode('+'), new FractionNode(null, null)])],
       ['assign, number lhs', new AssignNode(new NumberNode(5), new NumberNode(3))],
       ['assign, empty-name sym lhs', new AssignNode(new SymbolNode(''), new NumberNode(3))],
       ['assign, empty-part sub lhs', new AssignNode(new SubscriptNode('x', ''), new NumberNode(3))],
       ['assign, hostile-label sub lhs', new AssignNode(new SubscriptNode('a+b', 'c'), new NumberNode(3))],
+      ['assign, multi-cell expr lhs (no name channel)', new AssignNode(new ExprNode([new SymbolNode('x'), new GlyphNode('+'), new SymbolNode('y')]), new NumberNode(3))],
       ['assign, incomplete rhs', new AssignNode(new SymbolNode('x'), null)],
-      ['assign nested in a slot (root-only)', new OperatorNode('add', [new AssignNode(new SubscriptNode('x', 'max'), new NumberNode(1)), new NumberNode(2)])],
+      ['assign nested in a slot (root-only)', new ExprNode([new AssignNode(new SubscriptNode('x', 'max'), new NumberNode(1)), new GlyphNode('+'), new NumberNode(2)])],
     ];
     for (const [label, ast] of notEvaluable) {
       expect(isEvaluable(ast), label).toBe(false);
     }
+  });
+
+  it('a legal juxtaposition (num before sym, structure before sym) is NOT a seam and stays evaluable', () => {
+    expect(isEvaluable(new ExprNode([new NumberNode(5), new SymbolNode('x')]))).toBe(true); // 5x — legal pair, no marker
+    expect(isEvaluable(new ExprNode([new FractionNode(new NumberNode(1), new NumberNode(2)), new SymbolNode('x')]))).toBe(true);
   });
 });
 

@@ -16,7 +16,7 @@
 import type { Envelope, NodeJson } from '../ast/json.js';
 import type { MathNode } from '../ast/nodes.js';
 import { fromJSON, toJSON } from '../ast/serialize.js';
-import { unfencedOperandViolation } from '../ast/validation.js';
+import { powBaseViolation } from '../ast/validation.js';
 import type { StaticVocabulary } from '../ast/vocabulary.js';
 import {
   adjustRowCaret,
@@ -38,7 +38,7 @@ import {
 } from './caret.js';
 import { EngineError } from './errors.js';
 import { cloneEnvelope, samePath } from './internal.js';
-import { NAV_PROFILES, entryStation, rowEndStation, resolveMove, type NavDir } from './nav.js';
+import { NAV_PROFILES, entryStation, resolveMove, type NavDir } from './nav.js';
 
 /** Where an op acts — always an explicit path, never a policy decision.
  *
@@ -157,7 +157,7 @@ export interface EditingState {
   readonly vocabulary?: StaticVocabulary;
 }
 
-const EMPTY_ENVELOPE: Envelope = { v: 1, root: null };
+const EMPTY_ENVELOPE: Envelope = { v: 2, root: null };
 
 /**
  * Open an editing session. `envelope` is validated through fromJSON (typed
@@ -189,11 +189,9 @@ export function initSession(envelope?: unknown, vocabulary?: StaticVocabulary): 
   }
   const t = (env.root as NodeJson).type;
   const caret: Caret =
-    t === 'group' || t === 'fn' || t === 'frac' || t === 'pow' || t === 'root'
+    t === 'fn' || t === 'frac' || t === 'pow' || t === 'root'
       ? { kind: 'node', path: [], side: 'right' }
-      : t === 'op'
-        ? (rowEndStation(env, [], 'right', NAV_PROFILES) ?? { kind: 'node', path: [] })
-        : (entryStation(env, [], 'right', NAV_PROFILES) ?? { kind: 'node', path: [] });
+      : (entryStation(env, [], 'right', NAV_PROFILES) ?? { kind: 'node', path: [] });
   return { root, caret, log: [], redo: [], vocabulary };
 }
 
@@ -370,14 +368,15 @@ function applyMutatingRaw<T extends InsertOp | DeleteAtOp | PlaceOp>(
   const before = toJSON(state.root);
   const env = cloneEnvelope(before);
   transform(env, op);
-  // Operand hard-rule backstop (2026-12-13): no op may produce an unfenced
-  // multi-node pow base / multiply operand — the same predicate the fromJSON
-  // boundary enforces on untrusted input. A violation is a typed rejection:
-  // the state is unchanged and nothing is logged (the controller treats it as
-  // a defined no-op), so no caret path can ever sneak the cheat shape in.
-  const operandViolation = unfencedOperandViolation(env.root, 'root');
-  if (operandViolation !== null) {
-    throw new EngineError('contract-rejected', `applyOps: the op would produce ${operandViolation}`);
+  // Pow-base backstop (2026-12-15 rework, ruling 8): no op may produce an
+  // unfenced multi-unit expr as a pow base or a valued unit as a base — the
+  // same predicate the fromJSON boundary enforces on untrusted input. A
+  // violation is a typed rejection: the state is unchanged and nothing is
+  // logged (the controller treats it as a defined no-op), so no caret path can
+  // ever sneak the unfenced shape in.
+  const baseViolation = powBaseViolation(env.root, 'root');
+  if (baseViolation !== null) {
+    throw new EngineError('contract-rejected', `applyOps: the op would produce ${baseViolation}`);
   }
   const root = fromJSON(env, state.vocabulary);
   const caret = relocateCaret(state.caret, op, env, before);

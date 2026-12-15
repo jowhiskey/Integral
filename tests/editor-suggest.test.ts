@@ -47,11 +47,11 @@ function press(container: HTMLElement, key: string): KeyboardEvent {
 const visible = (el: HTMLElement): boolean => el.style.display !== 'none';
 
 describe('suggestionPrefix (pure)', () => {
-  const env = fromJSON({ v: 1, root: { type: 'op', op: 'add', args: [sym('mm'), sym('b')] } })!;
-  const envOf = (root: unknown) => ({ v: 1, root: root as never });
+  const env = fromJSON({ v: 2, root: expr(sym('mm'), sym('b')) })!;
+  const envOf = (root: unknown) => ({ v: 2, root: root as never });
 
   it('the in-token text left of a sym token caret, from MIN_PREFIX chars', () => {
-    expect(suggestionPrefix(envOf(fromJSON({ v: 1, root: sym('mm') })!), { kind: 'token', path: [], index: 2 })).toBe('mm');
+    expect(suggestionPrefix(envOf(fromJSON({ v: 2, root: sym('mm') })!), { kind: 'token', path: [], index: 2 })).toBe('mm');
     expect(suggestionPrefix(envOf(env), { kind: 'token', path: [0], index: 1 })).toBeNull(); // below MIN_PREFIX
     expect(suggestionPrefix(envOf(env), { kind: 'token', path: [0], index: 0 })).toBeNull();
     expect(MIN_PREFIX).toBe(2);
@@ -59,9 +59,9 @@ describe('suggestionPrefix (pure)', () => {
 
   it('null on non-token carets, non-sym tokens, and sub labels', () => {
     expect(suggestionPrefix(envOf(env), { kind: 'row', path: [], index: 1 })).toBeNull();
-    expect(suggestionPrefix(envOf({ v: 1, root: { type: 'num', value: 12 } }), { kind: 'token', path: [], index: 2 })).toBeNull();
+    expect(suggestionPrefix(envOf({ v: 2, root: { type: 'num', value: 12 } }), { kind: 'token', path: [], index: 2 })).toBeNull();
     expect(
-      suggestionPrefix(envOf({ v: 1, root: { type: 'sub', base: 'x', sub: 'ma' } }), { kind: 'token', path: [], index: 2, label: 'sub' }),
+      suggestionPrefix(envOf({ v: 2, root: { type: 'sub', base: 'x', sub: 'ma' } }), { kind: 'token', path: [], index: 2, label: 'sub' }),
     ).toBeNull();
   });
 });
@@ -122,7 +122,7 @@ describe('EditorController: band trigger + three-stage confirm', () => {
   });
 
   it('no band below the 2nd char; from the 2nd char the band shows; single match → Tab inserts directly (no box, no blur)', () => {
-    const { controller, container, band, box } = make({ v: 1, root: null });
+    const { controller, container, band, box } = make({ v: 2, root: null });
     press(container, 'p');
     expect(controller.suggestionOpen()).toBe(false);
     expect(visible(band)).toBe(false);
@@ -148,7 +148,7 @@ describe('EditorController: band trigger + three-stage confirm', () => {
 
   it('multiple matches: Tab opens the box, ↑↓ navigate (wrap), Tab inserts the selected match; Esc dismisses without committing', () => {
     const { controller, container, band, box } = make(
-      { v: 1, root: null },
+      { v: 2, root: null },
       { contextual: { names: ['xxa', 'xxb'] } },
     );
     press(container, 'x');
@@ -181,7 +181,7 @@ describe('EditorController: band trigger + three-stage confirm', () => {
     expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 3 });
 
     // Esc path on a fresh band (opened by typing, not by placement)
-    const c2 = make({ v: 1, root: null }, { contextual: { names: ['xxa', 'xxb'] } });
+    const c2 = make({ v: 2, root: null }, { contextual: { names: ['xxa', 'xxb'] } });
     press(c2.container, 'x');
     press(c2.container, 'x');
     expect(c2.controller.suggestionOpen()).toBe(true);
@@ -192,8 +192,8 @@ describe('EditorController: band trigger + three-stage confirm', () => {
     expect(document.activeElement).toBe(c2.container); // no commit-blur
   });
 
-  it('the guard runs BEFORE the S-051 leave-settle; a unit confirm after a number lands as a valueless unit CELL (no □), and the next leave settles the merge into unit{5, mm} — one undo unit each', () => {
-    const { controller, container } = make({ v: 1, root: null });
+  it('the guard runs BEFORE the S-051 leave-settle: opening the box settles nothing; the confirm itself merges the [num, sym] cells into unit{5, mm} in ONE op (v2 exprUnitMerge) — one undo unit walks the confirm back to the typed run', () => {
+    const { controller, container } = make({ v: 2, root: null });
     press(container, '5');
     for (const ch of 'millim') press(container, ch);
     expect(controller.suggestionOpen()).toBe(true);
@@ -203,21 +203,18 @@ describe('EditorController: band trigger + three-stage confirm', () => {
     press(container, 'ArrowUp'); // wrap to the last entry
     press(container, 'ArrowDown'); // back to 0 = the millimeter row (label "millimeter", inserts mm)
     press(container, 'Tab');
-    // the confirm replaces the sym cell with the valueless unit cell — no dangling □
-    expect(controller.getEnvelope().root).toEqual(expr(num(5), unit(null, 'mm')));
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: [1], index: 2 }); // the unit label's end
-    expect(controller.suggestionOpen()).toBe(false);
-    press(container, 'ArrowRight'); // the leave-settle collapses the [num, unit] pair
+    // v2: the confirm replaces the sym cell with the valueless unit cell AND merges
+    // the adjacent [num, unit] cells into one unit{5, mm} cell — no dangling □, one op
     expect(controller.getEnvelope().root).toEqual(expr(unit(num(5), 'mm')));
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 2 });
-    controller.undo(); // ONE undo unit removes the whole settle-merge
-    expect(controller.getEnvelope().root).toEqual(expr(num(5), unit(null, 'mm')));
-    controller.undo(); // and one more walks the confirm back to the typed run
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 2 }); // the unit label's end
+    expect(controller.suggestionOpen()).toBe(false);
+    controller.undo(); // ONE undo unit removes the whole confirm-merge
     expect(controller.getEnvelope().root).toEqual(expr(num(5), sym('millim')));
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [1], index: 6 });
   });
 
   it('fixing round 3+4: Enter with only the BAND open (box closed) IGNORES it — ordinary commit+blur, no confirm; the band dies with the commit', () => {
-    const { controller, container, band } = make({ v: 1, root: null }, { contextual: { names: ['xyVar'] } });
+    const { controller, container, band } = make({ v: 2, root: null }, { contextual: { names: ['xyVar'] } });
     press(container, 'x');
     press(container, 'y');
     expect(controller.suggestionOpen()).toBe(true);
@@ -231,7 +228,7 @@ describe('EditorController: band trigger + three-stage confirm', () => {
   });
 
   it('fixing round 4: Enter with the BOX open confirms the selected row (band-owned), Tab still confirms, Esc dismisses', () => {
-    const { controller, container, box } = make({ v: 1, root: null }, { contextual: { names: ['mya', 'myb'] } });
+    const { controller, container, box } = make({ v: 2, root: null }, { contextual: { names: ['mya', 'myb'] } });
     press(container, 'm');
     press(container, 'y');
     expect(controller.suggestionOpen()).toBe(true);
@@ -249,7 +246,7 @@ describe('EditorController: band trigger + three-stage confirm', () => {
   });
 
   it('fixing round 4: box rows preselect on actual mouse MOVEMENT only — a still mouse never overrides the keyboard selection (↑↓ win until the pointer moves again)', () => {
-    const { controller, container, box } = make({ v: 1, root: null }, { contextual: { names: ['mya', 'myb', 'myc'] } });
+    const { controller, container, box } = make({ v: 2, root: null }, { contextual: { names: ['mya', 'myb', 'myc'] } });
     press(container, 'm');
     press(container, 'y');
     press(container, 'Tab'); // box open, selected 0
@@ -279,7 +276,7 @@ describe('EditorController: band trigger + three-stage confirm', () => {
   });
 
   it('typing extends the prefix and repaints; a non-matching extension closes the band; ←/→ cancel the band and still move the caret', () => {
-    const { controller, container, band } = make({ v: 1, root: null }, { contextual: { names: ['mya', 'myab'] } });
+    const { controller, container, band } = make({ v: 2, root: null }, { contextual: { names: ['mya', 'myab'] } });
     press(container, 'm');
     press(container, 'y'); // prefix "my" — several matches, band with a count
     expect(controller.suggestionOpen()).toBe(true);
@@ -303,7 +300,7 @@ describe('EditorController: band trigger + three-stage confirm', () => {
 
 describe('insertSuggestion (engine, one op = one undo unit)', () => {
   it('replaces the token at the caret (sym → sym, caret at the new token end), one log entry', () => {
-    const state = initSession({ v: 1, root: sym('ab') });
+    const state = initSession({ v: 2, root: sym('ab') });
     const s0 = { ...state, caret: { kind: 'token', path: [], index: 2 } as never };
     const next = insertSuggestion(s0, sym('abc'), { at: 'token-end' });
     expect(next.root!.toJSON()).toEqual(sym('abc'));
@@ -312,17 +309,17 @@ describe('insertSuggestion (engine, one op = one undo unit)', () => {
   });
 
   it('inserts at non-token stations: empty root (expr-wrapped), a row seam, an after-station', () => {
-    const empty = initSession({ v: 1, root: null });
+    const empty = initSession({ v: 2, root: null });
     const frac = { type: 'frac', num: null, den: null } as const;
     const n1 = insertSuggestion(empty, frac as never, { at: 'slot', slot: 'num' });
     // chunk 6 rewire: a void root holds the suggestion wrapped in one expr, caret one step deeper
     expect(n1.root!.toJSON()).toEqual(expr(frac));
     expect(n1.caret).toEqual({ kind: 'slot', path: [0], slot: 'num' });
 
-    const row = initSession({ v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b')] } });
+    const row = initSession({ v: 2, root: expr(sym('a'), sym('b')) });
     const s1 = { ...row, caret: { kind: 'row', path: [], index: 2 } as never };
     const n2 = insertSuggestion(s1, sym('x'), { at: 'token-end' });
-    expect(n2.root!.toJSON()).toEqual({ type: 'op', op: 'add', args: [sym('a'), sym('b'), sym('x')] });
+    expect(n2.root!.toJSON()).toEqual(expr(sym('a'), sym('b'), sym('x')));
     expect(n2.caret).toEqual({ kind: 'token', path: [2], index: 1 });
     expect(n2.log.length).toBe(1);
   });
@@ -331,43 +328,35 @@ describe('insertSuggestion (engine, one op = one undo unit)', () => {
 describe('valueless unit (owner ruling 2026-12-12: dangling unit declines evaluation, a value resolves)', () => {
   it('a valueless unit validates in-vocabulary but declines evaluation; with a value the pair evaluates to a Unit', () => {
     const vocab = defaultStaticVocabulary;
+    // v2: juxtaposition is plain cell adjacency — [5mm, cm] cells of one expr
     const dangling = {
-      v: 1,
-      root: {
-        type: 'op',
-        op: 'multiply',
-        args: [{ type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' }, { type: 'unit', value: null, unit: 'cm' }],
-      },
+      v: 2,
+      root: expr({ type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' }, { type: 'unit', value: null, unit: 'cm' }),
     } as const;
     const root = fromJSON(dangling as never, vocab)!;
     expect(root).not.toBeNull(); // shape-valid, unit label in vocabulary
-    expect(isEvaluable(root)).toBe(false); // valueless cm: evaluation declined
-    expect(() => root.toMathNode()).toThrow(); // incomplete fold
+    expect(isEvaluable(root)).toBe(false); // valueless cm: evaluation declined (the structural gate)
     const valued = {
-      v: 1,
-      root: {
-        type: 'op',
-        op: 'multiply',
-        args: [{ type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' }, { type: 'unit', value: { type: 'num', value: 1 }, unit: 'cm' }],
-      },
+      v: 2,
+      root: expr({ type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' }, { type: 'unit', value: { type: 'num', value: 1 }, unit: 'cm' }),
     } as const;
     const ok = fromJSON(valued as never, vocab)!;
     expect(isEvaluable(ok)).toBe(true);
     const result = (ok.toMathNode() as unknown as { compile: () => { evaluate: () => unknown } }).compile().evaluate();
-    expect((result as { type: string }).type).toBe('Unit'); // 5 mm × 1 cm resolves to a mathjs Unit
+    expect((result as { type: string }).type).toBe('Unit'); // 5 mm · 1 cm resolves to a mathjs Unit
   });
 });
 
 describe('fixing round 2026-12-12 (owner live check): trigger provenance, keys, mouse', () => {
   it('a caret placement (mount seed or click) NEVER opens the band', () => {
-    const { controller } = make({ v: 1, root: sym('mm') });
+    const { controller } = make({ v: 2, root: sym('mm') });
     expect(controller.suggestionOpen()).toBe(false); // mount render: no band
     controller.placeCaret({ kind: 'token', path: [], index: 2 });
     expect(controller.suggestionOpen()).toBe(false); // click placement: still no band
   });
 
   it('Backspace reopens the band while the caret never left the symbol (mmy → mm)', () => {
-    const { controller, container } = make({ v: 1, root: null }, { contextual: { names: ['mmyVariable'] } });
+    const { controller, container } = make({ v: 2, root: null }, { contextual: { names: ['mmyVariable'] } });
     press(container, 'm');
     press(container, 'm');
     press(container, 'y'); // "mmy" matches mmyVariable (the unit grow reverts to a bare sym cell)
@@ -378,24 +367,24 @@ describe('fixing round 2026-12-12 (owner live check): trigger provenance, keys, 
   });
 
   it('a click away and back burns the token: Backspace no longer opens the band', () => {
-    const root = { type: 'op', op: 'add', args: [sym('mmy'), sym('b')] } as const;
-    const { controller, container } = make({ v: 1, root }, { contextual: { names: ['mmyVariable'] } });
+    const root = expr(sym('mmy'), sym('b')) as const;
+    const { controller, container } = make({ v: 2, root }, { contextual: { names: ['mmyVariable'] } });
     controller.placeCaret({ kind: 'token', path: [0], index: 3 }); // click into the symbol
     expect(controller.suggestionOpen()).toBe(false); // placement never opens
     press(container, 'z'); // edit in the symbol: "mmyz" — the band-eligible token is now [0]
-    expect(controller.getEnvelope().root).toEqual({ type: 'op', op: 'add', args: [sym('mmyz'), sym('b')] });
+    expect(controller.getEnvelope().root).toEqual(expr(sym('mmyz'), sym('b')));
     expect(controller.suggestionOpen()).toBe(false); // "mmyz" matches nothing
     controller.placeCaret({ kind: 'row', path: [], index: 1 }); // click away to the seam
     expect(controller.suggestionOpen()).toBe(false);
     controller.placeCaret({ kind: 'token', path: [0], index: 4 }); // back into the same symbol
     expect(controller.suggestionOpen()).toBe(false);
     press(container, 'Backspace'); // "mmyz" → "mmy" — the caret HAD left the symbol
-    expect(controller.getEnvelope().root).toEqual({ type: 'op', op: 'add', args: [sym('mmy'), sym('b')] });
+    expect(controller.getEnvelope().root).toEqual(expr(sym('mmy'), sym('b')));
     expect(controller.suggestionOpen()).toBe(false); // burned: "mmy" would match, but stays closed
   });
 
   it('Space cancels the band and still does its ordinary job (inside an expr the gap is the armed boundary — no cell splices, nothing logs)', () => {
-    const { controller, container, band } = make({ v: 1, root: null }, { contextual: { names: ['xyVar'] } });
+    const { controller, container, band } = make({ v: 2, root: null }, { contextual: { names: ['xyVar'] } });
     press(container, 'x');
     press(container, 'y');
     expect(controller.suggestionOpen()).toBe(true);
@@ -412,7 +401,7 @@ describe('fixing round 2026-12-12 (owner live check): trigger provenance, keys, 
 
   it('the band and box are mouse-operable: band click = Tab, hover selects a row, row click confirms it', () => {
     // single match: a band click confirms directly
-    const a = make({ v: 1, root: null });
+    const a = make({ v: 2, root: null });
     press(a.container, 'p');
     press(a.container, 'h');
     expect(a.controller.suggestionOpen()).toBe(true);
@@ -422,7 +411,7 @@ describe('fixing round 2026-12-12 (owner live check): trigger provenance, keys, 
     expect(a.controller.suggestionOpen()).toBe(false);
 
     // multiple matches: band click opens the box, hover selects, row click confirms
-    const b = make({ v: 1, root: null });
+    const b = make({ v: 2, root: null });
     for (const ch of 'millim') press(b.container, ch); // sym run — two unit rows (millimeter, millimole)
     b.band.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     expect(visible(b.box)).toBe(true);
@@ -478,7 +467,7 @@ describe('chunk 1 (2026-12-12): square/cube runs alias-match a pow-unit entry; m
   });
 
   it('Fix 3 acceptance: typing 50mm2 + Tab converts the run to mm² BEHIND the value — [50, pow(unit mm, 2)] cells, caret at the END of the msup; the digit glued into the run (no 502mm reorder)', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     press(container, '5');
     press(container, '0');
     press(container, 'm');
@@ -502,7 +491,7 @@ describe('chunk 1 (2026-12-12): square/cube runs alias-match a pow-unit entry; m
   });
 
   it('2026-12-14 testlog W51 flag seq 23 — the SETTLED path: 50mm + Backspace settles unit{50,m}; typing "2" at the label edge glues into the label (m2 is blocked as a unit → the pair 50·m2, NOT the value channel 502m), the band opens with the pow alias, Tab converts to a structural m^2', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     press(container, '5');
     press(container, '0');
     press(container, 'm');
@@ -519,7 +508,7 @@ describe('chunk 1 (2026-12-12): square/cube runs alias-match a pow-unit entry; m
 
   it('a pow of a valueless unit is fromJSON-valid, declines evaluation while dangling, folds to a Unit once valued', () => {
     const dangling = fromJSON(
-      { v: 1, root: { type: 'pow', base: { type: 'unit', value: null, unit: 'mm' }, exp: { type: 'num', value: 2 } } } as never,
+      { v: 2, root: { type: 'pow', base: { type: 'unit', value: null, unit: 'mm' }, exp: { type: 'num', value: 2 } } } as never,
       defaultStaticVocabulary,
     )!;
     expect(dangling).not.toBeNull();
@@ -528,13 +517,13 @@ describe('chunk 1 (2026-12-12): square/cube runs alias-match a pow-unit entry; m
     // 2026-12-13 operand hard rule: a VALUED unit as pow base is rejected —
     // the value is a separate factor and stays outside the exponent.
     expect(() => fromJSON(
-      { v: 1, root: { type: 'pow', base: { type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' }, exp: { type: 'num', value: 2 } } } as never,
+      { v: 2, root: { type: 'pow', base: { type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' }, exp: { type: 'num', value: 2 } } } as never,
       defaultStaticVocabulary,
     )).toThrowError(/valued unit/);
-    // the legal valued shape is the implicit pair with the BARE unit symbol
-    // (the merged-confirm form): 5·mm² folds to a Unit
+    // the legal valued shape is the juxtaposed pair with the BARE unit symbol
+    // (the merged-confirm form): 5·mm² as expr cells folds to a Unit
     const valued = fromJSON(
-      { v: 1, root: { type: 'op', op: 'multiply', implicit: true, args: [{ type: 'num', value: 5 }, { type: 'pow', base: { type: 'sym', name: 'mm' }, exp: { type: 'num', value: 2 } }] } } as never,
+      { v: 2, root: expr(num(5), pow(sym('mm'), num(2))) } as never,
       defaultStaticVocabulary,
     )!;
     expect(isEvaluable(valued)).toBe(true);
@@ -543,25 +532,25 @@ describe('chunk 1 (2026-12-12): square/cube runs alias-match a pow-unit entry; m
   });
 
   it('insertSuggestion: the via-slot caret lands inside the pow base unit value slot; a left value merges (one op); without a pair the insert stays valueless', () => {
-    const powNode = { type: 'pow', base: { type: 'unit', value: null, unit: 'mm' }, exp: { type: 'num', value: 2 } } as const;
-    const solo = initSession({ v: 1, root: sym('mm2') });
+    const powNode = pow(unit(null, 'mm'), num(2));
+    // a bare root sym is replaced directly at the root (the expr wrap only happens at void stations)
+    const solo = initSession({ v: 2, root: sym('mm2') });
     const s0 = { ...solo, caret: { kind: 'token', path: [], index: 3 } as never };
     const n0 = insertSuggestion(s0, powNode as never, { at: 'slot', slot: 'value', via: 'base' });
     expect(n0.root!.toJSON()).toEqual(powNode);
     expect(n0.caret).toEqual({ kind: 'slot', path: ['base'], slot: 'value' });
     expect(n0.log.length).toBe(1);
 
-    const pair = initSession({
-      v: 1,
-      root: { type: 'op', op: 'multiply', args: [{ type: 'num', value: 5 }, sym('mm')], implicit: true },
-    });
+    // a left num cell in the same expr merges into the unit's value (one op)
+    const pair = initSession({ v: 2, root: expr(num(5), sym('mm')) });
     const s1 = { ...pair, caret: { kind: 'token', path: [1], index: 2 } as never };
     const n1 = insertSuggestion(s1, { type: 'unit', value: null, unit: 'cm' } as never, { at: 'slot', slot: 'value' });
-    expect(n1.root!.toJSON()).toEqual({ type: 'unit', value: { type: 'num', value: 5 }, unit: 'cm' });
-    expect(n1.caret).toEqual({ kind: 'token', path: [], index: 2 });
+    expect(n1.root!.toJSON()).toEqual(expr(unit(num(5), 'cm')));
+    expect(n1.caret).toEqual({ kind: 'token', path: [0], index: 2 });
     expect(n1.log.length).toBe(1);
 
-    const solo2 = initSession({ v: 1, root: sym('mm') });
+    // a bare root sym (not inside an expr) is replaced directly — no expr wrap
+    const solo2 = initSession({ v: 2, root: sym('mm') });
     const s2 = { ...solo2, caret: { kind: 'token', path: [], index: 2 } as never };
     const n2 = insertSuggestion(s2, { type: 'unit', value: null, unit: 'mm' } as never, { at: 'slot', slot: 'value' });
     expect(n2.root!.toJSON()).toEqual({ type: 'unit', value: null, unit: 'mm' });
@@ -570,95 +559,79 @@ describe('chunk 1 (2026-12-12): square/cube runs alias-match a pow-unit entry; m
 });
 
 describe('fixing round 2 (2026-12-12): msup caret + no placeholder after an explicit ×', () => {
-  const powMm2 = { type: 'pow', base: { type: 'unit', value: null, unit: 'mm' }, exp: { type: 'num', value: 2 } } as const;
+  const powMm2 = pow(unit(null, 'mm'), num(2));
 
-  it('a merged pow-unit confirm keeps the value outside the msup (HARD RULE): the pair becomes [5, pow(sym mm, 2)]; caret at the pair\'s right-end seam (the ArrowRight-settled position)', () => {
-    const pair = initSession({
-      v: 1,
-      root: { type: 'op', op: 'multiply', args: [{ type: 'num', value: 5 }, sym('mm2')], implicit: true },
-    });
+  it('a merged pow-unit confirm keeps the value outside the msup (HARD RULE): the pair becomes [5, pow(unit mm, 2)] cells; caret in the base unit value slot', () => {
+    const pair = initSession({ v: 2, root: expr(num(5), sym('mm2')) });
     const s = { ...pair, caret: { kind: 'token', path: [1], index: 3 } as never };
     const n = insertSuggestion(s, powMm2 as never, { at: 'slot', slot: 'value', via: 'base' });
-    expect(n.root!.toJSON()).toEqual({
-      type: 'op',
-      op: 'multiply',
-      args: [{ type: 'num', value: 5 }, { type: 'pow', base: { type: 'sym', name: 'mm' }, exp: { type: 'num', value: 2 } }],
-      implicit: true,
-    });
-    expect(n.caret).toEqual({ kind: 'row', path: [], index: 2 });
+    // the 5 stays a sibling cell — the pow base is the VALUELESS unit (a valued unit is not a legal base)
+    expect(n.root!.toJSON()).toEqual(expr(num(5), powMm2));
+    expect(n.caret).toEqual({ kind: 'slot', path: [1, 'base'], slot: 'value' });
     expect(n.log.length).toBe(1);
   });
 
   it('a valueless pow-unit confirm (placeholder in front of the unit) still lands the caret IN the placeholder', () => {
-    const solo = initSession({ v: 1, root: sym('mm2') });
+    const solo = initSession({ v: 2, root: sym('mm2') });
     const s = { ...solo, caret: { kind: 'token', path: [], index: 3 } as never };
     const n = insertSuggestion(s, powMm2 as never, { at: 'slot', slot: 'value', via: 'base' });
     expect(n.root!.toJSON()).toEqual(powMm2);
     expect(n.caret).toEqual({ kind: 'slot', path: ['base'], slot: 'value' });
   });
 
-  it('after an explicit ×, a valueless-unit confirm inserts the bare symbol — no □ between the × and the label; one op', () => {
-    const root = { type: 'op', op: 'multiply', args: [sym('N'), sym('mm')] } as const;
-    const s = { ...initSession({ v: 1, root: root as never }), caret: { kind: 'token', path: [1], index: 2 } as never };
+  it('after an explicit ×, a valueless-unit confirm replaces the sym cell with the valueless unit cell — no □ between the × and the label; one op', () => {
+    const root = expr(sym('N'), glyph('*'), sym('mm')) as const;
+    const s = { ...initSession({ v: 2, root: root as never }), caret: { kind: 'token', path: [2], index: 2 } as never };
     const n = insertSuggestion(s, { type: 'unit', value: null, unit: 'mm' } as never, { at: 'slot', slot: 'value' });
-    // the token stays a plain sym (the product resolves via the unit symbol) — no unit node, no placeholder
-    expect(n.root!.toJSON()).toEqual(root);
-    expect(n.caret).toEqual({ kind: 'token', path: [1], index: 2 });
+    expect(n.root!.toJSON()).toEqual(expr(sym('N'), glyph('*'), unit(null, 'mm')));
+    expect(n.caret).toEqual({ kind: 'slot', path: [2], slot: 'value' });
     expect(n.log.length).toBe(1);
     expect(toMathML(n.root)).not.toContain('□');
   });
 
-  it('after an explicit ×, a pow-unit confirm inserts pow(sym, exp) — no □ inside the msup; caret at the msup end', () => {
-    const root = { type: 'op', op: 'multiply', args: [sym('N'), sym('mm2')] } as const;
-    const s = { ...initSession({ v: 1, root: root as never }), caret: { kind: 'token', path: [1], index: 3 } as never };
+  it('after an explicit ×, a pow-unit confirm splices pow(unit mm, 2) as the cell — no □ inside the msup; caret in the base value slot', () => {
+    const root = expr(sym('N'), glyph('*'), sym('mm2')) as const;
+    const s = { ...initSession({ v: 2, root: root as never }), caret: { kind: 'token', path: [2], index: 3 } as never };
     const n = insertSuggestion(s, powMm2 as never, { at: 'slot', slot: 'value', via: 'base' });
-    expect(n.root!.toJSON()).toEqual({
-      type: 'op',
-      op: 'multiply',
-      args: [sym('N'), { type: 'pow', base: sym('mm'), exp: { type: 'num', value: 2 } }],
-    });
-    expect(n.caret).toEqual({ kind: 'node', path: [1], side: 'right' });
+    expect(n.root!.toJSON()).toEqual(expr(sym('N'), glyph('*'), powMm2));
+    expect(n.caret).toEqual({ kind: 'slot', path: [2, 'base'], slot: 'value' });
     expect(n.log.length).toBe(1);
     expect(toMathML(n.root)).not.toContain('□');
   });
 
-  it('no × in front (index 0 of the row, or a different op): the valueless unit inserts as-is with its □', () => {
-    const root = { type: 'op', op: 'multiply', args: [sym('mm'), sym('N')] } as const;
-    const s = { ...initSession({ v: 1, root: root as never }), caret: { kind: 'token', path: [0], index: 2 } as never };
+  it('no × in front (index 0 of the row, or a different glyph): the valueless unit inserts as-is with its □ slot caret', () => {
+    const root = expr(sym('mm'), glyph('*'), sym('N')) as const;
+    const s = { ...initSession({ v: 2, root: root as never }), caret: { kind: 'token', path: [0], index: 2 } as never };
     const n = insertSuggestion(s, { type: 'unit', value: null, unit: 'mm' } as never, { at: 'slot', slot: 'value' });
-    expect(n.root!.toJSON()).toEqual({ type: 'op', op: 'multiply', args: [{ type: 'unit', value: null, unit: 'mm' }, sym('N')] });
+    expect(n.root!.toJSON()).toEqual(expr(unit(null, 'mm'), glyph('*'), sym('N')));
     expect(n.caret).toEqual({ kind: 'slot', path: [0], slot: 'value' });
 
-    const addRoot = { type: 'op', op: 'add', args: [sym('N'), sym('mm')] } as const;
-    const s2 = { ...initSession({ v: 1, root: addRoot as never }), caret: { kind: 'token', path: [1], index: 2 } as never };
+    const addRoot = expr(sym('N'), glyph('+'), sym('mm')) as const;
+    const s2 = { ...initSession({ v: 2, root: addRoot as never }), caret: { kind: 'token', path: [2], index: 2 } as never };
     const n2 = insertSuggestion(s2, { type: 'unit', value: null, unit: 'mm' } as never, { at: 'slot', slot: 'value' });
-    expect(n2.root!.toJSON()).toEqual({ type: 'op', op: 'add', args: [sym('N'), { type: 'unit', value: null, unit: 'mm' }] });
+    expect(n2.root!.toJSON()).toEqual(expr(sym('N'), glyph('+'), unit(null, 'mm')));
   });
 });
 
-describe('chunk 1 (2026-12-12) Fix 1: unit/pow confirms insert NO □ — caret behind the element; a value typed later lands as an implicit-× sibling, never inside the base', () => {
+describe('chunk 1 (2026-12-12) Fix 1: unit/pow confirms insert NO □ — caret behind the element; a value typed later lands as a juxtaposed sibling cell, never inside the base', () => {
   const powMm2 = { type: 'pow', base: { type: 'unit', value: null, unit: 'mm' }, exp: { type: 'num', value: 2 } } as const;
 
-  it('engine: a valueless pow-unit confirm with the node-end spec lands the caret behind the whole msup; the render has no □; typing 10 after pairs it via implicit ×', () => {
-    const solo = initSession({ v: 1, root: sym('mm2') });
+  it('engine: a valueless pow-unit confirm with the node-end spec lands the caret behind the whole msup; the render has no □; typing 10 after splices it as a sibling cell', () => {
+    const solo = initSession({ v: 2, root: sym('mm2') });
     const s0 = { ...solo, caret: { kind: 'token', path: [], index: 3 } as never };
     const n0 = insertSuggestion(s0, powMm2 as never, { at: 'node-end' });
     expect(n0.root!.toJSON()).toEqual(powMm2);
     expect(n0.caret).toEqual({ kind: 'node', path: [], side: 'right' });
     expect(n0.log.length).toBe(1);
     expect(toMathML(n0.root)).not.toContain('□');
-    // a value typed later lands as a sibling via implicit × — never inside the base
+    // a value typed later lands as a sibling cell via plain juxtaposition — never inside the base
     const n1 = typeToken(typeToken(n0, { t: 'leaf', node: { type: 'num', value: 1 } }), { t: 'leaf', node: { type: 'num', value: 0 } });
-    expect(n1.root!.toJSON()).toEqual({
-      type: 'op',
-      op: 'multiply',
-      args: [powMm2, { type: 'num', value: 10 }],
-      implicit: true,
-    });
+    expect(n1.root!.toJSON()).toEqual(expr(powMm2, num(10)));
+    expect(n1.caret).toEqual({ kind: 'token', path: [1], index: 2 });
   });
 
   it('engine: a valueless unit confirm with the token-end spec lands at the label end; no □ in the render', () => {
-    const solo = initSession({ v: 1, root: sym('mm') });
+    const solo = initSession({ v: 2, root: sym('mm') });
     const s0 = { ...solo, caret: { kind: 'token', path: [], index: 2 } as never };
     const n0 = insertSuggestion(s0, { type: 'unit', value: null, unit: 'mm' } as never, { at: 'token-end' });
     expect(n0.root!.toJSON()).toEqual({ type: 'unit', value: null, unit: 'mm' });
@@ -668,7 +641,7 @@ describe('chunk 1 (2026-12-12) Fix 1: unit/pow confirms insert NO □ — caret 
   });
 
   it('controller: mm2 + Tab inserts pow{unit mm, 2} as the one expr cell with the caret behind the msup, no □; hand-typed mm2 without a confirm stays an ordinary symbol run', () => {
-    const { controller, container } = make({ v: 1, root: null });
+    const { controller, container } = make({ v: 2, root: null });
     press(container, 'm');
     press(container, 'm');
     press(container, '2');
@@ -680,7 +653,7 @@ describe('chunk 1 (2026-12-12) Fix 1: unit/pow confirms insert NO □ — caret 
     expect(toMathML(fromJSON(controller.getEnvelope())!)).not.toContain('□');
 
     // Tab ignored: arrows treat the run like any other symbol (Friction1-style)
-    const c2 = make({ v: 1, root: null });
+    const c2 = make({ v: 2, root: null });
     press(c2.container, 'm');
     press(c2.container, 'm');
     press(c2.container, '2');
@@ -696,7 +669,7 @@ describe('chunk 1 (2026-12-12) Fix 1: unit/pow confirms insert NO □ — caret 
 describe('fixing round 5 (2026-12-12): a name-list confirm paints immediately', () => {
   it('confirming a variable suggestion paints the inserted sym VARIABLE at once (the caret rests inside it); typing on drops the force-paint, leaving paints it UNDEFINED', () => {
     const { controller, container } = make(
-      { v: 1, root: null },
+      { v: 2, root: null },
       { contextual: { names: ['qqOne'] }, paintNames: true, suppressActiveName: true },
     );
     press(container, 'q');
@@ -717,7 +690,7 @@ describe('fixing round 5 (2026-12-12): a name-list confirm paints immediately', 
 
   it('after the confirm, further typing moves the caret out of the inserted node — it stays painted by the normal rule (force-paint cleared, node no longer active)', () => {
     const { controller, container } = make(
-      { v: 1, root: null },
+      { v: 2, root: null },
       { contextual: { names: ['qqOne'] }, paintNames: true, suppressActiveName: true },
     );
     press(container, 'q');
@@ -819,7 +792,7 @@ describe('suggestion-box cleanup (2026-12-14): one row per insert target, full n
   });
 
   it('confirming a function row lands the caret on the fn args row (path = base, index 0) — one op, one undo unit', () => {
-    const state = initSession({ v: 1, root: sym('sign') });
+    const state = initSession({ v: 2, root: sym('sign') });
     const s0 = { ...state, caret: { kind: 'token', path: [], index: 4 } as never };
     const next = insertSuggestion(s0, { type: 'fn', name: 'sign', args: [null] } as never, { at: 'arg' });
     expect(next.root!.toJSON()).toEqual({ type: 'fn', name: 'sign', args: [null] });
@@ -850,7 +823,7 @@ describe('suggestion-box cleanup (2026-12-14): one row per insert target, full n
   }, 30000);
 
   it('controller: a single distinct target never opens the box — millime → band only, Tab inserts unit mm directly', () => {
-    const { controller, container, band, box } = make({ v: 1, root: null });
+    const { controller, container, band, box } = make({ v: 2, root: null });
     for (const ch of 'millime') press(container, ch);
     expect(controller.suggestionOpen()).toBe(true);
     expect(visible(band)).toBe(true);

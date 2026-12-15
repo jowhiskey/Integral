@@ -15,6 +15,7 @@ afterEach(() => vi.restoreAllMocks());
 
 const num = (value: number) => ({ type: 'num', value }) as const;
 const sym = (name: string) => ({ type: 'sym', name }) as const;
+const glyph = (g: string) => ({ type: 'glyph', glyph: g }) as const;
 const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
 const frac = (n: unknown, d: unknown) => ({ type: 'frac', num: n, den: d }) as const;
 const node = (path: readonly (number | string)[]): Caret => ({ kind: 'node', path });
@@ -66,35 +67,30 @@ describe('keyboard: multi-digit typing through the controller', () => {
 
   it('a digit at the end seam after a symbol joins the name (digit-glue, owner amendment)', () => {
     const { controller, container } = make({
-      v: 1,
-      root: { type: 'op', op: 'add', args: [sym('x'), sym('y')] },
+      v: 2,
+      root: expr(sym('x'), glyph('+'), sym('y')),
     });
-    controller.placeCaret(rowc([], 2));
+    controller.placeCaret(rowc([], 3));
     const ev = press(container, '3');
     expect(ev.defaultPrevented).toBe(true);
-    expect(j(controller.getEnvelope().root)).toBe(
-      j({ type: 'op', op: 'add', args: [sym('x'), sym('y3')] }),
-    );
-    expect(j(controller.getState().caret)).toBe(j(rowc([], 2))); // the seam survives the replace
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('x'), glyph('+'), sym('y3'))));
+    // 4a re-pin (OA-token-end): the digit-glued name's in-token end
+    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [2], index: 2 }));
     expect(controller.getState().log.length).toBe(1);
   });
 });
 
 describe('keyboard: arrow overflow parks at the row-end seam', () => {
   const xFrac = {
-    v: 1,
-    root: {
-      type: 'op',
-      op: 'add',
-      args: [sym('x'), { type: 'frac', num: sym('a'), den: sym('b') }],
-    },
+    v: 2,
+    root: expr(sym('x'), glyph('+'), frac(sym('a'), sym('b'))),
   };
 
   it('Right out of the last fraction parks after it; a further Right is a no movement', () => {
     const { controller, container } = make(xFrac);
-    controller.placeCaret(node([1, 'den']));
+    controller.placeCaret(node([2, 'den']));
     press(container, 'ArrowRight');
-    expect(j(controller.getState().caret)).toBe(j(rowc([], 2)));
+    expect(j(controller.getState().caret)).toBe(j(rowc([], 3)));
     expect(controller.getState().log.length).toBe(0); // movement never logs
     const before = controller.getState();
     press(container, 'ArrowRight');
@@ -103,63 +99,56 @@ describe('keyboard: arrow overflow parks at the row-end seam', () => {
 });
 
 describe('keyboard: the delete-then-continue recovery flow', () => {
-  it('x+y, Backspace (D1: y empties → the cell becomes the pending null), z — the dangling glyph chains on (rework session 3 re-pin of D1: a token that empties leaves the PENDING NULL, never splices the glyph away)', () => {
+  it('x+y, Backspace (D1: y’s cell splices away, the + dangles), z — the dangling glyph chains on (rework session 3 re-pin of D1: a token that empties never splices the glyph away)', () => {
     const { controller, container } = make({
-      v: 1,
-      root: { type: 'op', op: 'add', args: [sym('x'), sym('y')] },
+      v: 2,
+      root: expr(sym('x'), glyph('+'), sym('y')),
     });
-    controller.placeCaret(node([1]));
+    controller.placeCaret(node([2]));
     press(container, 'Backspace');
-    // D1: the single-char y dies → the cell is the pending null (the + survives
-    // as the dangling glyph); the freed spot is the caret sitting in it.
-    expect(j(controller.getEnvelope().root)).toBe(
-      j({ type: 'op', op: 'add', args: [sym('x'), null] }),
-    );
-    expect(j(controller.getState().caret)).toBe(j(rowc([], 1)));
+    // D1: the single-char y dies → its cell is removed (expr cells hold no
+    // nulls); the + survives as the dangling glyph; the caret sits at the seam
+    // where the cell was.
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('x'), glyph('+'))));
+    expect(j(controller.getState().caret)).toBe(j(rowc([], 2)));
     press(container, 'z'); // the dangling glyph's operand fills directly — no retype needed
-    expect(j(controller.getEnvelope().root)).toBe(
-      j({ type: 'op', op: 'add', args: [sym('x'), sym('z')] }),
-    );
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('x'), glyph('+'), sym('z'))));
     // 4a re-pin (OA-token-end): the typed z's in-token end
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [1], index: 1 }));
+    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [2], index: 1 }));
     expect(controller.getState().log.length).toBe(2); // delete, fill
   });
 
-  it('typing + at the post-delete pending cell doubles the glyph (the same-op chain: x+, then + again → x++)', () => {
+  it('typing + at the post-delete seam doubles the glyph (the same-op chain: x+, then + again → x++)', () => {
     const { controller, container } = make({
-      v: 1,
-      root: { type: 'op', op: 'add', args: [sym('x'), sym('y')] },
+      v: 2,
+      root: expr(sym('x'), glyph('+'), sym('y')),
     });
-    controller.placeCaret(node([1]));
+    controller.placeCaret(node([2]));
     press(container, 'Backspace');
     press(container, '+');
-    expect(j(controller.getEnvelope().root)).toBe(
-      j({ type: 'op', op: 'add', args: [sym('x'), null, null] }),
-    ); // T1 alongside: the dangling + keeps its pending cell, the typed + adds its own
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('x'), glyph('+'), glyph('+'))));
+    // T1 alongside: the dangling + stays, the typed + splices its own glyph cell
+    expect(j(controller.getState().caret)).toBe(j(rowc([], 3)));
     expect(controller.getState().log.length).toBe(2); // delete, extend
   });
 });
 
 describe('click: the row-end seam is placeable', () => {
   const xFrac = {
-    v: 1,
-    root: {
-      type: 'op',
-      op: 'add',
-      args: [sym('x'), { type: 'frac', num: sym('a'), den: sym('b') }],
-    },
+    v: 2,
+    root: expr(sym('x'), glyph('+'), frac(sym('a'), sym('b'))),
   };
   // row [100,150) at 100: x [100,110), frac [120,145), math root [100,130)
   const layout: Record<string, Rect> = {
     '[]': { left: 100, top: 50, width: 50, height: 40 },
     '[0]': { left: 100, top: 50, width: 10, height: 40 },
-    '[1]': { left: 120, top: 50, width: 25, height: 40 },
+    '[2]': { left: 120, top: 50, width: 25, height: 40 },
   };
 
   it('a click in the last fraction’s right edge zone parks at the end seam (no dive)', () => {
     const { controller, el } = make(xFrac, layout);
-    click(el('[1]'), 144); // fraction (144-120)/25 = 0.96 → exit right → the end seam
-    expect(j(controller.getState().caret)).toBe(j(rowc([], 2)));
+    click(el('[2]'), 144); // fraction (144-120)/25 = 0.96 → exit right → the end seam
+    expect(j(controller.getState().caret)).toBe(j(rowc([], 3)));
     expect(controller.getState().log.length).toBe(0); // placement never logs
   });
 
@@ -169,8 +158,8 @@ describe('click: the row-end seam is placeable', () => {
     click(math, 110); // at x's right edge → the nearest element is x itself → its in-token end (C1 nearest edge)
     expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [0], index: 1 }));
     click(math, 250); // beyond the row content → the row's canonical end seam (rowEndStation; a trailing structure keeps the seam)
-    expect(j(controller.getState().caret)).toBe(j(rowc([], 2)));
+    expect(j(controller.getState().caret)).toBe(j(rowc([], 3)));
     click(math, 390); // far past the end → the same end seam
-    expect(j(controller.getState().caret)).toBe(j(rowc([], 2)));
+    expect(j(controller.getState().caret)).toBe(j(rowc([], 3)));
   });
 });

@@ -115,9 +115,6 @@ import {
 
 import { EngineError } from './errors.js';
 import {
-  closeFenceToken as fenceToken,
-  isImplicitRow as rowIsImplicit,
-  pairLegalJson,
   refPosition,
   replacePosOfRef,
   samePath,
@@ -127,7 +124,7 @@ import {
   unitOf,
   withRefSet,
 } from './internal.js';
-import { edgeStation, entryStation, isExplicitUnaryOp, NAV_PROFILES, rowEndStation } from './nav.js';
+import { edgeStation, entryStation, NAV_PROFILES, rowEndStation } from './nav.js';
 
 import { applyOps, envelopeOf, type EditingState, type Op, type Position } from './ops.js';
 
@@ -135,8 +132,6 @@ import { defaultStaticVocabulary } from '../ast/vocabulary.js';
 
 import {
   fnJson,
-  groupJson,
-  implicitPair,
   numFromText,
   rowClone,
 } from './policy.js';
@@ -155,7 +150,6 @@ export interface BackspaceOpts {
 
 export type BackspaceKind =
   | 'noop' // D4 / region starts / unruled rejections — nothing applied, nothing logged
-  | 'gap' // OA-seam-family (6): the illegal pair's gap deletes and the sides merge (merge table + guard)
   | 'char' // D1/D2: one character leaves a token (dot/unit/sub interplays included)
   | 'token-death' // D1: an emptied token leaves its position (an args cell → the pending null)
   | 'glyph' // D2/S-066 A: a dangling operator glyph goes (pending-cell splice / row unwrap)
@@ -223,16 +217,12 @@ const SLOT_SIDE: Readonly<Partial<Record<SlotName, 'left' | 'right'>>> = {
 /** A fenceless 2D structure for D5: fraction, power (the node and the ≤2-arg
  *  op row alike), root, subscript (S-072, S-109). */
 const isD5Structure = (node: NodeJson): boolean =>
-  node.type === 'frac' ||
-  node.type === 'pow' ||
-  node.type === 'root' ||
-  node.type === 'sub' ||
-  (node.type === 'op' && (node as { op: string }).op === 'pow' && (rowArgs(node) as unknown[]).length <= 2);
+  node.type === 'frac' || node.type === 'pow' || node.type === 'root' || node.type === 'sub';
 
-/** The close state of a fenced container (group/fn): false = the movable
- *  close fence is already gone (the open-ended chain continues inward). */
+/** The close state of an fn: false = the closing paren is already gone
+ *  (the open-ended chain continues inward). */
 const isClosed = (node: NodeJson): boolean =>
-  (node.type !== 'group' && node.type !== 'fn') || (node as { close?: boolean }).close !== false;
+  node.type !== 'fn' || (node as { close?: boolean }).close !== false;
 
 /** The D6 landing station: after a promotion the caret sits at the side of
  *  the promoted content that the deleted slot faced — the row seam
@@ -244,25 +234,6 @@ function spliceStation(after: Envelope, ref: Ref, facing: 'left' | 'right'): Car
     return { kind: 'row', path: ref.path, index: facing === 'left' ? ref.index : ref.index + 1 };
   }
   return entryStation(after, contentPath, facing) ?? { kind: 'node', path: contentPath };
-}
-
-/** The promotion landing for a single surviving cell taking over the
- *  deleted row/cell's position: OA-promote-border (2026-11-11, log
- *  rec-mwcb8j6u-7) — a flankable structure promoted to a bare root/slot
- *  rests at its border/flank station (in front of / behind it), never inside
- *  its first slot; OA-promote-row-end (rec-mwe11hta-1, 2026-11-13) — a
- *  promoted ROW payload at a bare root/slot rests at its own row-border
- *  station, never dived into the trailing structure's interior; otherwise the
- *  splice station facing the deleted side. */
-function promoteLanding(after: Envelope, ref: Ref, survivor: NodeJson, facing: 'left' | 'right'): Caret {
-  const contentPath = pathOfRef(ref);
-  const flank = ref.at === 'root' || ref.at === 'slot' ? edgeStation(after, contentPath, facing) : null;
-  return (
-    flank ??
-    (ref.at !== 'cell' && isRowNode(survivor)
-      ? rowEndStation(after, contentPath, facing, NAV_PROFILES) ?? spliceStation(after, ref, facing)
-      : spliceStation(after, ref, facing))
-  );
 }
 
 // ——— the D5 gate ———
@@ -301,9 +272,10 @@ function unitStrip(env: Envelope, path: Path): BackspaceDecision {
 
 // ——— D1 token surgery ———
 
-/** S-104 re-validation on retyping a unit's run: a still-known run stays an
- *  attached unit; an unknown run reverts to the [value, symbol] pair (its
- *  symbol cell lives one level deeper, at [...path, 1]). */
+/** S-104 re-validation on deleting a unit's run char: a still-known run stays
+ *  an attached unit; an unknown run reverts to the flat [value, symbol] cells
+ *  wrapped in ONE expr (v2: juxtaposition is expr cell adjacency; the run's
+ *  symbol cell lives at [...path, 1]). */
 const unitRetype = (
   value: NodeJson | null,
   run: string,
@@ -311,7 +283,7 @@ const unitRetype = (
 ): { readonly node: NodeJson; readonly reverted: boolean } =>
   units.has(run)
     ? { node: unitOf(value, run), reverted: false }
-    : { node: implicitPair(value, symOf(run)), reverted: true };
+    : { node: { type: 'expr', cells: [value as NodeJson, symOf(run)] } as NodeJson, reverted: true };
 
 /** The whole-cell death of an expr row cell (2026-12-15 rework, chunk 3): a
  *  plain deleteAt splice at the cell's row position — the reducer's
@@ -375,39 +347,9 @@ function tokenDeath(env: Envelope, path: Path, station?: Caret): BackspaceDecisi
     // cells), so the death splices the whole cell out — never a null-fill.
     return exprCellDeath(env, ref, 'token-death');
   }
+  // An fn arg cell becomes the pending null (the comma survives as dangling).
   const cells = rowArgs(row).map((c, i) => (i === ref.index ? null : c));
-  // OA-invisible-death: nulling the last visible cell of an implicit row kills
-  // the whole invisible row chain in the SAME keypress (nothing visible →
-  // nothing in the AST), cascading up while parents become all-null too.
-  if (cells.length > 0 && cells.every((c) => c === null)) {
-    const death = invisibleRowDeath(env, ref.path, ref.index);
-    if (death !== null) return death;
-  }
-  // 2026-12-14 testlog flag seq 256 (owner ruling): a gap exists to guard an
-  // illegal implicit seam; once the adjacent cell is deleted no illegal seam
-  // remains, so in an IMPLICIT row a deletion leaving a single surviving cell
-  // splices the null gap away in the SAME keypress — the survivor promotes to
-  // the row's position (OA-promote-border landing). Explicit rows keep their
-  // visible glyph and the pending-null state (OA-pending-null).
-  if (rowIsImplicit(row) && cells.length > 1) {
-    const survivors = cells.filter((c): c is NodeJson => c !== null);
-    if (survivors.length === 1) {
-      const rowRef = refOfPath(ref.path);
-      const after = withRefSet(env, rowRef, survivors[0]);
-      const facing: 'left' | 'right' = ref.index === 0 ? 'left' : 'right';
-      const to = promoteLanding(after, rowRef, survivors[0], facing);
-      return { kind: 'token-death', ops: [{ op: 'place', node: survivors[0], at: replacePosOfRef(rowRef), to }], caret: to };
-    }
-  }
-  // 2026-12-13 testlog cluster 2 (rec-mxlw4ywv-0): in an IMPLICIT row the freed
-  // caret lands at the gap's RIGHT-edge seam (index + 1) — since the Space-gap
-  // chunk the pending null renders the red seam marker, so the left token's
-  // right edge is the gap's LEFT edge, and the end seam paints at the marker's
-  // right edge. The 2026-11-11 "after the 5" twin premise (rec-mwcm8ovm-0
-  // family) died with the marker rendering.
-  const freed: Caret = rowIsImplicit(row)
-    ? { kind: 'row', path: ref.path, index: ref.index + 1 }
-    : { kind: 'row', path: ref.path, index: ref.index };
+  const freed: Caret = { kind: 'row', path: ref.path, index: ref.index };
   return { kind: 'token-death', ops: [{ op: 'place', node: rowClone(row, cells), at: replacePosOfRef(refOfPath(ref.path)), to: freed }], caret: freed };
 }
 
@@ -550,55 +492,43 @@ function rootStrip(env: Envelope, rootPath: Path, root: NodeJson, station: Caret
   return { kind: 'open-fence', ops: [{ op: 'place', node: radicand, at: replacePosOfRef(ref), to }], caret: to };
 }
 
-// ——— fenced containers (D7/D8) ———
+// ——— the fn container (D7) ———
 
-/** A fenced container's close state flipped (the movable-paren model). */
+/** An fn's close state flipped (the movable-paren model). */
 const fenceFlip = (node: NodeJson, close: boolean): NodeJson =>
-  node.type === 'group'
-    ? groupJson((node as { child: NodeJson | null }).child, close)
-    : fnJson((node as { name: string }).name, rowArgs(node), close);
+  fnJson((node as { name: string }).name, rowArgs(node), close);
 
-/** BS at a station whose left-adjacent element is the group/fn at `path`:
- *  the movable `)` deletes first (close → false, the chain continues at the
+/** BS at a station whose left-adjacent element is the fn at `path`: the
+ *  movable `)` deletes first (close → false, the chain continues at the
  *  content's right edge), or — already open-ended — the chain descends into
- *  the content; the empty point takes the whole container (D7a/D9). */
+ *  the content; the empty point takes the whole container (D7a). */
 function fencedTail(env: Envelope, path: Path, node: NodeJson, station: Caret, ctx: BsCtx): BackspaceDecision {
   const ref = refOfPath(path);
-  const args = node.type === 'fn' ? rowArgs(node) : null;
+  const args = rowArgs(node);
   if (isClosed(node)) {
     const rebuilt = fenceFlip(node, false);
     const after = withRefSet(env, ref, rebuilt);
-    const contentPath: Path =
-      node.type === 'group' ? [...path, 'child'] : [...path, Math.max((args as (NodeJson | null)[]).length - 1, 0)];
-    const fallback: Caret =
-      node.type === 'group'
-        ? { kind: 'slot', path, slot: 'child' }
-        : { kind: 'row', path, index: Math.max((args as (NodeJson | null)[]).length - 1, 0) };
+    const contentPath: Path = [...path, Math.max(args.length - 1, 0)];
+    const fallback: Caret = { kind: 'row', path, index: Math.max(args.length - 1, 0) };
     const to = entryStation(after, contentPath, 'right') ?? fallback;
     return { kind: 'close-fence', ops: [{ op: 'place', node: rebuilt, at: replacePosOfRef(ref), to }], caret: to };
   }
-  if (node.type === 'group') {
-    const child = (node as { child: NodeJson | null }).child;
-    return child === null ? containerDeath(env, path, station) : tail(env, [...path, 'child'], station, ctx);
-  }
-  const rowArgs_ = args as (NodeJson | null)[];
-  if (rowArgs_.length > 1 && rowArgs_[rowArgs_.length - 1] === null) {
+  if (args.length > 1 && args[args.length - 1] === null) {
     // The trailing argument emptied (the chain reached it from behind, the
     // close already gone) — the owner's B-23 live ruling: no placeholder
     // beyond the first argument; the argument (and its comma) collapse.
-    return argCollapse(env, path, rowArgs_.length - 1);
+    return argCollapse(env, path, args.length - 1);
   }
-  if (rowArgs_.length === 0 || rowArgs_[rowArgs_.length - 1] === null) {
+  if (args.length === 0 || args[args.length - 1] === null) {
     // The FIRST argument's □ (S-023 A): BS deletes the ENTIRE function.
     return containerDeath(env, path, station);
   }
-  return tail(env, [...path, rowArgs_.length - 1], station, ctx);
+  return tail(env, [...path, args.length - 1], station, ctx);
 }
 
 /** The outright structure death (the B-14/B-26/B-18 class): at an args cell
  *  the freed spot is the PENDING NULL — only the dying node goes, the left
- *  neighbor keeps dangling; a one-cell remainder unwraps through the same
- *  tokenDeath placement; root/slot refs keep the plain deleteAt. One op. */
+ *  neighbor keeps dangling; root/slot refs keep the plain deleteAt. One op. */
 function outrightDeath(env: Envelope, path: Path, kind: BackspaceKind): BackspaceDecision {
   const death = tokenDeath(env, path);
   return { kind, ops: death.ops, caret: death.caret };
@@ -608,221 +538,34 @@ function containerDeath(env: Envelope, path: Path, station: Caret): BackspaceDec
   return outrightDeath(env, path, 'container-death');
 }
 
-/** OA-invisible-death (2026-11-11 micro-fix session, log rec-mwcb3stc-6):
- *  an implicit (glyph-less) row whose cells are ALL null renders nothing, so
- *  per the owner's ruling ("nothing visible → nothing in the AST") it must
- *  not persist. Walk UP from `rowPath` — whose cell `becameNull` is (or
- *  already is) null — while the parent row would become an all-null implicit
- *  row too; return the topmost such row's path (null when the row at `rowPath`
- *  stays visible). Explicit all-null rows keep their visible glyph and are
- *  NOT invisible (the glyphSplice death on BS stands there). */
-function invisibleChainTop(env: Envelope, rowPath: Path, becameNull: number | null): Path | null {
-  let path: Path = rowPath;
-  let nullCell: number | null = becameNull;
-  let top: Path | null = null;
-  for (;;) {
-    const row = nodeAt(env, path) as NodeJson | null;
-    if (row === null || row.type !== 'op' || !rowIsImplicit(row)) break;
-    const args = rowArgs(row);
-    if (args.length === 0 || !args.every((c, i) => c === null || i === nullCell)) break;
-    top = path;
-    const ref = refOfPath(path);
-    if (ref.at !== 'cell') break; // root/slot rows cannot climb further
-    path = ref.path;
-    nullCell = ref.index;
-  }
-  return top;
-}
-
-/** The death decision for an invisible row chain: the topmost all-null implicit
- *  row dies outright (pending-null at a parent cell per OA-pending-null, the □
- *  at a slot, the empty formula at the root) — one op, one undo unit. Null
- *  when nothing at `rowPath` is invisible. */
-function invisibleRowDeath(env: Envelope, rowPath: Path, becameNull: number | null): BackspaceDecision | null {
-  const top = invisibleChainTop(env, rowPath, becameNull);
-  return top === null ? null : outrightDeath(env, top, 'glyph');
-}
-
-// ——— OA-seam-family (6): the illegal pair's gap is a deletable object ———
-
-/** The gap between cells `i-1` and `i` of the implicit row at `rowPath` is a
- *  deletable object — only where the pair is ILLEGAL (num-num S-098,
- *  sym-before-X, fn/unit-before-X; a legal pair's single seam keeps the
- *  adjacent-characters D2/D1 mirror — no gap object exists there, the tree
- *  stands). The merge table: (num,num) → digit concatenation into ONE number
- *  (`5 5` → `55`, `5`+`0.5` → `50.5`, `5.`+`5` → `5.5`, `5`+`5.` → `55.`);
- *  (sym,num) → digit-glue into the name (`x 5` → `x5`); (sym,sym) → letter
- *  glue (`x y` → `xy`); glyph-glyph → the adjacent-glyph row state
- *  (`+ *` → `+*`, the S-001 typing shape). The merge guard — the deletion
- *  fires IFF the merge lands on a legal state, otherwise SILENT NO-OP (the
- *  red gap is undeletable there): (a) both sides decimal (the concatenation
- *  is not a number — numFromText refuses; a split number merges back exactly),
- *  (b) symbol + decimal number (the dot cannot join a name), (c) mixed pairs
- *  with no fusion and no legal multiply (sym|group, sym|structure,
- *  fn/unit|X, group|num — the merge target IS the refused implicit pair).
- *  One place op = one undo unit; the caret lands at the splice offset (the
- *  boundary position inside the merged token). Null when no merge applies. */
-function gapMerge(env: Envelope, rowPath: Path, i: number): { readonly ops: readonly Op[]; readonly caret: Caret } | null {
-  const row = nodeAt(env, rowPath);
-  if (row === null || !rowIsImplicit(row)) return null;
-  const args = rowArgs(row);
-  if (i <= 0 || i >= args.length) return null;
-  const left = args[i - 1];
-  const right = args[i];
-  if (left === null || right === null || pairLegalJson(left, right)) return null;
-  let merged: NodeJson | null = null;
-  let tokenSplice: number | null = null; // caret: in-token offset inside the merged token
-  let rowSplice: number | null = null; // caret: row seam inside the merged row
-  if (left.type === 'num' && right.type === 'num') {
-    merged = numFromText(tokenText(left) + tokenText(right)); // null = guard (a)
-    tokenSplice = tokenText(left).length;
-  } else if (left.type === 'sym' && right.type === 'num') {
-    if (tokenText(right).includes('.')) return null; // guard (b)
-    merged = symOf(tokenText(left) + tokenText(right));
-    tokenSplice = tokenText(left).length;
-  } else if (left.type === 'sym' && right.type === 'sym') {
-    merged = symOf(tokenText(left) + tokenText(right));
-    tokenSplice = tokenText(left).length;
-  } else if (left.type === 'op' && right.type === 'op') {
-    // glyph-glyph: the left glyph row's trailing pending cell takes the right
-    // one — the adjacent-glyph state typing would produce (`+*`)
-    const largs = rowArgs(left);
-    if (largs.length === 0 || largs[largs.length - 1] !== null) return null; // guard (c)
-    merged = rowClone(left, [...largs.slice(0, -1), right]);
-    rowSplice = largs.length - 1;
-  } else {
-    return null; // guard (c): no fusion — the merge target is the refused pair
-  }
-  if (merged === null) return null;
-  const cells = [...args.slice(0, i - 1), merged, ...args.slice(i + 1)];
-  const ref = refOfPath(rowPath);
-  const promoted = cells.length === 1;
-  const node = promoted ? merged : rowClone(row, cells);
-  const mergedPath = promoted ? pathOfRef(ref) : [...rowPath, i - 1];
-  const to: Caret =
-    rowSplice !== null
-      ? { kind: 'row', path: mergedPath, index: rowSplice }
-      : { kind: 'token', path: mergedPath, index: tokenSplice as number };
-  return { ops: [{ op: 'place', node, at: replacePosOfRef(ref), to }], caret: to };
-}
-
-// ——— A4: the assign's `=` glyph is a BINDING glyph (2026-11-11) ———
+// ——— A4: the assign's `=` glyph (2026-11-11, re-expressed for v2) ———
 //
-// Ruling A4: BS/Del at the `=` glyph removes the glyph; the lhs and rhs
-// content splice back together into ONE plain row at the assign's position
-// (the insertion undone; the one undo unit per A1 covers it). The trigger
-// stations are the rhs start (BS — A3: "BS at an RHS start/□ = the A4 glyph
-// rule": the rhs □ slot caret, the rhs content's left-edge stations — token
-// offset 0, row seam 0, the slot-boundary left flank) and the lhs end (the
-// forward-Del mirror). Splice semantics — the `=` junction is always a GAP,
-// never an operator (rec-mwcq61uh-0: an explicit op-row side must NOT absorb
-// the other side as a cell — that manufactures a `+` where the `=` was): an
-// explicit op-row side pairs its EDGE cell with the other side, nested in
-// place (`add(a,b)=c` → `add(a, mul(b,c) implicit)`); two implicit same-op
-// rows concatenate and a lone implicit row absorbs the other side as a cell
-// (their junction is already an implicit seam); two non-row sides fuse per
-// the OA-seam-family merge table (num-num digit concatenation, sym-num
-// digit-glue, sym-sym letter glue) and otherwise bond into an implicit pair
-// (unconditional — A4 removes the glyph, the pair stores and renders with its
-// seam marker if illegal); one empty side promotes the other; both empty →
-// outright death. One place op = one undo unit. Judgment call (announced):
-// BS at the lhs □ takes the same A4 splice — with one side empty the splice
-// coincides with the D6 unwrap-promote.
+// Ruling A4: BS/Del at the `=` glyph removes the glyph; the lhs and rhs splice
+// back into ONE flat row at the assign's position (the insertion undone; one
+// undo unit per A1). v2 (2026-12-15): the slots hold exprs, so the splice is
+// plain cell concatenation — lhs cells + rhs cells in ONE expr (a non-expr
+// side contributes its single cell; both empty → outright death). The caret
+// lands at the splice seam (the lhs cell count) when the result is an expr,
+// else at the promoted content's facing station.
 
-/** Where the splice caret lands inside the spliced payload. */
-type AssignSplice =
-  | { readonly kind: 'token'; readonly offset: number }
-  | { readonly kind: 'seam'; readonly index: number }
-  | { readonly kind: 'pair'; readonly at: readonly number[] } // the junction pair's path inside the spliced node
-  | { readonly kind: 'side'; readonly facing: 'left' | 'right' };
+/** The flat cells a side contributes to the splice: an expr its cells, any
+ *  other node itself, null nothing. */
+const sideCells = (side: NodeJson | null): NodeJson[] =>
+  side === null ? [] : side.type === 'expr' ? (side as { cells: NodeJson[] }).cells : [side];
 
-/** An op row that can absorb another side as cell(s) (not unary/pow — their
- *  arities are contract-bounded). */
-const extendableRow = (node: NodeJson): boolean => {
-  if (node.type !== 'op') return false;
-  const op = (node as { op: string }).op;
-  return op !== 'pow' && op !== 'unaryMinus' && op !== 'unaryPlus';
-};
-
-/** Splice the assign's two sides into one plain row (or null when both are
+/** Splice the assign's two sides into one flat row (or null when both are
  *  empty). Returns the payload plus where the splice caret lands. */
 function spliceAssignSides(
   lhs: NodeJson | null,
   rhs: NodeJson | null,
-): { readonly node: NodeJson; readonly splice: AssignSplice } | null {
-  if (lhs === null && rhs === null) return null;
-  if (lhs === null) return { node: rhs as NodeJson, splice: { kind: 'side', facing: 'left' } };
-  if (rhs === null) return { node: lhs, splice: { kind: 'side', facing: 'right' } };
-  if (extendableRow(lhs) && extendableRow(rhs) &&
-      rowIsImplicit(lhs) && rowIsImplicit(rhs) &&
-      (lhs as { op: string }).op === (rhs as { op: string }).op) {
-    const largs = rowArgs(lhs);
-    return { node: rowClone(lhs, [...largs, ...rowArgs(rhs)]), splice: { kind: 'seam', index: largs.length } };
-  }
-  if (extendableRow(lhs) && !rowIsImplicit(lhs)) {
-    // an explicit op-row: the junction pairs its EDGE cell with the other side
-    const largs = rowArgs(lhs);
-    const last = largs[largs.length - 1];
-    if (largs.length >= 2 && last !== null) {
-      // HARD RULE (2026-12-13): the pair's right side is a single node — an
-      // explicit non-multiply rhs row pairs its FIRST cell; its remaining
-      // cells splice in after the pair (never an unfenced row operand).
-      if (extendableRow(rhs) && !rowIsImplicit(rhs) && rowArgs(rhs).length >= 2 && rowArgs(rhs)[0] !== null) {
-        const rargs = rowArgs(rhs);
-        return {
-          node: rowClone(lhs, [...largs.slice(0, -1), implicitPair(last, rargs[0] as NodeJson), ...rargs.slice(1)]),
-          splice: { kind: 'pair', at: [largs.length - 1] },
-        };
-      }
-      return {
-        node: rowClone(lhs, [...largs.slice(0, -1), implicitPair(last, rhs)]),
-        splice: { kind: 'pair', at: [largs.length - 1] },
-      };
-    }
-    return { node: implicitPair(lhs, rhs), splice: { kind: 'pair', at: [] } };
-  }
-  if (extendableRow(rhs) && !rowIsImplicit(rhs)) {
-    const rargs = rowArgs(rhs);
-    if (rargs.length >= 2 && rargs[0] !== null) {
-      return {
-        node: rowClone(rhs, [implicitPair(lhs, rargs[0] as NodeJson), ...rargs.slice(1)]),
-        splice: { kind: 'pair', at: [0] },
-      };
-    }
-    return { node: implicitPair(lhs, rhs), splice: { kind: 'pair', at: [] } };
-  }
-  if (extendableRow(lhs)) {
-    const largs = rowArgs(lhs);
-    // HARD RULE (2026-12-13): an explicit non-multiply rhs row never lands as
-    // an absorb cell — the lhs edge cell pairs with the rhs's FIRST cell, the
-    // rhs's remaining cells follow the pair.
-    if (extendableRow(rhs) && !rowIsImplicit(rhs) && rowArgs(rhs).length >= 2 && rowArgs(rhs)[0] !== null && largs.length >= 2 && largs[largs.length - 1] !== null) {
-      const rargs = rowArgs(rhs);
-      const last = largs[largs.length - 1];
-      return {
-        node: rowClone(lhs, [...largs.slice(0, -1), implicitPair(last as NodeJson, rargs[0] as NodeJson), ...rargs.slice(1)]),
-        splice: { kind: 'pair', at: [largs.length - 1] },
-      };
-    }
-    return { node: rowClone(lhs, [...largs, rhs]), splice: { kind: 'seam', index: largs.length } };
-  }
-  if (extendableRow(rhs)) {
-    return { node: rowClone(rhs, [lhs, ...rowArgs(rhs)]), splice: { kind: 'seam', index: 0 } };
-  }
-  // Two plain nodes: the OA-seam-family merge table's fusion, else an
-  // implicit pair (storable either way; the glyph removal is unconditional).
-  if (lhs.type === 'num' && rhs.type === 'num') {
-    const merged = numFromText(tokenText(lhs) + tokenText(rhs));
-    if (merged !== null) return { node: merged, splice: { kind: 'token', offset: tokenText(lhs).length } };
-  } else if (lhs.type === 'sym' && rhs.type === 'num' && !tokenText(rhs).includes('.')) {
-    return { node: symOf(tokenText(lhs) + tokenText(rhs)), splice: { kind: 'token', offset: tokenText(lhs).length } };
-  } else if (lhs.type === 'sym' && rhs.type === 'sym') {
-    return { node: symOf(tokenText(lhs) + tokenText(rhs)), splice: { kind: 'token', offset: tokenText(lhs).length } };
-  }
-  return { node: implicitPair(lhs, rhs), splice: { kind: 'pair', at: [] } };
+): { readonly node: NodeJson; readonly seam: number | null; readonly facing: 'left' | 'right' } | null {
+  const cells = [...sideCells(lhs), ...sideCells(rhs)];
+  if (cells.length === 0) return null;
+  if (cells.length === 1) return { node: cells[0], seam: null, facing: lhs === null ? 'left' : 'right' };
+  return { node: { type: 'expr', cells } as NodeJson, seam: sideCells(lhs).length, facing: 'right' };
 }
 
-/** A4: remove the assign's `=` glyph, splicing lhs+rhs into one plain row at
+/** A4: remove the assign's `=` glyph, splicing lhs+rhs into one flat row at
  *  the assign's position. One place op = one undo unit. */
 function assignGlyphDelete(env: Envelope, assignPath: Path, station: Caret): BackspaceDecision {
   const node = nodeAt(env, assignPath) as NodeJson;
@@ -831,28 +574,9 @@ function assignGlyphDelete(env: Envelope, assignPath: Path, station: Caret): Bac
   if (spliced === null) return outrightDeath(env, assignPath, 'glyph'); // both slots empty: outright death
   const after = withRefSet(env, ref, spliced.node);
   const contentPath = pathOfRef(ref);
-  let to: Caret;
-  switch (spliced.splice.kind) {
-    case 'token':
-      to = { kind: 'token', path: contentPath, index: spliced.splice.offset };
-      break;
-    case 'seam':
-      to = { kind: 'row', path: contentPath, index: spliced.splice.index };
-      break;
-    case 'pair': {
-      // the glyphBond landing: the RIGHT edge of the new implicit gap
-      const at = spliced.splice.at;
-      const pairNode = at.length === 0 ? spliced.node : rowArgs(spliced.node)[at[0]] as NodeJson;
-      const right = rowArgs(pairNode)[1] ?? null;
-      to = right !== null && isTokenNode(right)
-        ? { kind: 'token', path: [...contentPath, ...at, 1], index: 0 }
-        : { kind: 'row', path: [...contentPath, ...at], index: 1 };
-      break;
-    }
-    case 'side':
-      to = spliceStation(after, ref, spliced.splice.facing);
-      break;
-  }
+  const to: Caret = spliced.seam !== null
+    ? { kind: 'row', path: contentPath, index: spliced.seam }
+    : spliceStation(after, ref, spliced.facing);
   return { kind: 'glyph', ops: [{ op: 'place', node: spliced.node, at: replacePosOfRef(ref), to }], caret: to };
 }
 
@@ -894,67 +618,7 @@ const atAssignLhsEnd = (env: Envelope, caret: Caret): Path | null => {
   return null;
 };
 
-// ——— D2 glyph / open fence / head ———
-
-/** D2/S-077 (the owner's B-15 live ruling): the BINDING glyph between two
- *  filled cells deletes — the operands bond into their own implicit
- *  juxtaposition pair at the left cell's position (`x + frac` → the pair
- *  `x·frac`); a two-cell row unwraps to the pair at the row's position. The
- *  One op. B-33 (2) (2026-11-10) had the caret rest at the LEFT operand's
- *  right edge — SUPERSEDED by the dogfood cluster 2026-11-11 (rec-mwcmhuyq-2):
- *  now that OA-seam-family makes the pair's two gap edges distinct stations,
- *  the caret rests at the RIGHT edge of the new implicit gap (the right cell's
- *  offset 0 for a token, the row seam for a container). */
-function glyphBond(env: Envelope, rowPath: Path, left: number): BackspaceDecision {
-  const row = nodeAt(env, rowPath) as NodeJson;
-  const args = rowArgs(row);
-  const ref = refOfPath(rowPath);
-  const bond = implicitPair(args[left] as NodeJson, args[left + 1] as NodeJson);
-  const cells = [...args.slice(0, left), bond, ...args.slice(left + 2)];
-  const promoted = cells.length === 1;
-  const node = promoted ? bond : rowClone(row, cells);
-  const bondPath = promoted ? pathOfRef(ref) : [...rowPath, left];
-  // Dogfood cluster 2026-11-11 (rec-mwcmhuyq-2; supersedes B-33 (2)'s left-edge
-  // landing now that the pair's two gap edges are distinct stations): the caret
-  // rests at the RIGHT edge of the new implicit gap — the right cell's offset 0
-  // for a token, the row seam for a container.
-  const bondRight = rowArgs(bond)[1] ?? null;
-  const to: Caret =
-    bondRight !== null && isTokenNode(bondRight)
-      ? { kind: 'token', path: [...bondPath, 1], index: 0 }
-      : { kind: 'row', path: bondPath, index: 1 };
-  return { kind: 'glyph', ops: [{ op: 'place', node, at: replacePosOfRef(ref), to }], caret: to };
-}
-
-/** D2/S-066 A: a dangling operator glyph deletes — its pending cell splices
- *  away; a one-cell remainder unwraps into that cell (caret at the promoted
- *  content's right side); nothing left kills the row. One op. */
-function glyphSplice(env: Envelope, rowPath: Path, nullIndex: number, station: Caret, facing: 'left' | 'right' = 'right'): BackspaceDecision {
-  const row = nodeAt(env, rowPath) as NodeJson;
-  const args = rowArgs(row);
-  const ref = refOfPath(rowPath);
-  const cells = args.filter((_, i) => i !== nullIndex);
-  if (cells.length === 0 || (cells.length === 1 && cells[0] === null)) {
-    // Nothing visible remains (the fresh glyph template, an all-null row):
-    // the row dies with its glyph — pending-null at an args cell (the B-18
-    // class); root/slot rows keep the plain removal.
-    return outrightDeath(env, rowPath, 'glyph');
-  }
-  if (cells.length === 1 && cells[0] !== null) {
-    const after = withRefSet(env, ref, cells[0]);
-    const to = promoteLanding(after, ref, cells[0], facing);
-    return { kind: 'glyph', ops: [{ op: 'place', node: cells[0], at: replacePosOfRef(ref), to }], caret: to };
-  }
-  const to: Caret = { kind: 'row', path: rowPath, index: Math.min(nullIndex, cells.length) };
-  const node = rowClone(row, cells);
-  const after = withRefSet(env, ref, node);
-  // 4b-1 (OA-visual-trumps): the freed spot's canonical state — the
-  // following cell's left entry when one stands there (its offset 0 for
-  // tokens; the row end keeps the last cell's right entry) — never a raw
-  // seam that paints where the neighbor token's own offset already does.
-  const land = spliceLand(after, rowPath, Math.min(nullIndex, cells.length)) ?? to;
-  return { kind: 'glyph', ops: [{ op: 'place', node, at: replacePosOfRef(ref), to: land }], caret: land };
-}
+// ——— fn head + argument collapse ———
 
 /** The canonical rest state at the freed position after a pending-cell
  *  splice (4b-1): the cell at `index`'s left entry, or — at the row end —
@@ -968,12 +632,9 @@ function spliceLand(after: Envelope, rowPath: Path, index: number): Caret | null
     return args[index] === null ? null : (entryStation(after, [...rowPath, index], 'left'));
   }
   if (args.length > 0 && args[args.length - 1] !== null) {
-    // OA-promote-row-end (rec-mwe11hta-1, 2026-11-13 — the row-container
-    // extension): at the row end the landing is the row's BORDER station —
-    // a text-like end cell benches in-token (its end IS the row end), a
-    // trailing structure keeps the seam behind it, never the structure's
-    // content end (the radicand dive — the next BS must fire the D5
-    // highlight from that seam, not peel the radicand char-wise).
+    // OA-promote-row-end (rec-mwe11hta-1, 2026-11-13): at the row end the
+    // landing is the row's BORDER station — a text-like end cell benches
+    // in-token, a trailing structure keeps the seam behind it.
     return (
       rowEndStation(after, rowPath, 'right', NAV_PROFILES) ??
       entryStation(after, [...rowPath, args.length - 1], 'right')
@@ -985,10 +646,7 @@ function spliceLand(after: Envelope, rowPath: Path, index: number): Caret | null
 /** The owner's B-23 live re-ruling: an empty fn argument BEYOND the first is
  *  no placeholder territory — BS collapses the argument cell WITH its
  *  separator (the comma goes, the remaining arguments close ranks:
- *  `sin(x,□)` → `sin(x)`), the caret at the removed cell's seam. One op.
- *  4b-1 (OA-visual-trumps): the freed comma zone collapses onto the
- *  canonical same-spot state — the following argument's left entry (its
- *  offset 0), the last argument's right entry at the row end. */
+ *  `sin(x,□)` → `sin(x)`), the caret at the removed cell's seam. One op. */
 function argCollapse(env: Envelope, rowPath: Path, drop: number): BackspaceDecision {
   const row = nodeAt(env, rowPath) as NodeJson;
   const cells = rowArgs(row).filter((_, i) => i !== drop);
@@ -999,64 +657,20 @@ function argCollapse(env: Envelope, rowPath: Path, drop: number): BackspaceDecis
   return { kind: 'glyph', ops: [{ op: 'place', node, at: replacePosOfRef(refOfPath(rowPath)), to: land }], caret: land };
 }
 
-/** The landing station after an open-fence/head delete: content + close-fence
- *  promote as an implicit pair (caret at the pair's start seam — the open
- *  fence's former position); a lone content payload (close already gone)
- *  keeps the same visual position (the seam before the promoted cell, the
- *  content's left entry at root/slot). */
-function payloadStartStation(after: Envelope, ref: Ref, payload: NodeJson): Caret {
-  const pair = payload.type === 'op' && (payload as { implicit?: boolean }).implicit === true;
-  if (!pair) {
-    if (ref.at === 'cell') return { kind: 'row', path: ref.path, index: ref.index };
-    const contentPath = pathOfRef(ref);
-    return entryStation(after, contentPath, 'left') ?? { kind: 'node', path: contentPath };
-  }
-  // OA-visual-trumps twin collapse (consolidated cleanup): the pair's inner
-  // start seam and the OUTER row seam before the payload cell paint at the
-  // same spot — land on the outer seam, the canonical gap-before-cell state
-  // (the `row [0] #0` vs `row [] #0` pair).
-  if (ref.at === 'cell') return { kind: 'row', path: ref.path, index: ref.index };
-  return { kind: 'row', path: pathOfRef(ref), index: 0 };
-}
-
-/** D7b (S-077): BS at the argument start deletes the entire ATOMIC head —
- *  content and closing paren survive: the args promote as glyph-less content
- *  and the close (if present) as a fence token after it, caret at the pair's
- *  start seam. */
+/** D7b at the fn's argument start (v2, 2026-12-15): with an EMPTY first argument
+ *  the □ reading wins (S-023 A — the whole fn dies). With content, the head
+ *  `sin(` deletes and the single argument promotes in its place (the fn
+ *  unwraps — a fence token cannot survive v2); multiple arguments cannot
+ *  promote into one flat row, so that press is a silent no-op. */
 function headDelete(env: Envelope, fnPath: Path, fn: NodeJson, station: Caret): BackspaceDecision {
   const args = rowArgs(fn);
+  if (args.length === 0 || args[0] === null) return containerDeath(env, fnPath, station);
+  if (args.length > 1) return noopDecision(station);
+  const arg = args[0] as NodeJson;
   const ref = refOfPath(fnPath);
-  const content =
-    args.length === 1
-      ? args[0]
-      : args.length > 1
-        ? ({ type: 'op', op: 'multiply', args: [...args], implicit: true } as NodeJson)
-        : null;
-  const close = isClosed(fn);
-  if (content === null) {
-    // No argument content stands: the head goes and only the close fence
-    // token survives (nothing at close:false).
-    if (!close) return containerDeath(env, fnPath, station);
-    const to = freedSpot(ref);
-    return { kind: 'open-fence', ops: [{ op: 'place', node: fenceToken, at: replacePosOfRef(ref), to }], caret: to };
-  }
-  const payload = close ? implicitPair(content, fenceToken) : (content as NodeJson);
-  const after = withRefSet(env, ref, payload);
-  const to = payloadStartStation(after, ref, payload);
-  return { kind: 'open-fence', ops: [{ op: 'place', node: payload, at: replacePosOfRef(ref), to }], caret: to };
-}
-
-/** D8 (S-076): BS at a group's content start deletes the OPEN fence — the
- *  content promotes and the surviving close becomes a fence token. At the
- *  empty child the D9 whole-group death wins ("both fences in one stroke"). */
-function openFenceDelete(env: Envelope, groupPath: Path, group: NodeJson, station: Caret): BackspaceDecision {
-  const child = (group as { child: NodeJson | null }).child;
-  const ref = refOfPath(groupPath);
-  if (child === null) return containerDeath(env, groupPath, station);
-  const payload = isClosed(group) ? implicitPair(child, fenceToken) : (child as NodeJson);
-  const after = withRefSet(env, ref, payload);
-  const to = payloadStartStation(after, ref, payload);
-  return { kind: 'open-fence', ops: [{ op: 'place', node: payload, at: replacePosOfRef(ref), to }], caret: to };
+  const after = withRefSet(env, ref, arg);
+  const to = spliceStation(after, ref, 'left');
+  return { kind: 'open-fence', ops: [{ op: 'place', node: arg, at: replacePosOfRef(ref), to }], caret: to };
 }
 
 // ——— the tail dispatch ———
@@ -1088,23 +702,6 @@ function tail(env: Envelope, path: Path, station: Caret, ctx: BsCtx): BackspaceD
     case 'pow':
     case 'root':
       return d5Gate(env, path, station, ctx);
-    case 'op': {
-      if ((node as { op: string }).op === 'pow') return d5Gate(env, path, station, ctx);
-      const args = rowArgs(node);
-      if (!rowIsImplicit(node) && args.length > 0 && args[args.length - 1] === null) {
-        return glyphSplice(env, path, args.length - 1, station); // the nested dangling glyph
-      }
-      let idx = args.length - 1;
-      while (idx >= 0 && args[idx] === null) idx -= 1; // invisible nulls render nothing
-      if (idx < 0) {
-        // OA-invisible-death: an all-null IMPLICIT row renders nothing — it
-        // dies (an explicit all-null row keeps its visible glyph: the no-op
-        // stands there).
-        return invisibleRowDeath(env, path, null) ?? noopDecision(station);
-      }
-      return tail(env, [...path, idx], station, ctx);
-    }
-    case 'group':
     case 'fn':
       return fencedTail(env, path, node, station, ctx);
     case 'assign': {
@@ -1113,10 +710,6 @@ function tail(env: Envelope, path: Path, station: Caret, ctx: BsCtx): BackspaceD
       const rhs = slotValue(node, 'rhs');
       if (rhs === null) return assignGlyphDelete(env, path, station);
       return tail(env, [...path, 'rhs'], station, ctx);
-    }
-    case 'fence': {
-      const ref = refOfPath(path);
-      return { kind: 'token-death', ops: [{ op: 'deleteAt', at: posOfRef(ref) }], caret: freedSpot(ref) };
     }
     case 'glyph': {
       // A flat glyph cell (an expr row cell) dies whole — the expr analog of
@@ -1141,106 +734,28 @@ function tail(env: Envelope, path: Path, station: Caret, ctx: BsCtx): BackspaceD
 
 // ——— row stations (the N2 shared gap) ———
 
-/** BS at args-row station `index` of the op/fn row at `rowPath` (also the
+/** BS at row station `index` of the fn/expr row at `rowPath` (also the
  *  dispatch target of node-on-token / token-at-0 left edges). */
 function rowSeam(env: Envelope, rowPath: Path, index: number, station: Caret, ctx: BsCtx): BackspaceDecision {
   const row = nodeAt(env, rowPath) as NodeJson;
   const args = rowArgs(row);
-  // OA-invisible-death: BS on an all-null implicit row (it renders nothing)
-  // kills the invisible row chain outright instead of no-op'ing.
-  if (row.type === 'op' && rowIsImplicit(row) && args.length > 0 && args.every((c) => c === null)) {
-    const death = invisibleRowDeath(env, rowPath, null);
-    if (death !== null) return death;
-  }
   // An expr's flat row (2026-12-15 rework, chunk 3): the seam's
   // left-adjacent CELL is the deletable object — char-wise inside text
   // cells, whole-cell for glyphs, the structure rules (D5/D6/D7) for
-  // structure cells. No gap objects, no glyph bonds, no pending nulls: the
-  // v1 manufacturing rules below never fire on expr rows. At the row start
-  // a cell-hosted expr defers to the parent row's seam at its cell (the
-  // stationLeftOf twin station); a root/slot expr falls through to the
-  // shared region-start rules.
+  // structure cells. No gap objects, no glyph bonds, no pending nulls.
+  // At the row start a cell-hosted expr defers to the parent row's seam at
+  // its cell; a root/slot expr falls through to the shared region-start rules.
   if (row.type === 'expr') {
     if (index > 0) return tail(env, [...rowPath, index - 1], station, ctx);
     const ref = refOfPath(rowPath);
     if (ref.at === 'cell') return rowSeam(env, ref.path, ref.index, station, ctx);
   }
   const fn = row.type === 'fn';
-  const atEnd = index >= args.length;
-
-  // OA-seam-family (6): BS at the right-edge station of an ILLEGAL pair's gap
-  // deletes the gap (the merge) — partially supersedes the D2 left-consume at
-  // the two-station juxtaposition seams. A LEGAL pair's seam keeps the
-  // adjacent-characters rule (falls through to the tail below). The merge
-  // guard: refusal classes are silent no-ops (the red gap is undeletable).
-  if (
-    row.type === 'op' && rowIsImplicit(row) && !atEnd && index > 0 &&
-    args[index - 1] !== null && args[index] !== null &&
-    !pairLegalJson(args[index - 1] as NodeJson, args[index] as NodeJson)
-  ) {
-    const merge = gapMerge(env, rowPath, index);
-    return merge !== null ? { kind: 'gap', ops: merge.ops, caret: merge.caret } : noopDecision(station);
-  }
 
   // D7b: the argument start. With an EMPTY first argument the □ reading wins
-  // (S-023 A — "the empty-arg chain is explicitly unchanged"); the head swap
-  // needs argument content to survive (the ruled example carries `a+b`).
+  // (S-023 A); with content the head deletes (v2: single-arg promote).
   if (fn && index === 0) {
-    return args.length > 0 && args[0] === null ? containerDeath(env, rowPath, station) : headDelete(env, rowPath, row, station);
-  }
-
-  // Dangling-glyph rules (D2/S-066 A): the station's nearest visible left
-  // element is an operator glyph pending its operand. Implicit rows render
-  // no glyphs; fn arg cells are □-territory (handled above/at the entry).
-  if (!fn && !rowIsImplicit(row)) {
-    if (index > 0 && index < args.length && args[index] === null) {
-      return glyphSplice(env, rowPath, index, station); // a caret inside a pending cell: after its glyph
-    }
-    if (atEnd && args.length > 0 && args[args.length - 1] === null) {
-      return glyphSplice(env, rowPath, args.length - 1, station); // the trailing pending cell
-    }
-    if (index > 0 && index < args.length && args[index] !== null && args[index - 1] === null) {
-      return glyphSplice(env, rowPath, index - 1, station); // a glyph right after a pending cell
-    }
-    if (index === 0 && args.length > 0 && isExplicitUnaryOp(row)) {
-      // 2026-12-14 testlog flag seq 345: the unary row's LEAD GLYPH stands left
-      // of the row-start seam (`(−|□)` paints after the `-`), so BS there takes
-      // the glyph — never the group's open fence. Pending operand: the glyph
-      // splices away with its cell (the row dies); filled operand: the glyph
-      // goes and the operand promotes at the row's spot.
-      if (args[0] === null) return glyphSplice(env, rowPath, 0, station, 'left');
-      const ref = refOfPath(rowPath);
-      const after = withRefSet(env, ref, args[0] as NodeJson);
-      const to = promoteLanding(after, ref, args[0] as NodeJson, 'left');
-      return { kind: 'glyph', ops: [{ op: 'place', node: args[0] as NodeJson, at: replacePosOfRef(ref), to }], caret: to };
-    }
-  }
-
-  // The binding glyph at the station (D2/S-077 + the owner's B-15 ruling):
-  // both cells around the glyph are filled — the glyph deletes, the cells
-  // bond into an implicit pair. NO before-shadow highlight: the gap before
-  // a structure (or a fn/group/token) takes the ordinary gap rules.
-  if (!fn && !rowIsImplicit(row) && index > 0 && index < args.length &&
-      args[index - 1] !== null && args[index] !== null) {
-    return glyphBond(env, rowPath, index - 1);
-  }
-
-  // 2026-12-13 testlog cluster (rec-mxls1ktq-3): in an IMPLICIT (glyph-less)
-  // row the pending null cell is itself the deletable gap object — BS at
-  // EITHER of the seam's facing edges splices the null away through the same
-  // machinery as the explicit rows above (glyphSplice: splice / one-cell unwrap
-  // / landing): the left edge (the caret in the null cell, args[index] ===
-  // null), the right edge (args[index-1] === null — rec-mxlw4ywv-0, where
-  // the freed caret lands since the gap renders the red marker), or the row
-  // end behind a trailing null.
-  if (row.type === 'op' && rowIsImplicit(row) && index > 0) {
-    const nullIndex = atEnd
-      ? (args[args.length - 1] === null ? args.length - 1 : -1)
-      : (args[index] === null ? index : args[index - 1] === null ? index - 1 : -1);
-    if (nullIndex >= 0) {
-      const d = glyphSplice(env, rowPath, nullIndex, station);
-      return { ...d, kind: 'gap' };
-    }
+    return headDelete(env, rowPath, row, station);
   }
 
   // An empty fn argument left of the seam: the argument cell (and its comma)
@@ -1250,24 +765,19 @@ function rowSeam(env: Envelope, rowPath: Path, index: number, station: Caret, ct
   }
 
   if (index === 0) {
-    // Row start: nothing stands left — except the content start of a GROUP's
-    // inlined child row reaches the group's open fence (D8/S-076), and the
-    // RADICAND's start strips the root glyph (the owner's B-18 live ruling:
-    // the radical is the container's opening fence, the group's analog).
+    // Row start: nothing stands left — except the RADICAND's start strips the
+    // root glyph (the owner's B-18 live ruling: the radical is the container's
+    // opening fence).
     const ref = refOfPath(rowPath);
     if (ref.at === 'slot') {
       const parent = nodeAt(env, ref.path) as NodeJson;
-      if (ref.slot === 'child' && parent.type === 'group') return openFenceDelete(env, ref.path, parent, station);
       if (ref.slot === 'radicand' && parent.type === 'root') return rootStrip(env, ref.path, parent, station);
       // A4: the rhs row's start seam is the glyph zone right of the `=`.
       if (ref.slot === 'rhs' && parent.type === 'assign') return assignGlyphDelete(env, ref.path, station);
     }
     // OA-sinarg-merge (ruled 2026-11-10): the function-argument start station
-    // (right after the open paren) and the row seam painting at the same spot
-    // are ONE station — the D7b trigger extends to the arg-content-start
-    // landing (e.g. `token [0,0] @0` inside a row-valued first argument):
-    // BS there acts exactly as the fn's own row seam (`sin(|a+b)`), no
-    // silent no-op.
+    // and the row seam painting at the same spot are ONE station — the D7b
+    // trigger extends to the arg-content-start landing.
     if (ref.at === 'cell' && ref.index === 0) {
       const parent = nodeAt(env, ref.path) as NodeJson | null;
       if (parent !== null && parent.type === 'fn') return rowSeam(env, ref.path, 0, station, ctx);
@@ -1275,7 +785,7 @@ function rowSeam(env: Envelope, rowPath: Path, index: number, station: Caret, ct
     return noopDecision(station); // D4 pattern (region start)
   }
   if (args[index - 1] === undefined || args[index - 1] === null) {
-    return noopDecision(station); // an invisible gap with no glyph to its left
+    return noopDecision(station); // an empty cell with nothing to its left
   }
   return tail(env, [...rowPath, index - 1], station, ctx);
 }
@@ -1289,11 +799,6 @@ function stationLeftOf(env: Envelope, caret: Caret, ctx: BsCtx): BackspaceDecisi
   if (ref.at === 'cell') return rowSeam(env, ref.path, ref.index, caret, ctx);
   if (ref.at === 'slot') {
     const parent = nodeAt(env, ref.path) as NodeJson;
-    if (parent.type === 'group' && ref.slot === 'child') {
-      // D8/S-076: the group's content start — the open fence (or the whole
-      // group at the empty child).
-      return openFenceDelete(env, ref.path, parent, caret);
-    }
     if (parent.type === 'root' && ref.slot === 'radicand') {
       // The owner's B-18 live ruling: the RADICAND start strips the root
       // glyph — the radicand promotes inline, caret still in front of it.
@@ -1374,12 +879,8 @@ function nodeStation(env: Envelope, caret: Extract<Caret, { kind: 'node' }>, ctx
       case 'root':
       case 'sub':
         return d5Gate(env, caret.path, caret, ctx);
-      case 'group':
       case 'fn':
         return fencedTail(env, caret.path, node, caret, ctx);
-      case 'op':
-        if ((node as { op: string }).op === 'pow') return d5Gate(env, caret.path, caret, ctx); // op-pow renders as a 2D power
-        return noopDecision(caret);
       default:
         return noopDecision(caret);
     }
@@ -1398,14 +899,6 @@ function nodeStation(env: Envelope, caret: Extract<Caret, { kind: 'node' }>, ctx
       if (tokenText(node) === '') return tokenDeath(env, caret.path, to);
       return charDrop(env, node, caret.path, tokenText(node).length - 1, to, ctx);
     }
-    case 'fence': {
-      const ref = refOfPath(caret.path);
-      return { kind: 'token-death', ops: [{ op: 'deleteAt', at: posOfRef(ref) }], caret: freedSpot(ref) };
-    }
-    case 'op':
-      if ((node as { op: string }).op === 'pow') return d5Gate(env, caret.path, caret, ctx); // op-pow renders as a 2D power
-      return rowSeam(env, caret.path, rowArgs(node).length, caret, ctx);
-    case 'group':
     case 'fn':
     case 'sub':
     case 'frac':
@@ -1423,10 +916,6 @@ function nodeStation(env: Envelope, caret: Extract<Caret, { kind: 'node' }>, ctx
 function slotStation(env: Envelope, caret: Extract<Caret, { kind: 'slot' }>): BackspaceDecision {
   const parent = nodeAt(env, caret.path) as NodeJson;
   switch (parent.type) {
-    case 'group':
-      // D9 (S-079 A, S-103): BS at `(|□)` deletes the ENTIRE group — both
-      // fences in one stroke, regardless of the close state.
-      return containerDeath(env, caret.path, caret);
     case 'unit':
       // A valueless unit has no ruled inner chain: the whole token goes.
       return containerDeath(env, caret.path, caret);
@@ -1675,46 +1164,21 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
     case 'node': {
       // node-on-token = the right edge; anything larger is the after-station:
       // in both cases the forward action starts past the node. The 4b-1
-      // flank stations (OA-fence-flank) are side-aware: Del at the LEFT
-      // flank faces the structure's OPEN glyph — a fenced group loses its
-      // opening fence (the content promotes, the surviving close becomes a
-      // fence token; `1/|(a+b)` + Del removes the `(`); against a fn head
-      // (atomic) or a fenceless structure Del keeps the named no-op (the
-      // session-3 parked Del-vs-structure defaults). Del at the RIGHT
-      // flank faces the separator glyph zone ahead — OA-del-glyph (ruled
-      // 2026-11-10, supersedes the parked session-3 no-op default): the same
-      // forward rules as the seam after the structure's cell apply.
+      // flank stations are side-aware: Del at the LEFT flank of a fenceless 2D
+      // structure arms the D5 highlight (OA-del-highlight); the fn head stays
+      // atomic (named no-op). Del at the RIGHT flank faces the gap ahead —
+      // the same forward rules as the seam after the cell apply.
       const node = nodeAt(env, caret.path) as NodeJson;
       if (caret.side === 'left') {
-        if (node.type === 'group') {
-          // OA-fence-flank: Del removes the OPENING fence — the content
-          // promotes, the surviving close becomes a fence token (C4); an
-          // empty group dies whole (D9's reading).
-          const fwd = openFenceDelete(env, caret.path, node, caret);
-          const kind: DeleteKind = fwd.kind === 'container-death' ? 'container-death' : 'open-fence';
-          return { kind, ops: fwd.ops, caret: fwd.caret };
-        }
-        // OA-del-highlight (rec-mwe0xrj1-0): Del at the left flank of a
-        // fenceless 2D structure arms the D5 highlight (the before-side
-        // mirror of BS's after-station); the fn head stays atomic (named no-op).
         if (isD5Structure(node)) return d5GateFwd(env, caret.path, caret, ctx);
         return delNoop(caret); // fn head atomic: named no-op
       }
       if (caret.side === 'right') {
         const ref = refOfPath(caret.path);
         if (ref.at === 'cell') {
-          // OA-del-glyph (corrected reading): the right flank stands LEFT of
-          // the separator glyph ahead — Del removes THAT glyph (the cells
-          // bond into their pair), working rightward. Past the row end or
-          // facing a pending cell: the named no-op.
-          const row = nodeAt(env, ref.path) as NodeJson | null;
-          const args = row !== null && isRowNode(row) ? rowArgs(row) : [];
-          const next = ref.index + 1;
-          if (row !== null && row.type === 'op' && !rowIsImplicit(row) && next < args.length && args[next] !== null) {
-            const bond = glyphBond(env, ref.path, ref.index);
-            return { kind: 'glyph', ops: bond.ops, caret: bond.caret };
-          }
-          return delNoop(caret);
+          // the right flank stands LEFT of the gap ahead — the forward rules of
+          // the seam after the cell apply (handled by forwardGap below)
+          return forwardGap(env, caret, ctx);
         }
       }
       return forwardGap(env, caret, ctx);
@@ -1724,18 +1188,12 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
     case 'row': {
       const row = nodeAt(env, caret.path) as NodeJson;
       const args = rowArgs(row);
-      // OA-del-glyph (ruled 2026-11-10; corrected reading after the owner's
-      // fix round — Delete works RIGHTWARD, Backspace leftward): the caret
-      // sitting IN a non-trailing pending null cell of an explicit op row
-      // faces the dangling glyph to its right — Del removes it (the
-      // glyphSplice mirror of BS's S-066 A rule; the `|x+1/2` → DEL →
-      // `|+1/2` → DEL → `|1/2` stall case). The TRAILING pending cell has
-      // nothing right of it (stays a no-op), and at a FILLED seam the glyph
-      // stands LEFT of the caret — that is Backspace's territory; Del keeps
-      // the D1/D3 mirror (the right cell's first char / the whole token).
-      if (row.type === 'op' && !rowIsImplicit(row) && caret.index < args.length - 1 && args[caret.index] === null) {
-        const spliced = glyphSplice(env, caret.path, caret.index, caret, caret.index === 0 ? 'left' : 'right');
-        return { kind: 'glyph', ops: spliced.ops, caret: spliced.caret };
+      if (row.type === 'fn' && caret.index < args.length && args[caret.index] === null) {
+        // D7a forward mirror: the FIRST argument's □ kills the ENTIRE function;
+        // an empty argument BEYOND the first collapses WITH its comma (B-23).
+        return caret.index === 0
+          ? { kind: 'container-death', ops: tokenDeath(env, caret.path).ops, caret }
+          : (() => { const d = argCollapse(env, caret.path, caret.index); return { kind: 'glyph' as const, ops: d.ops, caret: d.caret }; })();
       }
       if (caret.index >= args.length || args[caret.index] === null) {
         // A4 mirror: Del at the lhs row's end seam is the glyph zone left of `=`.
@@ -1753,17 +1211,12 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
       // 2D structure arms the D5 highlight (was the named no-op); rows and
       // fenced containers right-adjacent stay named no-ops.
       if (isD5Structure(target)) return d5GateFwd(env, [...caret.path, caret.index], caret, ctx);
-      if (isRowNode(target) || target.type === 'group' || target.type === 'fn') {
+      if (isRowNode(target) || target.type === 'fn') {
         return delNoop(caret); // rows/containers right-adjacent: unruled
       }
-      if (target.type === 'fence') {
-        const ref = refOfPath([...caret.path, caret.index]);
-        return { kind: 'token-death', ops: [{ op: 'deleteAt', at: posOfRef(ref) }], caret };
-      }
       if (!isTokenNodeLeft(target)) return delNoop(caret);
-      const keep = ctx.ctrl ? '' : tokenText(target).slice(1);
       if (ctx.ctrl) return delTokenDeath(env, [...caret.path, caret.index], caret);
-      return forwardText(env, target, [...caret.path, caret.index], keep, caret, ctx);
+      return forwardText(env, target, [...caret.path, caret.index], tokenText(target).slice(1), caret, ctx);
     }
   }
 }
@@ -1771,9 +1224,9 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
 const isTokenNodeLeft = (node: NodeJson): boolean =>
   node.type === 'sym' || node.type === 'num' || node.type === 'unit';
 
-/** OA-fence-flank's Del at a closed fenced container: the movable close
- *  glyph deletes (close → false), the caret stays at the content end —
- *  `1/(a+b|)` + Del → `1/(a+b|`. One op. */
+/** Del at a closed fn's content end: the movable close glyph deletes
+ *  (close → false), the caret stays at the content end — `sin(a+b|)` + Del
+ *  → `sin(a+b|`. One op. */
 function flipCloseFwd(env: Envelope, containerPath: Path, container: NodeJson, caret: Caret): DeleteDecision {
   const rebuilt = fenceFlip(container, false);
   return {
@@ -1784,26 +1237,15 @@ function flipCloseFwd(env: Envelope, containerPath: Path, container: NodeJson, c
 }
 
 /** The forward gap right of the caret's own node: the next right-adjacent
- *  args cell — its first character (D1 mirror) / the whole token (D3). At
- *  the content end of a CLOSED fenced container the 4b-1 OA-fence-flank
- *  Del applies instead: the movable `)` glyph deletes (close → false, the
- *  caret stays at the content end — `1/(a+b|)` + Del → `1/(a+b|`). */
+ *  row cell — its first character (D1 mirror) / the whole token (D3). At the
+ *  content end of a CLOSED fn the Del flips the movable close (OA-fence-flank). */
 function forwardGap(env: Envelope, caret: Caret, ctx: { ctrl: boolean; units: ReadonlySet<string> }): DeleteDecision {
   if (caret.kind === 'empty') return delNoop(caret);
   const path = caret.path as Path;
   const ref = refOfPath(path);
   if (ref.at !== 'cell') {
-    // Root/slot content ends sit past the tree edge (the N3 mirror) —
-    // except a closed group's single-token child: its content end IS the
-    // pre-fence position (OA-fence-flank's Del).
-    if (ref.at === 'slot' && ref.slot === 'child') {
-      const group = nodeAt(env, ref.path) as NodeJson;
-      if (group.type === 'group' && isClosed(group)) {
-        return flipCloseFwd(env, ref.path, group, caret);
-      }
-    }
-    // A4 mirror: Del at the lhs content's end (a token's in-token end, a
-    // container's right flank) is the glyph zone left of the `=`.
+    // Root/slot content ends sit past the tree edge (the N3 mirror).
+    // A4 mirror: Del at the lhs content's end is the glyph zone left of the `=`.
     const assignPath = atAssignLhsEnd(env, caret);
     if (assignPath !== null) return assignGlyphDeleteFwd(env, assignPath, caret);
     return delNoop(caret);
@@ -1811,50 +1253,19 @@ function forwardGap(env: Envelope, caret: Caret, ctx: { ctrl: boolean; units: Re
   const row = nodeAt(env, ref.path) as NodeJson;
   const args = rowArgs(row);
   const next = ref.index + 1;
-  // OA-seam-family (6): Del at the LEFT-edge station of an illegal pair's gap
-  // deletes the gap (the merge) — the forward mirror of BS at the right-edge
-  // station. A legal pair's seam keeps the D1 mirror (the right cell's first
-  // character, below). Guard refusals are silent no-ops.
-  if (
-    row.type === 'op' && rowIsImplicit(row) && next < args.length && args[next] !== null &&
-    !pairLegalJson(args[ref.index] as NodeJson, args[next] as NodeJson)
-  ) {
-    const merge = gapMerge(env, ref.path, next);
-    return merge !== null ? { kind: 'gap', ops: merge.ops, caret: merge.caret } : delNoop(caret);
-  }
-  // B-33 (1) + OA-del-glyph (rightward reading): at a cell's right edge —
-  // the before-glyph station (a token's in-token end / a node-on-token
-  // caret) — Del removes the separator glyph AHEAD when the next cell is
-  // filled; the cells bond (glyphBond), the caret rests at the left
-  // operand's right edge (B-33 (2)). The behind-glyph row seam keeps the
-  // D1/D3 mirror below; a dangling glyph ahead (a pending cell) keeps the
-  // named no-op.
-  if (row.type === 'op' && !rowIsImplicit(row) && next < args.length && args[next] !== null) {
-    const bond = glyphBond(env, ref.path, ref.index);
-    return { kind: 'glyph', ops: bond.ops, caret: bond.caret };
-  }
   if (next >= args.length || args[next] === null) {
     // A pending cell / plain row end is the unruled forward mirror (named)
-    // — but a fenced content end takes the OA-fence-flank Del first: the
-    // row may be a group's hosted child row, or the row IS an fn (then the
-    // caret sits at the LAST argument's end), with the close fence present.
+    // — but a fenced content end takes the Del close-flip first: the row may
+    // be an fn (then the caret sits at the LAST argument's end).
     if (row.type === 'fn') {
       return isClosed(row) ? flipCloseFwd(env, ref.path, row, caret) : delNoop(caret);
     }
-    const rowRef = refOfPath(ref.path);
-    if (rowRef.at === 'slot' && rowRef.slot === 'child') {
-      const group = nodeAt(env, rowRef.path) as NodeJson;
-      if (group.type === 'group' && isClosed(group)) {
-        return flipCloseFwd(env, rowRef.path, group, caret);
-      }
+    if (next >= args.length && ref.at === 'cell') {
+      // the caret's own row ends here, but the forward gap continues in the
+      // ANCESTOR row past this cell — ascend cell-by-cell.
+      return forwardGapAscend(env, caret, ref);
     }
-    if (next >= args.length && rowRef.at === 'cell') {
-      // 2026-12-14 testlog flag seq 378: the caret's own row ends here, but the
-      // forward gap continues in the ANCESTOR row past this cell (`(−b|+√…)` —
-      // Del removes the `+` ahead, it does not no-op).
-      return forwardGapAscend(env, caret, rowRef);
-    }
-    return delNoop(caret); // a pending cell / row end — the forward glyph mirror is unruled (named)
+    return delNoop(caret); // a pending cell / row end — unruled (named)
   }
   const target = args[next] as NodeJson;
   if (target.type === 'glyph') {
@@ -1862,27 +1273,18 @@ function forwardGap(env: Envelope, caret: Caret, ctx: { ctrl: boolean; units: Re
     // forward glyph rule — chunk 3); the caret stays at its own token's end.
     return delExprCell(env, { at: 'cell', path: ref.path, index: next }, caret);
   }
-  if (isD5Structure(target) || isRowNode(target) || target.type === 'group' || target.type === 'fn') {
+  if (isD5Structure(target) || isRowNode(target) || target.type === 'fn') {
     return delNoop(caret); // structures/nested rows/containers: unruled mirrors
-  }
-  if (target.type === 'fence') {
-    // A dangling close fence is a movable glyph token (C4): the glyph goes whole.
-    const fenceRef = refOfPath([...ref.path, next]);
-    return { kind: 'token-death', ops: [{ op: 'deleteAt', at: posOfRef(fenceRef) }], caret };
   }
   if (ctx.ctrl) return delTokenDeath(env, [...ref.path, next], caret);
   return forwardText(env, target, [...ref.path, next], tokenText(target).slice(1), caret, ctx);
 }
 
-/** 2026-12-14 testlog flag seq 378 — the ancestor walk of forwardGap: the
- *  caret at a cell's right edge whose own row ends there, but the visual gap
- *  continues in the parent row past that cell. Ascend cell-by-cell: an
- *  explicit ancestor op row with a filled next cell takes the OA-del-glyph
- *  bond (the separator glyph ahead goes); an illegal implicit pair takes the
- *  gap merge; a true content end of a closed fenced container (an fn row, or
- *  a group's hosted child row) flips the movable close (OA-fence-flank). A
- *  pending cell ahead, an fn mid-arguments (the comma is not a gap), or the
- *  tree edge keep the named no-op. */
+/** The ancestor walk of forwardGap: the caret at a cell's right edge whose own
+ *  row ends there, but the visual gap continues in the parent row past that
+ *  cell. Ascend cell-by-cell: a true content end of a closed fn flips the
+ *  movable close; a glyph cell ahead dies whole; anything else keeps the named
+ *  no-op. */
 function forwardGapAscend(env: Envelope, caret: Caret, startRef: Extract<Ref, { at: 'cell' }>): DeleteDecision {
   let cellRef: Extract<Ref, { at: 'cell' }> = startRef;
   for (;;) {
@@ -1890,37 +1292,20 @@ function forwardGapAscend(env: Envelope, caret: Caret, startRef: Extract<Ref, { 
     if (row === null || !isRowNode(row)) return delNoop(caret);
     const args = rowArgs(row);
     const next = cellRef.index + 1;
-    if (row.type === 'op') {
-      if (
-        rowIsImplicit(row) && next < args.length && args[next] !== null &&
-        !pairLegalJson(args[cellRef.index] as NodeJson, args[next] as NodeJson)
-      ) {
-        const merge = gapMerge(env, cellRef.path, next);
-        return merge !== null ? { kind: 'gap', ops: merge.ops, caret: merge.caret } : delNoop(caret);
-      }
-      if (!rowIsImplicit(row) && next < args.length && args[next] !== null) {
-        const bond = glyphBond(env, cellRef.path, cellRef.index);
-        return { kind: 'glyph', ops: bond.ops, caret: bond.caret };
-      }
-      if (next >= args.length) {
-        const rowRef = refOfPath(cellRef.path);
-        if (rowRef.at === 'slot' && rowRef.slot === 'child') {
-          const group = nodeAt(env, rowRef.path) as NodeJson;
-          if (group !== null && group.type === 'group' && isClosed(group)) {
-            return flipCloseFwd(env, rowRef.path, group, caret);
-          }
-        }
-        if (rowRef.at === 'cell') {
-          cellRef = rowRef;
-          continue;
-        }
-      }
-      return delNoop(caret); // a pending cell ahead / the tree edge: named no-op
-    }
     if (row.type === 'fn' && next >= args.length && isClosed(row)) {
       return flipCloseFwd(env, cellRef.path, row, caret);
     }
-    return delNoop(caret); // an fn mid-arguments: the comma is not a deletable gap
+    if (next < args.length && args[next] !== null) {
+      const target = args[next] as NodeJson;
+      if (target.type === 'glyph') return delExprCell(env, { at: 'cell', path: cellRef.path, index: next }, caret);
+      return delNoop(caret); // structures / rows / tokens ahead: unruled mirrors
+    }
+    const rowRef = refOfPath(cellRef.path);
+    if (rowRef.at === 'cell') {
+      cellRef = rowRef;
+      continue;
+    }
+    return delNoop(caret); // the tree edge: named no-op
   }
 }
 
