@@ -342,6 +342,17 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
         caret = firstResolving(env, clickHalves(hit.fraction, leftEdge, rightEdge)) ?? fallback;
         break;
       }
+      // 2026-12-15 rework: an expr's seam marker is always an ILLEGAL split —
+      // the same two edge stations across the wide red gap (left half → the
+      // left cell's right edge, right half → the right cell's left edge).
+      if (row !== null && row.type === 'expr' && left !== null && right !== null) {
+        const rightEdge: Caret = isTokenNode(right)
+          ? { kind: 'token', path: [...hit.path, hit.index], index: 0 }
+          : { kind: 'row', path: hit.path, index: hit.index };
+        const leftEdge = entryStation(env, [...hit.path, hit.index - 1], 'right', registry) ?? rightEdge;
+        caret = firstResolving(env, clickHalves(hit.fraction, leftEdge, rightEdge)) ?? fallback;
+        break;
+      }
       caret = { kind: 'row', path: hit.path, index: hit.index };
       break;
     }

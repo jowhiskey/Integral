@@ -34,6 +34,8 @@ import {
   insertSuggestion as engineInsertSuggestion,
   nodeAt,
   noopReportCount,
+  parenAtCaret,
+  parenPartnerOf,
   redo as engineRedo,
   reportNoop,
   resolveBoundary,
@@ -959,15 +961,42 @@ export class EditorController {
     return armed;
   }
 
+  /** 2026-12-15 rework (ruling 4): the fence ref of an expr PAREN GLYPH
+   *  CELL path — keyed by cell path + side like any container fence ref, so
+   *  the fenceByRef element lookup is shared. Null for non-paren paths. */
+  private glyphFenceRef(env: Envelope, path: Path): FenceRef | null {
+    const node = nodeAt(env, path);
+    if (node === null || node.type !== 'glyph') return null;
+    const g = (node as { glyph: string }).glyph;
+    return g === '(' || g === ')'
+      ? { path, side: g === '(' ? 'open' : 'close' }
+      : null;
+  }
+
+  /** The partner ref of a fence ref: an expr paren glyph cell pairs by the
+   *  LOCAL stack-scan (parenPartnerOf); v1 container/fence refs keep
+   *  fencePartnerOf. Null when the pair is DANGLING. */
+  private partnerRefOf(env: Envelope, ref: FenceRef): FenceRef | null {
+    if (this.glyphFenceRef(env, ref.path) !== null) {
+      const partner = parenPartnerOf(env, ref.path);
+      return partner === null ? null : this.glyphFenceRef(env, partner);
+    }
+    return fencePartnerOf(env, ref.path, ref.side);
+  }
+
   /** Paren redesign chunk 2 (2026-12-14): the fence pair the caret touches —
-   *  the touched glyph plus its partner per the engine matchers
-   *  (fenceAtCaret + fencePartnerOf); null when the caret touches no fence or
-   *  the touch is DANGLING (no partner — dangling parens get no paint). */
+   *  the touched glyph plus its partner per the engine matchers; null when
+   *  the caret touches no fence or the touch is DANGLING (no partner —
+   *  dangling parens get no paint). 2026-12-15 rework (chunk 4): an expr's
+   *  paren glyph cells resolve FIRST (parenAtCaret, cell-ref keyed); v1
+   *  container fences keep fenceAtCaret. */
   private caretFencePair(): readonly [FenceRef, FenceRef] | null {
     const env = toJSON(this.state.root);
-    const at = fenceAtCaret(env, this.state.caret);
+    const parenPath = parenAtCaret(env, this.state.caret);
+    const at: FenceRef | null =
+      parenPath === null ? fenceAtCaret(env, this.state.caret) : this.glyphFenceRef(env, parenPath);
     if (at === null) return null;
-    const partner = fencePartnerOf(env, at.path, at.side);
+    const partner = this.partnerRefOf(env, at);
     if (partner === null) return null;
     return [at, partner];
   }
@@ -1015,12 +1044,14 @@ export class EditorController {
     this.refreshFenceHover();
   }
 
-  /** The hover pair: the hovered glyph plus its partner per fencePartnerOf;
-   *  null when nothing is hovered or the hover is DANGLING (no paint/wash). */
+  /** The hover pair: the hovered glyph plus its partner (partnerRefOf —
+   *  paren glyph cells of an expr pair by the local stack-scan, container
+   *  fences by fencePartnerOf); null when nothing is hovered or the hover
+   *  is DANGLING (no paint/wash). */
   private hoverFencePair(): readonly [FenceRef, FenceRef] | null {
     if (this.hoveredFence === null) return null;
     const env = toJSON(this.state.root);
-    const partner = fencePartnerOf(env, this.hoveredFence.path, this.hoveredFence.side);
+    const partner = this.partnerRefOf(env, this.hoveredFence);
     if (partner === null) return null;
     return [this.hoveredFence, partner];
   }

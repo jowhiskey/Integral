@@ -774,15 +774,13 @@ function exprCellUnitKind(cell: MathNode): ExprOperandKind | null {
   }
 }
 
-/**
- * The pairwise gate of an expr (rules 2/5): tokenize the cells into operand
- * units and glyphs — a paren span is atomic via a LOCAL stack-scan
- * (cross-expr parens never match; an unmatched fence is a plain fence token
- * that breaks adjacency and never seams) — then check every directly
- * juxtaposed operand pair (no operator glyph between) with exprSeamLegal.
- */
-export function exprGatePasses(cells: readonly MathNode[]): boolean {
-  const tokens: (ExprOperandKind | 'sep' | 'fence')[] = [];
+/** The expr cells tokenized into operand units and glyphs (the shared scan
+ *  of the pairwise gate): each token's kind + starting cell index. A paren
+ *  span is atomic via a LOCAL stack-scan (cross-expr parens never match; an
+ *  unmatched fence is a plain fence token that breaks adjacency and never
+ *  seams). The MathNode mirror of validation.ts exprUnitTokensJson. */
+function exprCellTokens(cells: readonly MathNode[]): { kind: ExprOperandKind | 'sep' | 'fence'; start: number }[] {
+  const tokens: { kind: ExprOperandKind | 'sep' | 'fence'; start: number }[] = [];
   let i = 0;
   while (i < cells.length) {
     const cell = cells[i];
@@ -803,29 +801,49 @@ export function exprGatePasses(cells: readonly MathNode[]): boolean {
           }
         }
         if (j < cells.length) {
-          tokens.push('span');
+          tokens.push({ kind: 'span', start: i });
           i = j + 1;
           continue;
         }
-        tokens.push('fence'); // unmatched open fence: not a unit, never a seam
+        tokens.push({ kind: 'fence', start: i }); // unmatched open fence: not a unit, never a seam
         i += 1;
         continue;
       }
-      tokens.push(glyph === ')' ? 'fence' : 'sep');
+      tokens.push({ kind: glyph === ')' ? 'fence' : 'sep', start: i });
       i += 1;
       continue;
     }
-    tokens.push(exprCellUnitKind(cell) ?? 'fence');
+    tokens.push({ kind: exprCellUnitKind(cell) ?? 'fence', start: i });
     i += 1;
   }
+  return tokens;
+}
+
+/** The illegal-juxtaposition seam indices of an expr's cells (ruling 5 —
+ *  the MathNode mirror of validation.ts exprSeamIndicesJson): the cell index
+ *  where an operand unit directly follows another with no separator glyph
+ *  between and exprSeamLegal rejects the pair. Fences never seam. Both
+ *  renderers (string + editor DOM) place the seam marker at exactly these
+ *  indices — the gate's own pairwise check, byte-parallel. */
+export function exprSeamIndicesOf(cells: readonly MathNode[]): number[] {
+  const tokens = exprCellTokens(cells);
+  const seams: number[] = [];
   for (let t = 1; t < tokens.length; t += 1) {
-    const prev = tokens[t - 1];
-    const cur = tokens[t];
-    if (prev !== 'sep' && prev !== 'fence' && cur !== 'sep' && cur !== 'fence') {
-      if (!exprSeamLegal(prev, cur)) return false;
+    const prev = tokens[t - 1].kind;
+    const cur = tokens[t].kind;
+    if (prev !== 'sep' && prev !== 'fence' && cur !== 'sep' && cur !== 'fence' && !exprSeamLegal(prev, cur)) {
+      seams.push(tokens[t].start);
     }
   }
-  return true;
+  return seams;
+}
+
+/**
+ * The pairwise gate of an expr (rules 2/5): no illegal juxtaposition among
+ * the directly adjacent operand units (no operator glyph between).
+ */
+export function exprGatePasses(cells: readonly MathNode[]): boolean {
+  return exprSeamIndicesOf(cells).length === 0;
 }
 
 /**
@@ -909,6 +927,15 @@ export class ExprNode extends MathNode {
     });
   }
   protected mathmlContent(): string {
-    return `<mrow>${this.cells.map((cell) => this.childMathml(cell)).join('')}</mrow>`;
+    // An ILLEGAL juxtaposition boundary renders the OA-seam-family (2) marker
+    // (2026-12-15, ruling 5 — rendered from the gate at exprSeamIndicesOf),
+    // byte-parallel with the editor DOM builder's classed mspace.
+    const seams = new Set(exprSeamIndicesOf(this.cells));
+    const parts: string[] = [];
+    this.cells.forEach((cell, i) => {
+      if (i > 0 && seams.has(i)) parts.push(SEAM_MARKER);
+      parts.push(this.childMathml(cell));
+    });
+    return `<mrow>${parts.join('')}</mrow>`;
   }
 }

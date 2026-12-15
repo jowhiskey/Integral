@@ -18,6 +18,7 @@ import type { MathNode } from '../ast/nodes.js';
 import {
   AssignNode,
   ExprNode,
+  exprSeamIndicesOf,
   FunctionNode,
   GlyphNode,
   GroupNode,
@@ -167,10 +168,14 @@ export interface RenderedMath {
   /** THE FENCE ELEMENT MAP (rework session 3): every rendered fence glyph →
    *  its owning node + side. Covers the group/fn OPEN parens, the container
    *  CLOSE parens (rendered by the container itself — no uid of their own,
-   *  which is exactly why D7/D8 needed an addressable map), and the dangling
-   *  fence-node close tokens (C4, S-097). A `close: false` container renders
-   *  NO close element — those containers appear in `fencesMissingClose`
-   *  bound to their own container element (the missing-close state). */
+   *  which is exactly why D7/D8 needed an addressable map), the dangling
+   *  fence-node close tokens (C4, S-097), and — 2026-12-15 rework, ruling
+   *  4 — the expr PAREN GLYPH CELLS, keyed by their cell path + side (the
+   *  mo carries the cell's own uid, so the click path's same-path guard keeps
+   *  it a node hit; the paint/hover read it through fenceByRef). A
+   *  `close: false` container renders NO close element — those containers
+   *  appear in `fencesMissingClose` bound to their own container element
+   *  (the missing-close state). */
   readonly fenceGlyphs: ReadonlyMap<Element, { readonly path: Path; readonly side: 'open' | 'close' }>;
   /** Fence ref key (`fenceRefKey`) → the glyph element — the reverse of
    *  fenceGlyphs, for ref-driven paint (the caret/hover fence pair). */
@@ -239,6 +244,23 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
   const registerFence = (glyph: Element, path: Path, side: 'open' | 'close'): void => {
     fenceGlyphs.set(glyph, { path, side });
     fenceByRef.set(fenceRefKey({ path, side }), glyph);
+  };
+
+  /** The classed seam-marker mspace at boundary `index` of the row at `path`
+   *  (OA-seam-family (2)): the wide red carrier, registered as the gap's
+   *  click target (seamGaps + gapBySeam). Shared by implicit op rows and
+   *  expr rows (2026-12-15 rework) — byte-parallel with the string renderer's
+   *  SEAM_MARKER at the same gate indices. */
+  const seamMarker = (path: Path, index: number): Element => {
+    const seam = el('mspace');
+    seam.setAttribute('class', SEAM_CLASS);
+    seam.setAttribute('width', SEAM_WIDTH);
+    seam.setAttribute('height', SEAM_HEIGHT);
+    seam.setAttribute('depth', SEAM_DEPTH);
+    seam.setAttribute('style', SEAM_STYLE);
+    seamGaps.set(seam, { path, index });
+    gapBySeam.set(`${pathKey(path)}/${index}`, seam);
+    return seam;
   };
 
   /** The movable close fence: appended when present; close:false binds the
@@ -334,14 +356,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         const illegal = prev !== null && arg !== null && !implicitPairLegal(prev, arg);
         const pending = (prev !== null) !== (arg !== null); // exactly one side pending
         if (illegal || pending) {
-          const seam = el('mspace');
-          seam.setAttribute('class', SEAM_CLASS);
-          seam.setAttribute('width', SEAM_WIDTH);
-          seam.setAttribute('height', SEAM_HEIGHT);
-          seam.setAttribute('depth', SEAM_DEPTH);
-          seam.setAttribute('style', SEAM_STYLE);
-          seamGaps.set(seam, { path, index: i });
-          gapBySeam.set(`${pathKey(path)}/${i}`, seam);
+          const seam = seamMarker(path, i);
           gapEls[i] = seam;
           out.push(seam);
         }
@@ -579,21 +594,29 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         return own(path, [mrow], mrow);
       }
       case 'expr': {
-        // The expr node (2026-12-15 rework, AST-only in chunk 1): the plain
-        // mrow of its cell fragments, each cell addressed by its index step.
-        // Cell-level caret/paint wiring lands with the engine chunks.
+        // The expr node (2026-12-15 rework, chunk 4): the plain mrow of its
+        // cell fragments, each cell addressed by its index step; an ILLEGAL
+        // juxtaposition boundary (the gate's own exprSeamIndicesOf) renders
+        // the classed seam marker — byte-parallel with the string renderer.
         const expr = node as ExprNode;
+        const seams = new Set(exprSeamIndicesOf(expr.cells));
         const mrow = el('mrow');
         expr.cells.forEach((cell, i) => {
+          if (i > 0 && seams.has(i)) mrow.appendChild(seamMarker(path, i));
           for (const f of fragment(cell, [...path, i])) mrow.appendChild(f);
         });
         return own(path, [mrow], mrow);
       }
       case 'glyph': {
-        // A flat glyph cell of an expr: one mo (fence="true" for parens).
+        // A flat glyph cell of an expr: one mo (fence="true" for parens). A
+        // PAREN glyph cell joins the fence element map keyed by its CELL path
+        // + side (2026-12-15 rework, ruling 4) — the click path's same-path
+        // guard keeps the mo's own uid as a node hit; the caret/hover paint
+        // resolves the pair through fenceByRef like any container fence.
         const glyph = (node as GlyphNode).glyph;
         const fence = glyph === '(' || glyph === ')';
         const m = mo(fence ? glyph : GLYPH_DISPLAY[glyph], fence);
+        if (fence) registerFence(m, path, glyph === '(' ? 'open' : 'close');
         return own(path, [m], m);
       }
     }
