@@ -4,6 +4,8 @@
 
 import { all, create, createUnit, Unit } from 'mathjs';
 
+import { PLACEHOLDER_NAME_PATTERN, SYM_NAME_PATTERN } from './nodes.js';
+
 /** Static vocabulary: constants, units, built-in functions. Passed once at editor init. */
 export interface StaticVocabulary {
   constants: readonly string[];
@@ -44,6 +46,28 @@ export function isUnitSymbolShape(name: string): boolean {
  *  throws, never reaching the unit `min`). Such strings cannot be units. */
 export function isParserShadowed(name: string): boolean {
   return math[name] !== undefined;
+}
+
+/** True iff `name` is a unit name mathjs itself recognizes (the autoconvert
+ *  predicate for typed letter runs, 2026-12-15 ruling 6 — a letter run
+ *  exactly matching a unit becomes a valueless unit, not a symbol). */
+export function isUnitName(name: string): boolean {
+  return math.Unit.isValuelessUnit(name);
+}
+
+/**
+ * True iff `name` is a legal flat symbol name (2026-12-15 ruling 6): one
+ *  mathjs identifier token (ASCII letter, then letters/digits — the shape
+ *  mathjs tokenizes as a single symbol), not the reserved `_i<n>` placeholder
+ *  prefix (the expr→mathjs splice addresses structure cells as `_i<n>` symbols),
+ *  and not a name the expression parser resolves as a function or constant
+ *  first. Unit-named runs are NOT refused here — they autoconvert to a
+ *  valueless unit at the typing layer (`m` alone stays a symbol, mathjs
+ *  parity). The identifier pattern + reservation are enforced at fromJSON
+ *  for expr-cell syms; the full predicate is the typing-layer gate.
+ */
+export function isSymNameLegal(name: string): boolean {
+  return SYM_NAME_PATTERN.test(name) && !PLACEHOLDER_NAME_PATTERN.test(name) && !isParserShadowed(name);
 }
 
 /**

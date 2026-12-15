@@ -13,6 +13,7 @@
 
 import {
   AssignNode,
+  ExprNode,
   FractionNode,
   FunctionNode,
   GroupNode,
@@ -26,6 +27,7 @@ import {
   UNARY_OPS,
   UnitNode,
   assignLhsName,
+  exprGatePasses,
   implicitPairLegal,
   projectsUnaryRow,
 } from './nodes.js';
@@ -120,6 +122,25 @@ function isEvaluableAt(node: MathNode | null, atRoot: boolean): boolean {
       if (!atRoot) return false;
       const assign = node as AssignNode;
       return assignLhsName(assign.lhs) !== null && isEvaluableAt(assign.rhs, false);
+    }
+    case 'glyph':
+      // A flat glyph cell is never a value by itself — the enclosing expr
+      // parses the row (see the expr case).
+      return false;
+    case 'expr': {
+      // 2026-12-15 ruling 2: isEvaluable(expr) = the pairwise gate passes +
+      // every non-glyph cell is evaluable + a try-toMathNode succeeds (a
+      // mathjs parse throw — dangling fence, trailing glyph, … — means
+      // incomplete, never a value).
+      const expr = node as ExprNode;
+      if (expr.cells.length === 0 || !exprGatePasses(expr.cells)) return false;
+      if (!expr.cells.every((cell) => cell.type === 'glyph' || isEvaluableAt(cell, false))) return false;
+      try {
+        expr.toMathNode();
+        return true;
+      } catch {
+        return false;
+      }
     }
   }
 }

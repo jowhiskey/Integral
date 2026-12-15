@@ -10,6 +10,13 @@
  */
 export type FencePath = readonly (number | string)[];
 
+/**
+ * Flat glyph cells of an `expr` (2026-12-15 expr-node rework): + − × mod ( ) ,
+ * stored ASCII, rendered with the display glyphs. The structure keys / ^ √
+ * stay 2D structure nodes and are never glyphs.
+ */
+export type ExprGlyph = '+' | '-' | '*' | 'mod' | '(' | ')' | ',';
+
 export type NodeJson =
   // dot: the in-progress trailing decimal point (T4/S-012) — the number
   // renders `5.` and the in-token offsets address the dot (storable; additive,
@@ -44,7 +51,18 @@ export type NodeJson =
   // fence: a close-fence glyph token (the movable-paren model). open = path to
   // the paired open fence (a group/fn missing its own close); omitted/null =
   // a dangling close with nothing unclosed. Storable + renders, never a value.
-  | { type: 'fence'; side: 'close'; open?: FencePath | null };
+  | { type: 'fence'; side: 'close'; open?: FencePath | null }
+  // glyph (2026-12-15 expr-node rework): a flat glyph cell — legal ONLY as a
+  // direct cell of an expr (the fromJSON boundary rejects it anywhere else).
+  // A glyph is never a value by itself; the enclosing expr parses the row.
+  | { type: 'glyph'; glyph: ExprGlyph }
+  // expr (2026-12-15 expr-node rework): the flat layer — ONE node holding a
+  // whole flat row (num/sym/glyph cells plus structure cells), rendered as a
+  // plain <mrow> and parsed by mathjs at projection time. cells holds nodes
+  // only (never null); op/group/fence/expr/assign are not legal cells — all
+  // cell restrictions are enforced at the fromJSON boundary, the type stays
+  // shape-only like the rest of the contract.
+  | { type: 'expr'; cells: NodeJson[] };
 
 /** Envelope per formula: { "v": 1, "root": …node }. root null = entirely empty formula. */
 export interface Envelope {

@@ -133,7 +133,10 @@ function stationsOf(root: NodeJson | null): Caret[] {
 
 describe('nav profile registry', () => {
   // 2026-11-11 (`=` session, rules A1–A7): the 12th node type `assign` joins the registry.
-  const TYPES = ['num', 'sym', 'sub', 'op', 'fn', 'group', 'frac', 'pow', 'root', 'unit', 'fence', 'assign'] as const;
+  // 2026-12-15 (expr-node rework, chunk 1 — AST-only): `expr` + `glyph` join the
+  // registry with inert placeholder profiles; cell-level nav lands with the
+  // engine chunks.
+  const TYPES = ['num', 'sym', 'sub', 'op', 'fn', 'group', 'frac', 'pow', 'root', 'unit', 'fence', 'assign', 'expr', 'glyph'] as const;
 
   it('has exactly one profile per node type', () => {
     expect(Object.keys(NAV_PROFILES).sort()).toEqual([...TYPES].sort());
@@ -153,6 +156,8 @@ describe('nav profile registry', () => {
       unit: 'slots',
       fence: 'leaf',
       assign: 'slots',
+      expr: 'args',
+      glyph: 'leaf',
     };
     for (const type of TYPES) expect(NAV_PROFILES[type].children).toBe(expectChildren[type]);
   });

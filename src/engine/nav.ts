@@ -188,6 +188,11 @@ export const NAV_PROFILES: NavRegistry = {
   // A close-fence glyph token (movable-paren model) is a plain leaf in the
   // row geography — full caret/nav treatment arrives with session 3's fence map.
   fence: LEAF_PROFILE,
+  // expr/glyph (2026-12-15 rework, chunk 1 — AST-only, inert here): the expr's
+  // cells are a row (numeric steps, like an args row) for now; the glyph cell
+  // is a leaf. Cell-level nav lands with the engine chunks of the rework.
+  expr: ROW_PROFILE,
+  glyph: LEAF_PROFILE,
 };
 
 const profileFor = (registry: NavRegistry, node: NodeJson): NavProfile =>

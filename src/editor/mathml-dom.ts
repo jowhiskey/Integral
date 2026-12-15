@@ -13,10 +13,13 @@
 // repaint after surgical MathML DOM changes): buildMathML produces a fresh <math>
 // tree every call; the controller replaceChild's it.
 
+import type { ExprGlyph } from '../ast/json.js';
 import type { MathNode } from '../ast/nodes.js';
 import {
   AssignNode,
+  ExprNode,
   FunctionNode,
+  GlyphNode,
   GroupNode,
   NumberNode,
   OperatorNode,
@@ -48,6 +51,18 @@ const OP_DISPLAY: Readonly<Record<string, string>> = {
   unaryPlus: '+',
   pow: '^',
   mod: 'mod',
+};
+
+/** Flat glyph cell (expr, 2026-12-15 rework) → displayed glyph. Mirrors the
+ *  AST renderer's GLYPH_DISPLAY; the parity pin catches drift. */
+const GLYPH_DISPLAY: Readonly<Record<ExprGlyph, string>> = {
+  '+': '+',
+  '-': '−',
+  '*': '×',
+  mod: 'mod',
+  '(': '(',
+  ')': ')',
+  ',': ',',
 };
 
 /** Thin space between a unit's value and its symbol (~0.167em). */
@@ -562,6 +577,24 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         mrow.appendChild(eq);
         mrow.appendChild(slotChild(path, 'rhs', assign.rhs));
         return own(path, [mrow], mrow);
+      }
+      case 'expr': {
+        // The expr node (2026-12-15 rework, AST-only in chunk 1): the plain
+        // mrow of its cell fragments, each cell addressed by its index step.
+        // Cell-level caret/paint wiring lands with the engine chunks.
+        const expr = node as ExprNode;
+        const mrow = el('mrow');
+        expr.cells.forEach((cell, i) => {
+          for (const f of fragment(cell, [...path, i])) mrow.appendChild(f);
+        });
+        return own(path, [mrow], mrow);
+      }
+      case 'glyph': {
+        // A flat glyph cell of an expr: one mo (fence="true" for parens).
+        const glyph = (node as GlyphNode).glyph;
+        const fence = glyph === '(' || glyph === ')';
+        const m = mo(fence ? glyph : GLYPH_DISPLAY[glyph], fence);
+        return own(path, [m], m);
       }
     }
   };

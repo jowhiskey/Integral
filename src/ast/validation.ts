@@ -64,8 +64,60 @@ function isMultiCellRow(
   return n.type === 'op' && !except.includes(n.op as string) && Array.isArray(n.args) && n.args.length >= 2;
 }
 
+/** Raw-JSON glyph-cell check (the walk here is on untrusted JSON, not nodes). */
+function isGlyphJson(value: unknown, glyph?: string): boolean {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  if (rec.type !== 'glyph') return false;
+  return glyph === undefined || rec.glyph === glyph;
+}
+
+/** Top-level operand-unit scan of a raw expr cells array (2026-12-15 rework):
+ *  paren spans are atomic via a LOCAL stack-scan — the same tokenization as
+ *  the nodes.ts gate; separator glyphs and unmatched fences are not units.
+ *  Returns the unit count and whether the whole expr is one paren span
+ *  (fully paren-wrapped). */
+function rawExprUnits(cells: unknown): { count: number; singleSpan: boolean } {
+  if (!Array.isArray(cells)) return { count: 0, singleSpan: false };
+  let count = 0;
+  let span = false;
+  let i = 0;
+  while (i < cells.length) {
+    const cell = cells[i];
+    if (isGlyphJson(cell, '(')) {
+      let depth = 0;
+      let j = i;
+      for (; j < cells.length; j += 1) {
+        if (isGlyphJson(cells[j], '(')) depth += 1;
+        else if (isGlyphJson(cells[j], ')')) {
+          depth -= 1;
+          if (depth === 0) break;
+        }
+      }
+      if (j < cells.length) {
+        count += 1;
+        if (count === 1 && i === 0 && j === cells.length - 1) span = true;
+        i = j + 1;
+        continue;
+      }
+      i += 1; // unmatched open fence: not a unit
+      continue;
+    }
+    if (isGlyphJson(cell)) {
+      i += 1; // other glyphs: separators/fences, never units
+      continue;
+    }
+    count += 1;
+    span = false;
+    i += 1;
+  }
+  return { count, singleSpan: span && count === 1 };
+}
+
 /** The pow-base violation of a candidate base, or null. A valued unit counts
- *  as two factors (value × label) and is rejected the same way. */
+ *  as two factors (value × label) and is rejected the same way. An expr base
+ *  (2026-12-15 rework) must be a single operand unit — a multi-unit expr
+ *  base must be fully paren-wrapped. */
 function powBaseViolation(base: unknown, at: string): string | null {
   if (isMultiCellRow(base)) {
     return `${at} is a '${base.op}' row of ${base.args.length} cells — a pow base must be a single node (fence multi-node bases in a group)`;
@@ -74,6 +126,12 @@ function powBaseViolation(base: unknown, at: string): string | null {
     const b = base as Record<string, unknown>;
     if (b.type === 'unit' && b.value !== null && b.value !== undefined) {
       return `${at} is a valued unit — the value is a separate factor and must stay outside the exponent`;
+    }
+    if (b.type === 'expr') {
+      const { count, singleSpan } = rawExprUnits(b.cells);
+      if (count > 1 && !singleSpan) {
+        return `${at} is an expr of ${count} operand units — a pow base must be a single node (fully paren-wrap a multi-cell base)`;
+      }
     }
   }
   return null;
@@ -147,8 +205,18 @@ export function unfencedOperandViolation(root: unknown, path = 'root'): string |
         return visit(node.value, `${at}.value`);
       case 'assign':
         return visit(node.lhs, `${at}.lhs`) ?? visit(node.rhs, `${at}.rhs`);
+      case 'expr': {
+        // 2026-12-15 rework: the flat row's cells are visited like any args
+        // row (cell-tag restrictions are parseNode's job, not this walk).
+        const cells = Array.isArray(node.cells) ? node.cells : [];
+        for (let i = 0; i < cells.length; i += 1) {
+          const found = visit(cells[i], `${at}.cells[${i}]`);
+          if (found !== null) return found;
+        }
+        return null;
+      }
       default:
-        return null; // num/sym/sub/fence are leaves
+        return null; // num/sym/sub/fence/glyph are leaves
     }
   };
   return visit(root, path);

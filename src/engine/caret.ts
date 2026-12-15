@@ -35,6 +35,11 @@ const SLOTS: Readonly<Record<NodeJson['type'], readonly SlotName[]>> = {
   fence: [], // a close-fence glyph token is a leaf (session 1, additive)
   // assign (2026-11-11, the `=` key): lhs/rhs slots, each any single node or null
   assign: ['lhs', 'rhs'],
+  // expr/glyph (2026-12-15 rework, chunk 1 — AST-only, inert here): an expr's
+  // cells are addressed by numeric steps (like an args row), so it owns no
+  // named slots; a glyph cell is a leaf.
+  expr: [],
+  glyph: [],
 };
 
 /**

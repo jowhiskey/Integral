@@ -1,7 +1,7 @@
 // AST node classes per the spec v1 node set. Nodes are dumb data:
 // structure, serialization, and conversions only — no editing methods.
 
-import type { FencePath, NodeJson } from './json.js';
+import type { ExprGlyph, FencePath, NodeJson } from './json.js';
 import type { MathNode as MathJsNode } from 'mathjs';
 import {
   AssignmentNode as MathAssignmentNode,
@@ -10,9 +10,12 @@ import {
   OperatorNode as MathOperatorNode,
   ParenthesisNode as MathParenthesisNode,
   SymbolNode as MathSymbolNode,
+  parse as mathParse,
 } from 'mathjs';
 
-export type NodeTag = 'num' | 'sym' | 'op' | 'fn' | 'group' | 'frac' | 'pow' | 'root' | 'sub' | 'unit' | 'fence' | 'assign';
+export type NodeTag =
+  | 'num' | 'sym' | 'op' | 'fn' | 'group' | 'frac' | 'pow' | 'root' | 'sub' | 'unit' | 'fence' | 'assign'
+  | 'expr' | 'glyph';
 
 /** mathjs function name → operator symbol (for mathjs OperatorNode construction). */
 type MathJsOperatorFn = ConstructorParameters<typeof MathOperatorNode>[1];
@@ -676,5 +679,236 @@ export class AssignNode extends MathNode {
     // Inline `lhs = rhs` row; an empty slot renders the standing □ (T7 split
     // reading, both renderers byte-parallel).
     return `<mrow>${this.childMathml(this.lhs)}<mo>=</mo>${this.childMathml(this.rhs)}</mrow>`;
+  }
+}
+
+// ——— The expr node: the flat layer (2026-12-15 expr-node rework, chunk 1) ———
+//
+// One expr node holds a whole flat row — num/sym cells, glyph cells
+// (+ − × mod ( ) ,) and structure cells — renders as a plain <mrow>, and is
+// parsed by mathjs at projection time (rule 7 amendment, commit 134cacf):
+// the flat cells stringify space-joined (structure cells as parenthesized
+// `_i<n>` placeholders) into math.parse, then each placeholder is spliced
+// with the recursive cell fold via Node.transform. Structure nodes never
+// pass through a string.
+
+/**
+ * Flat symbol-name pattern (2026-12-15 ruling 6): one mathjs identifier
+ * token — an ASCII letter, then letters/digits (a1 ok, a+b never). Enforced
+ * at typing AND at fromJSON for expr-cell syms. The `_i<n>` placeholder
+ * prefix is RESERVED — the expr→mathjs splice addresses structure cells as
+ * `_i<n>` symbols — and refused as a sym name.
+ */
+export const SYM_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9]*$/;
+export const PLACEHOLDER_NAME_PATTERN = /^_i(\d+)$/;
+
+/** True iff `name` is the reserved `_i<n>` splice-placeholder shape. */
+export function isReservedPlaceholderName(name: string): boolean {
+  return PLACEHOLDER_NAME_PATTERN.test(name);
+}
+
+/** Displayed glyph for a stored flat glyph cell (ASCII stored, Unicode shown). */
+const GLYPH_DISPLAY: Readonly<Record<ExprGlyph, string>> = {
+  '+': '+',
+  '-': '\u2212', // −
+  '*': '\u00D7', // ×
+  mod: 'mod',
+  '(': '(',
+  ')': ')',
+  ',': ',',
+};
+
+/** The mathjs token a glyph cell stringifies to (identity — mathjs parses the ASCII forms). */
+const GLYPH_TOKEN: Readonly<Record<ExprGlyph, string>> = {
+  '+': '+',
+  '-': '-',
+  '*': '*',
+  mod: 'mod',
+  '(': '(',
+  ')': ')',
+  ',': ',',
+};
+
+/** A flat glyph cell of an expr. Never a value by itself — toMathNode throws;
+ *  the enclosing expr parses the whole row. */
+export class GlyphNode extends MathNode {
+  readonly type = 'glyph' as const;
+  constructor(readonly glyph: ExprGlyph) {
+    super();
+  }
+  toJSON(): NodeJson {
+    return { type: 'glyph', glyph: this.glyph };
+  }
+  toMathNode(): MathJsNode {
+    throw incomplete('a glyph cell is not a value by itself');
+  }
+  protected mathmlContent(): string {
+    const fence = this.glyph === '(' || this.glyph === ')';
+    return `<mo${fence ? ' fence="true"' : ''}>${GLYPH_DISPLAY[this.glyph]}</mo>`;
+  }
+}
+
+/** The operand-unit kinds of the pairwise seam gate (ruling 5): num; sym
+ *  (sym + sub — both project to one flat symbol); structure (frac/pow/root/
+ *  fn/unit and any other non-leaf cell); span (a paren span, atomic). */
+export type ExprOperandKind = 'num' | 'sym' | 'structure' | 'span';
+
+/** The pairwise seam rule over operand units (2026-12-15 ruling 5): a
+ *  juxtaposed pair is legal iff the left unit is a number, a paren span, or
+ *  a structure cell AND the right unit is not a number. Fences never seam. */
+export function exprSeamLegal(left: ExprOperandKind, right: ExprOperandKind): boolean {
+  return (left === 'num' || left === 'span' || left === 'structure') && right !== 'num';
+}
+
+function exprCellUnitKind(cell: MathNode): ExprOperandKind | null {
+  switch (cell.type) {
+    case 'num':
+      return 'num';
+    case 'sym':
+    case 'sub':
+      return 'sym';
+    case 'glyph':
+      return null;
+    default:
+      return 'structure';
+  }
+}
+
+/**
+ * The pairwise gate of an expr (rules 2/5): tokenize the cells into operand
+ * units and glyphs — a paren span is atomic via a LOCAL stack-scan
+ * (cross-expr parens never match; an unmatched fence is a plain fence token
+ * that breaks adjacency and never seams) — then check every directly
+ * juxtaposed operand pair (no operator glyph between) with exprSeamLegal.
+ */
+export function exprGatePasses(cells: readonly MathNode[]): boolean {
+  const tokens: (ExprOperandKind | 'sep' | 'fence')[] = [];
+  let i = 0;
+  while (i < cells.length) {
+    const cell = cells[i];
+    if (cell.type === 'glyph') {
+      const glyph = (cell as GlyphNode).glyph;
+      if (glyph === '(') {
+        let depth = 0;
+        let j = i;
+        for (; j < cells.length; j += 1) {
+          const inner = cells[j];
+          if (inner.type === 'glyph') {
+            const g = (inner as GlyphNode).glyph;
+            if (g === '(') depth += 1;
+            else if (g === ')') {
+              depth -= 1;
+              if (depth === 0) break;
+            }
+          }
+        }
+        if (j < cells.length) {
+          tokens.push('span');
+          i = j + 1;
+          continue;
+        }
+        tokens.push('fence'); // unmatched open fence: not a unit, never a seam
+        i += 1;
+        continue;
+      }
+      tokens.push(glyph === ')' ? 'fence' : 'sep');
+      i += 1;
+      continue;
+    }
+    tokens.push(exprCellUnitKind(cell) ?? 'fence');
+    i += 1;
+  }
+  for (let t = 1; t < tokens.length; t += 1) {
+    const prev = tokens[t - 1];
+    const cur = tokens[t];
+    if (prev !== 'sep' && prev !== 'fence' && cur !== 'sep' && cur !== 'fence') {
+      if (!exprSeamLegal(prev, cur)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Stringify one cell into the mathjs source text of the enclosing expr
+ * (ruling 10, leaf stringification): num incl. the dot flag (`5.` parses as
+ * 5), sym name, glyph token, sub via its projected name (`x_max`), unit as
+ * `50 mm` (a valueless unit as the bare unit name). Structure cells
+ * (frac/pow/root/fn — and any hand-built non-leaf cell) stringify as a
+ * parenthesized `_i<n>` placeholder and are recorded in `structureCells`; the
+ * parens make the spliced subtree bind as one unit inside the parsed row.
+ */
+function exprCellString(cell: MathNode, structureCells: MathNode[]): string {
+  switch (cell.type) {
+    case 'num': {
+      const n = cell as NumberNode;
+      return String(n.value) + (n.dot ? '.' : '');
+    }
+    case 'sym': {
+      const name = (cell as SymbolNode).name;
+      if (name === '') throw incomplete('expr cell symbol name is empty');
+      if (isReservedPlaceholderName(name)) throw incomplete(`symbol name '${name}' is a reserved _i<n> placeholder`);
+      return name;
+    }
+    case 'glyph':
+      return GLYPH_TOKEN[(cell as GlyphNode).glyph];
+    case 'sub': {
+      const sub = cell as SubscriptNode;
+      if (sub.base === '' || sub.sub === '') throw incomplete('subscript label is empty');
+      return sub.projectedName;
+    }
+    case 'unit': {
+      const unit = cell as UnitNode;
+      if (unit.unit === '') throw incomplete('unit name is empty');
+      return unit.value === null ? unit.unit : `${exprCellString(unit.value, structureCells)} ${unit.unit}`;
+    }
+    default: {
+      const index = structureCells.length;
+      structureCells.push(cell);
+      return `(_i${index})`;
+    }
+  }
+}
+
+/**
+ * The flat row: num/sym/glyph cells plus structure cells, rendered as a plain
+ * <mrow>. Projection (ruling 2): pairwise gate → space-joined stringify →
+ * math.parse → Node.transform splice of each `_i<n>` placeholder with the
+ * recursive structure-cell fold.
+ */
+export class ExprNode extends MathNode {
+  readonly type = 'expr' as const;
+  constructor(readonly cells: MathNode[]) {
+    super();
+  }
+  toJSON(): NodeJson {
+    return { type: 'expr', cells: this.cells.map((cell) => cell.toJSON()) };
+  }
+  toMathNode(): MathJsNode {
+    if (this.cells.length === 0) throw incomplete('expr has no cells');
+    if (!exprGatePasses(this.cells)) {
+      throw incomplete('expr has an illegal operand juxtaposition (seam)');
+    }
+    const structureCells: MathNode[] = [];
+    const text = this.cells.map((cell) => exprCellString(cell, structureCells)).join(' ');
+    let parsed: MathJsNode;
+    try {
+      parsed = mathParse(text);
+    } catch (error) {
+      throw incomplete(`expr does not parse (${(error as Error).message})`);
+    }
+    return parsed.transform((node) => {
+      if (node.type === 'SymbolNode') {
+        const match = PLACEHOLDER_NAME_PATTERN.exec((node as MathSymbolNode).name);
+        if (match !== null) {
+          const cell = structureCells[Number(match[1])];
+          if (cell === undefined) throw incomplete(`placeholder '${(node as MathSymbolNode).name}' has no structure cell`);
+          return cell.toMathNode();
+        }
+      }
+      return node;
+    });
+  }
+  protected mathmlContent(): string {
+    return `<mrow>${this.cells.map((cell) => this.childMathml(cell)).join('')}</mrow>`;
   }
 }
