@@ -6,7 +6,7 @@
 // construction (every settle is a place op through the reducer).
 
 import { describe, expect, it } from 'vitest';
-import { fromJSON, type Envelope, type NodeJson } from '../src/ast/index.js';
+import { fromJSON, type Envelope, type ExprGlyph, type NodeJson } from '../src/ast/index.js';
 import {
   birthsImplicitPair,
   caretResolvesIn,
@@ -25,6 +25,8 @@ import {
 
 const num = (value: number): NodeJson => ({ type: 'num', value });
 const sym = (name: string): NodeJson => ({ type: 'sym', name });
+const glyph = (g: ExprGlyph): NodeJson => ({ type: 'glyph', glyph: g });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
 const imp = (...args: (NodeJson | null)[]): NodeJson => ({ type: 'op', op: 'multiply', args, implicit: true });
 const unitn = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
 const add = (...args: (NodeJson | null)[]): NodeJson => ({ type: 'op', op: 'add', args });
@@ -49,7 +51,7 @@ const expectLegal = (state: EditingState): void => {
 
 /** A seeded session with the caret placed (unlogged, host-style). */
 const at = (root: NodeJson | null, caret: Caret): EditingState => ({ ...initSession({ v: 1, root }), caret });
-/** Type typed `50mm` (an as-typed unit run, still an ordinary symbol pair). */
+/** Type typed `50mm` (an as-typed unit run: [num, valueless unit] expr cells). */
 const typedRun = (): EditingState => {
   let state = initSession();
   for (const t of [d('5'), d('0'), s('m'), s('m')] as TypedToken[]) state = typeToken(state, t);
@@ -59,7 +61,7 @@ const typedRun = (): EditingState => {
 describe('S-051 — the leave-run conversion (settleUnits)', () => {
   it('a typed letter run after a number has NOT converted while typing (letters leave nothing)', () => {
     const state = typedRun();
-    expectTree(state, imp(num(50), sym('mm')));
+    expectTree(state, expr(num(50), unitn(null, 'mm')));
     // 4a re-pin (OA-token-end): the typed run's in-token end
     expect(state.caret).toEqual({ kind: 'token', path: [1], index: 2 });
     expectLegal(state);
@@ -68,8 +70,8 @@ describe('S-051 — the leave-run conversion (settleUnits)', () => {
   it('settle converts the run into an attached unit — one op, node-caret landing', () => {
     const before = typedRun();
     const next = settleUnits(before);
-    expectTree(next, unitn(num(50), 'mm'));
-    expect(next.caret).toEqual({ kind: 'token', path: [], index: 2 }); // the label's right edge
+    expectTree(next, expr(unitn(num(50), 'mm')));
+    expect(next.caret).toEqual({ kind: 'token', path: [0], index: 2 }); // the label's right edge
     expect(next.log.length).toBe(before.log.length + 1); // one place op per converted run
     expectLegal(next);
   });
@@ -77,13 +79,13 @@ describe('S-051 — the leave-run conversion (settleUnits)', () => {
   it('longest match: the whole run `mm` converts to the unit `mm` (never a shorter suffix)', () => {
     // type `50mm` where BOTH `m` and `mm` are vocabulary units
     const next = settleUnits(typedRun());
-    expect((treeOf(next) as { unit: string }).unit).toBe('mm');
+    expect((treeOf(next) as unknown as { cells: { unit: string }[] }).cells[0].unit).toBe('mm');
   });
 
   it('unknown runs stay ordinary symbols — the settle is a byte-identical no-op', () => {
     let state = initSession();
     for (const t of [d('5'), d('0'), s('m'), s('m'), s('x')] as TypedToken[]) state = typeToken(state, t);
-    expectTree(state, imp(num(50), sym('mmx')));
+    expectTree(state, expr(num(50), sym('mmx')));
     expect(settleUnits(state)).toBe(state); // same object: no op, no log growth
   });
 
@@ -91,7 +93,7 @@ describe('S-051 — the leave-run conversion (settleUnits)', () => {
     let state = initSession();
     for (const t of [d('5'), s('m')] as TypedToken[]) state = typeToken(state, t);
     const next = settleUnits(state);
-    expectTree(next, unitn(num(5), 'm'));
+    expectTree(next, expr(unitn(num(5), 'm')));
   });
 
   it('numbers only (the session ruling): symbol runs, [sym, num] pairs, and unit values never convert', () => {
@@ -121,14 +123,14 @@ describe('S-051 — the leave-run conversion (settleUnits)', () => {
     expect(settled.caret).toEqual(deep.caret); // the unrelated node caret survives
   });
 
-  it('undo restores the symbol run and caret byte-exactly; redo re-applies (S-083 discipline)', () => {
+  it('undo restores the typed run and caret byte-exactly; redo re-applies (S-083 discipline)', () => {
     const typed = typedRun();
     const settled = settleUnits(typed);
     const undone = undo(settled);
-    expectTree(undone, imp(num(50), sym('mm')));
+    expectTree(undone, expr(num(50), unitn(null, 'mm')));
     expect(undone.caret).toEqual(typed.caret);
     const redone = redo(undone);
-    expectTree(redone, unitn(num(50), 'mm'));
+    expectTree(redone, expr(unitn(num(50), 'mm')));
     expect(redone.caret).toEqual(settled.caret);
   });
 });
@@ -237,8 +239,8 @@ describe('S-104 — the granular unit label (typed edits inside/after the run)',
   it('typeToken never settles on letters — the engine surface stays one token one op', () => {
     const state = typedRun();
     const logLen = state.log.length;
-    const next = typeToken(state, s('s')); // one more letter: still the pair, one log entry
-    expectTree(next, imp(num(50), sym('mms')));
+    const next = typeToken(state, s('s')); // one more letter: the run grows unknown, one log entry
+    expectTree(next, expr(num(50), sym('mms')));
     expect(next.log.length).toBe(logLen + 1);
     expect(settleUnits(state)).not.toBe(state); // the leave is the CONTROLLER's call
   });
@@ -273,24 +275,23 @@ describe('S-104 — unit label token carets (N1 letter-wise positions)', () => {
 });
 
 describe('integration — the leave chain through the controller-shaped flow', () => {
-  it('`50mm` then + (a non-letter leave): settle first, then the operator wraps the unit', () => {
+  it('`50mm` then + (a non-letter leave): settle first, then the operator glyph splices in', () => {
     const leave = typeToken(settleUnits(typedRun()), plus);
-    expectTree(leave, add(unitn(num(50), 'mm'), null));
-    expect(leave.caret).toEqual({ kind: 'row', path: [], index: 1 });
+    expectTree(leave, expr(unitn(num(50), 'mm'), glyph('+')));
+    expect(leave.caret).toEqual({ kind: 'row', path: [], index: 2 });
     expectLegal(leave);
   });
 
-  it('`50mm` then SPACE: the settle fires first, then the gap splices in at keypress (2026-12-13, rec-mxlslofl-8)', () => {
+  it('`50mm` then SPACE: the settle fires first; space only marks the boundary in an expr (no gap op — juxtaposition is plain adjacency)', () => {
     const settled = settleUnits(typedRun());
     const leave = typeToken(settled, space);
-    expectTree(leave, imp(unitn(num(50), 'mm'), null)); // the unit wrapped in the pending gap
-    expect(leave.log.length).toBe(settled.log.length + 1); // the gap is one logged op
-    expect(leave.caret).toEqual({ kind: 'row', path: [], index: 2 }); // the gap's right end
-    expect((leave.caret as { boundary?: true }).boundary).toBeUndefined();
+    expectTree(leave, expr(unitn(num(50), 'mm'))); // no gap cell: the boundary flag carries it
+    expect(leave.log.length).toBe(settled.log.length); // the space is not a logged op
+    expect(leave.caret).toEqual({ kind: 'token', path: [0], index: 2, boundary: true });
     expectLegal(leave);
-    // a letter after the gap fills it — the same stored state as a typed juxtaposition
+    // a letter after the boundary is plain adjacency — the same stored state as a typed juxtaposition
     const filled = typeToken(leave, s('x'));
-    expectTree(filled, imp(unitn(num(50), 'mm'), sym('x')));
+    expectTree(filled, expr(unitn(num(50), 'mm'), sym('x')));
     expect(filled.caret).toEqual({ kind: 'token', path: [1], index: 1 });
     expectLegal(filled);
   });
@@ -317,16 +318,16 @@ describe('OA-undo-units (2026-12-05) — unit undo is a plain redoable log walk'
     state = typeToken(state, s('m')); // pair birth — the controller passes no coalesce here
     state = typeToken(state, s('m'), { coalesce: true });
     expect(state.log.length).toBe(2);
-    expectTree(state, imp(num(50), sym('mm')));
+    expectTree(state, expr(num(50), unitn(null, 'mm')));
     const settled = settleUnits(state, { extendOpenUnit: true });
-    expectTree(settled, unitn(num(50), 'mm'));
+    expectTree(settled, expr(unitn(num(50), 'mm')));
     expect(settled.log.length).toBe(2); // the conversion joined the run's unit — no new entry
     expectLegal(settled);
     const back = undo(settled);
-    expectTree(back, num(50)); // symbol run AND conversion undo in one step — the value stays
+    expectTree(back, expr(num(50))); // run AND conversion undo in one step — the value stays
     expect(back.log.length).toBe(1);
     const again = redo(back);
-    expectTree(again, unitn(num(50), 'mm')); // redo replays typing + conversion — the unit, not a symbol
+    expectTree(again, expr(unitn(num(50), 'mm'))); // redo replays typing + conversion — the unit, not a symbol
     expect(again.caret).toEqual(settled.caret);
     const back2 = undo(again);
     const empty = undo(back2);
@@ -338,7 +339,7 @@ describe('OA-undo-units (2026-12-05) — unit undo is a plain redoable log walk'
     const typed = typedRun();
     const settled = settleUnits(typed);
     expect(settled.log.length).toBe(typed.log.length + 1);
-    expectTree(undo(settled), imp(num(50), sym('mm')));
+    expectTree(undo(settled), expr(num(50), unitn(null, 'mm')));
   });
 
   it('birthsImplicitPair: a letter into a number / a digit at a symbol start birth a pair; glues do not', () => {

@@ -20,6 +20,9 @@ afterEach(() => vi.restoreAllMocks());
 const j = (x: unknown): string => JSON.stringify(x);
 const sym = (name: string) => ({ type: 'sym', name }) as const;
 const num = (value: number) => ({ type: 'num', value }) as const;
+const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
+const glyph = (g: string) => ({ type: 'glyph', glyph: g }) as const;
+const unit = (value: unknown, u: string) => ({ type: 'unit', value, unit: u }) as const;
 const row = (index: number, path: Path = []): Caret => ({ kind: 'row', path, index });
 const node = (path: Path, side?: 'left' | 'right'): Caret => ({ kind: 'node', path, ...(side ? { side } : {}) });
 const tok = (path: Path, index: number): Caret => ({ kind: 'token', path, index });
@@ -256,9 +259,10 @@ describe('cleanup — OA-undo-burst (ruled 2026-11-10): every operator press is 
     f.container.focus();
     for (const ch of ['a', '+', '+', 'b']) press(f.container, ch);
     expect(f.controller.getState().log.map((e) => e.ops.length)).toEqual([1, 1, 1, 1]); // OA-undo-burst
-    // `a++b` types literally: the same-op row extends flat — add[a, null, b] (T1)
+    // `a++b` types literally as flat expr cells — glyph cells for the operators,
+    // the b run autoconverts to a valueless unit cell (b = bar)
     expect(j(f.controller.getEnvelope().root)).toBe(
-      j({ type: 'op', op: 'add', args: [sym('a'), null, sym('b')] }),
+      j(expr(sym('a'), glyph('+'), glyph('+'), unit(null, 'b'))),
     );
     // undo walks unit-by-unit: the b run, the second +, the first +, the a run
     const walk: string[] = [];
@@ -266,9 +270,9 @@ describe('cleanup — OA-undo-burst (ruled 2026-11-10): every operator press is 
       press(f.container, 'z', { ctrl: true });
       walk.push(j([f.controller.getEnvelope().root, f.controller.getState().caret]));
     }
-    expect(walk[0]).toBe(j([{ type: 'op', op: 'add', args: [sym('a'), null, null] }, row(2)])); // the b run undone
-    expect(walk[1]).toBe(j([{ type: 'op', op: 'add', args: [sym('a'), null] }, row(1)])); // the second `+` undone
-    expect(walk[2]).toBe(j([sym('a'), tok([], 1)])); // the first `+` undone
+    expect(walk[0]).toBe(j([expr(sym('a'), glyph('+'), glyph('+')), row(3)])); // the b run undone
+    expect(walk[1]).toBe(j([expr(sym('a'), glyph('+')), row(2)])); // the second `+` undone
+    expect(walk[2]).toBe(j([expr(sym('a')), tok([0], 1)])); // the first `+` undone
     expect(walk[3]).toBe(j([null, { kind: 'empty' }])); // the a run undone
   });
 
@@ -278,9 +282,8 @@ describe('cleanup — OA-undo-burst (ruled 2026-11-10): every operator press is 
     for (const ch of ['5', '0', 'm', 'm']) press(f.container, ch);
     press(f.container, '+');
     expect(f.controller.getState().log.map((e) => e.ops.length)).toEqual([2, 3, 1]); // [50 run], [mm run + settle], [+]
-    expect(j(f.controller.getEnvelope().root)).toBe(
-      j({ type: 'op', op: 'add', args: [{ type: 'unit', value: num(50), unit: 'mm' }, null] }),
-    );
+    // the settle collapses [num, unit] into one unit cell; the + splices a glyph cell
+    expect(j(f.controller.getEnvelope().root)).toBe(j(expr(unit(num(50), 'mm'), glyph('+'))));
   });
 });
 

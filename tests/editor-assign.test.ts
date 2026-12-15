@@ -21,6 +21,8 @@ const sym = (name: string): NodeJson => ({ type: 'sym', name });
 const add = (...args: (NodeJson | null)[]): NodeJson => ({ type: 'op', op: 'add', args });
 const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
 const asg = (lhs: NodeJson | null, rhs: NodeJson | null): NodeJson => ({ type: 'assign', lhs, rhs });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
+const glyph = (g: string): NodeJson => ({ type: 'glyph', glyph: g }) as NodeJson;
 const env = (root: NodeJson | null): Envelope => ({ v: 1, root });
 const j = (x: unknown): string => JSON.stringify(x);
 
@@ -64,11 +66,12 @@ describe('keymap — `=` routes to the assign token, its own undo unit', () => {
     expect(controller.getState().caret).toEqual({ kind: 'empty' });
   });
 
-  it('typing `x=5+3` from empty: the assign with the RHS row; evaluable; AssignmentNode parity', () => {
+  it('typing `x=5+3` from empty: the assign with expr lhs/rhs; evaluable; AssignmentNode parity', () => {
     const { controller, container } = make(undefined);
     for (const ch of 'x=5+3') press(container, ch);
     const root = controller.getEnvelope().root;
-    expect(j(root)).toBe(j(asg(sym('x'), add(num(5), num(3)))));
+    // chunk 6 rewire: `=` at a ROOT expr splits the row — lhs/rhs are exprs
+    expect(j(root)).toBe(j(asg(expr(sym('x')), expr(num(5), glyph('+'), num(3)))));
     expect(isEvaluable(fromJSON(controller.getEnvelope()))).toBe(true);
     expect(fromJSON(controller.getEnvelope())!.toMathNode().type).toBe('AssignmentNode');
     // the `=` press was its own undo unit (not coalesced into the `x` run)
@@ -77,15 +80,15 @@ describe('keymap — `=` routes to the assign token, its own undo unit', () => {
     press(container, 'z', { ctrl: true }); // undo the 3
     press(container, 'z', { ctrl: true }); // undo the +
     press(container, 'z', { ctrl: true }); // undo the 5
-    expect(j(controller.getEnvelope().root)).toBe(j(asg(sym('x'), null)));
-    press(container, 'z', { ctrl: true }); // undo the `=` — the unsplit row byte-restores
-    expect(j(controller.getEnvelope().root)).toBe(j(sym('x')));
+    expect(j(controller.getEnvelope().root)).toBe(j(asg(expr(sym('x')), null)));
+    press(container, 'z', { ctrl: true }); // undo the `=` — the unsplit expr byte-restores
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(sym('x'))));
   });
 
-  it('S-051 leave: typing `5m=` settles the unit run first, then the `=` splits — unit LHS (declined, stored)', () => {
+  it('S-051 leave: typing `5m=` settles the unit run first, then the `=` splits — unit-cell LHS expr (declined, stored)', () => {
     const { controller, container } = make(undefined);
     for (const ch of '5m=') press(container, ch);
-    expect(j(controller.getEnvelope().root)).toBe(j(asg(unit(num(5), 'm'), null)));
+    expect(j(controller.getEnvelope().root)).toBe(j(asg(expr(unit(num(5), 'm')), null)));
     expect(isEvaluable(fromJSON(controller.getEnvelope()))).toBe(false);
   });
 });
@@ -104,7 +107,7 @@ describe('A5 — an armed dead-^ pending + `=` discards the pending (an exponent
     press(container, 'Dead');
     press(container, '2');
     expect(j(controller.getEnvelope().root)).toBe(
-      j({ type: 'pow', base: null, exp: num(2) }),
+      j({ type: 'pow', base: null, exp: expr(num(2)) }),
     );
   });
 

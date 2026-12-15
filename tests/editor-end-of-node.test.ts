@@ -15,6 +15,8 @@ afterEach(() => vi.restoreAllMocks());
 
 const num = (value: number) => ({ type: 'num', value }) as const;
 const sym = (name: string) => ({ type: 'sym', name }) as const;
+const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
+const frac = (n: unknown, d: unknown) => ({ type: 'frac', num: n, den: d }) as const;
 const node = (path: readonly (number | string)[]): Caret => ({ kind: 'node', path });
 const rowc = (path: readonly (number | string)[], index: number): Caret => ({ kind: 'row', path, index });
 const j = (x: unknown): string => JSON.stringify(x);
@@ -47,14 +49,15 @@ const click = (el: Element, clientX: number): void => {
 };
 
 describe('keyboard: multi-digit typing through the controller', () => {
-  it('12/3 from an empty editor: each key one op, final caret on the denominator', () => {
+  it('12/3 from an empty editor: each key one op, final caret on the denominator expr cell', () => {
     const { controller, container } = make(undefined);
     for (const key of ['1', '2', '/', '3']) press(container, key);
+    // the `/` grabs the 12 cell into a frac cell whose slots hold exprs
     expect(j(controller.getEnvelope().root)).toBe(
-      j({ type: 'frac', num: num(12), den: num(3) }),
+      j(expr(frac(expr(num(12)), expr(num(3))))),
     );
-    // 4a re-pin (OA-token-end): the typed 3's in-token end
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: ['den'], index: 1 }));
+    // 4a re-pin (OA-token-end): the typed 3's in-token end (den expr cell 0)
+    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [0, 'den', 0], index: 1 }));
     // U1 re-pin (session 5): `1`,`2` coalesce into one run unit; `/` is a structure
     // key (its own unit, closes the run); `3` opens a new run → 3 units, ops [2,1,1]
     expect(controller.getState().log.length).toBe(3);

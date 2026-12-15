@@ -267,7 +267,7 @@ describe('signatures and buckets', () => {
     const sig = signatureOf(s, flagAt(s, 4));
     expect(sig.opClass).toBe('key:move');
     expect(sig.outcome).toBe('mech-noop');
-    expect(sig.structureClass).toContain('op:1');
+    expect(sig.structureClass).toContain('expr:1'); // typed `2+3` is one expr cell row (glyph cell for +)
   });
 
   it('identical signatures bucket together; differing outcomes split', () => {

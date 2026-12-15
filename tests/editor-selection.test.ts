@@ -21,6 +21,7 @@ afterEach(() => vi.restoreAllMocks());
 
 const num = (value: number) => ({ type: 'num', value }) as const;
 const sym = (name: string) => ({ type: 'sym', name }) as const;
+const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
 const j = (x: unknown): string => JSON.stringify(x);
 
 const nod = (path: Path, side?: 'left' | 'right'): Caret => ({ kind: 'node', path, side });
@@ -272,8 +273,8 @@ describe('undo/redo carry the selection (controller level)', () => {
     container.focus();
     press(container, '5');
     const after = controller.getSelectionState();
-    expect(j(after)).toBe(j(tok([], 1)));
-    expect(j(controller.getEnvelope().root)).toBe(j(num(5)));
+    expect(j(after)).toBe(j(tok([0], 1))); // the typed 5's in-token end in the expr cell
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(5))));
 
     controller.undo();
     expect(j(controller.getEnvelope())).toBe(j(EMPTY));
@@ -281,29 +282,29 @@ describe('undo/redo carry the selection (controller level)', () => {
 
     controller.redo();
     expect(controller.getSelectionState()).toEqual(after);
-    expect(j(controller.getEnvelope().root)).toBe(j(num(5)));
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(5))));
   });
 
   it('a host walk-back lands tree AND caret: undo to the exhaustion signal, then reset(before-envelope, selection)', () => {
     let exhausted = 0;
     const { controller, container } = make(EMPTY, { onUndoExhausted: () => exhausted++ });
     container.focus();
-    press(container, '5'); // unit 1: empty → 5
+    press(container, '5'); // unit 1: empty → expr[5]
     const beforeEnv = controller.getEnvelope(); // the stored {envelope, selection} pair of this state
     const beforeSel = controller.getSelectionState();
-    expect(j(beforeEnv.root)).toBe(j(num(5)));
-    expect(j(beforeSel)).toBe(j(tok([], 1)));
-    press(container, 'Backspace'); // unit 2: 5 → empty (closes the typing run)
-    press(container, '3'); // unit 3: empty → 3
-    expect(j(controller.getEnvelope().root)).toBe(j(num(3)));
+    expect(j(beforeEnv.root)).toBe(j(expr(num(5))));
+    expect(j(beforeSel)).toBe(j(tok([0], 1)));
+    press(container, 'Backspace'); // unit 2: expr[5] → empty (closes the typing run)
+    press(container, '3'); // unit 3: empty → expr[3]
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(3))));
     expect(controller.getState().log.length).toBe(3);
 
     controller.undo(); // → empty (unit 3's before), not exhausted
     expect(j(controller.getEnvelope().root)).toBe('null');
     expect(controller.getSelectionState()).toEqual({ kind: 'empty' });
     expect(exhausted).toBe(0);
-    controller.undo(); // → 5 with the belonging selection restored, not exhausted yet
-    expect(j(controller.getEnvelope().root)).toBe(j(num(5)));
+    controller.undo(); // → expr[5] with the belonging selection restored, not exhausted yet
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(5))));
     expect(j(controller.getSelectionState())).toBe(j(beforeSel));
     expect(exhausted).toBe(0);
     controller.undo(); // → empty — the log empties: the exhaustion signal fires
@@ -312,7 +313,7 @@ describe('undo/redo carry the selection (controller level)', () => {
 
     // the outer-layer seam: reseed a stored envelope together with its stored selection
     controller.reset(beforeEnv, beforeSel);
-    expect(j(controller.getEnvelope())).toBe(j({ v: 1, root: num(5) }));
+    expect(j(controller.getEnvelope())).toBe(j({ v: 1, root: expr(num(5)) }));
     expect(j(controller.getSelectionState())).toBe(j(beforeSel)); // caret exactly where it was
     expect(controller.getState().log).toEqual([]); // fresh session — the reset is not undoable
     expect(controller.getState().redo).toEqual([]);

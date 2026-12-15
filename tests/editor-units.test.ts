@@ -20,6 +20,10 @@ afterEach(() => vi.restoreAllMocks());
 
 const num = (value: number) => ({ type: 'num', value }) as const;
 const sym = (name: string) => ({ type: 'sym', name }) as const;
+const unit = (value: unknown, u: string) => ({ type: 'unit', value, unit: u }) as const;
+const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
+const glyph = (g: string) => ({ type: 'glyph', glyph: g }) as const;
+const pow = (base: unknown, exp: unknown) => ({ type: 'pow', base, exp }) as const;
 const j = (x: unknown): string => JSON.stringify(x);
 
 function make(envelope: unknown, options: Omit<EditorControllerOptions, 'envelope'> = {}): { controller: EditorController; container: HTMLDivElement } {
@@ -47,9 +51,9 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
     typeRun(container);
-    expect(j(envelopeOf(controller.getState()).root)).toBe(
-      j({ type: 'op', op: 'multiply', args: [num(50), sym('mm')], implicit: true }),
-    );
+    // the letter run autoconverts to a valueless unit CELL (ruling 6); the
+    // num-sym pair settle has not fired yet
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), unit(null, 'mm'))));
   });
 
   it('an arrow key leaves the run: the conversion lands (one op; the caret maps to the label edge)', () => {
@@ -58,13 +62,13 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     typeRun(container);
     const logBefore = controller.getState().log.length;
     expect(logBefore).toBe(2); // the pair birth split the run: [`50`] [`mm`]
-    press(container, 'Escape'); // T9: dismiss the open suggestion band ("mm" matches) so the arrow reaches the run-leave
     press(container, 'ArrowRight'); // at the document end the MOVE no-ops — but the settle fired
     const state = controller.getState();
-    expect(j(envelopeOf(state).root)).toBe(j({ type: 'unit', value: num(50), unit: 'mm' }));
+    // the settle collapses the adjacent [num, unit] cells into one unit cell
+    expect(j(envelopeOf(state).root)).toBe(j(expr(unit(num(50), 'mm'))));
     // with the run still open the settle op JOINS the run's undo unit (OA-undo-units) — no new entry
     expect(state.log.length).toBe(logBefore);
-    expect(state.caret).toEqual({ kind: 'token', path: [], index: 2 } satisfies Caret);
+    expect(state.caret).toEqual({ kind: 'token', path: [0], index: 2 } satisfies Caret);
   });
 
   it('a non-letter key leaves the run BEFORE its own action: `50mm` + `+` wraps the unit', () => {
@@ -72,9 +76,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     container.focus();
     typeRun(container);
     press(container, '+');
-    expect(j(envelopeOf(controller.getState()).root)).toBe(
-      j({ type: 'op', op: 'add', args: [{ type: 'unit', value: num(50), unit: 'mm' }, null] }),
-    );
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(unit(num(50), 'mm'), glyph('+'))));
   });
 
   it('`^` after the settled 50mm squares ONLY the unit — 50·mm², never (50mm)² (HARD RULE 2026-12-12)', () => {
@@ -83,13 +85,9 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     typeRun(container);
     press(container, '^'); // leaves the run: the settle fires first, then the power grabs the unit
     press(container, '2');
+    // the valued unit splits as the pow base: 50 stays a cell, mm² is the power
     expect(j(envelopeOf(controller.getState()).root)).toBe(
-      j({
-        type: 'op',
-        op: 'multiply',
-        args: [num(50), { type: 'pow', base: sym('mm'), exp: num(2) }],
-        implicit: true,
-      }),
+      j(expr(num(50), pow(expr(unit(null, 'mm')), expr(num(2))))),
     );
   });
 
@@ -98,7 +96,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     container.focus();
     typeRun(container);
     container.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'unit', value: num(50), unit: 'mm' }));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(unit(num(50), 'mm'))));
   });
 
   const ctrlZ = (container: HTMLElement): void =>
@@ -114,10 +112,10 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     const logBefore = controller.getState().log.length;
     expect(logBefore).toBe(2);
     ctrlZ(container);
-    // no settle fired; the walkback popped the symbol run: the value 50 stays
+    // no settle fired; the walkback popped the unit run: the value 50 stays
     let state = controller.getState();
-    expect(j(envelopeOf(state).root)).toBe(j(num(50)));
-    expect(state.caret).toEqual({ kind: 'token', path: [], index: 2 } satisfies Caret);
+    expect(j(envelopeOf(state).root)).toBe(j(expr(num(50))));
+    expect(state.caret).toEqual({ kind: 'token', path: [0], index: 2 } satisfies Caret);
     expect(state.log.length).toBe(logBefore - 1);
     // the next Ctrl+Z pops the number's run — the walkback continues, no oscillation
     ctrlZ(container);
@@ -126,55 +124,52 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     expect(state.log.length).toBe(0);
     // redo replays the popped units — back to the as-typed pair, still no conversion
     ctrlY(container);
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j(num(50)));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50))));
     ctrlY(container);
-    expect(j(envelopeOf(controller.getState()).root)).toBe(
-      j({ type: 'op', op: 'multiply', args: [num(50), sym('mm')], implicit: true }),
-    );
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), unit(null, 'mm'))));
   });
 
   it('a settled unit undoes wholesale via the merged run unit — and redo restores the UNIT, not a symbol', () => {
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
     typeRun(container);
-    press(container, 'Escape'); // T9: dismiss the open suggestion band ("mm" matches) so the arrow reaches the run-leave
     press(container, 'ArrowRight'); // the settle: joins the open run's unit, no new entry
     const state0 = controller.getState();
-    expect(j(envelopeOf(state0).root)).toBe(j({ type: 'unit', value: num(50), unit: 'mm' }));
+    expect(j(envelopeOf(state0).root)).toBe(j(expr(unit(num(50), 'mm'))));
     expect(state0.log.length).toBe(2);
-    expect(state0.caret).toEqual({ kind: 'token', path: [], index: 2 } satisfies Caret);
+    expect(state0.caret).toEqual({ kind: 'token', path: [0], index: 2 } satisfies Caret);
     ctrlZ(container);
     let state = controller.getState();
-    expect(j(envelopeOf(state).root)).toBe(j(num(50))); // the unit removed wholesale — the value stays
+    expect(j(envelopeOf(state).root)).toBe(j(expr(num(50)))); // the unit removed wholesale — the value stays
     expect(state.log.length).toBe(1);
     ctrlZ(container);
     expect(j(envelopeOf(controller.getState()).root)).toBe('null'); // the walkback continues — no oscillation
     expect(controller.getState().log.length).toBe(0);
     ctrlY(container);
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j(num(50)));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50))));
     ctrlY(container);
     state = controller.getState();
     // redo replays typing + settle: `50mm` comes back as a UNIT, not a symbol
-    expect(j(envelopeOf(state).root)).toBe(j({ type: 'unit', value: num(50), unit: 'mm' }));
-    expect(state.caret).toEqual({ kind: 'token', path: [], index: 2 } satisfies Caret);
+    expect(j(envelopeOf(state).root)).toBe(j(expr(unit(num(50), 'mm'))));
+    expect(state.caret).toEqual({ kind: 'token', path: [0], index: 2 } satisfies Caret);
   });
 
   it('`50mm+8` (the `+` settles mm): Ctrl+Z ×3 → `50`, then Ctrl+Y → `50mm` as a unit again', () => {
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
     for (const ch of ['5', '0', 'm', 'm', '+', '8']) press(container, ch);
-    const unit = { type: 'unit', value: num(50), unit: 'mm' };
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'op', op: 'add', args: [unit, num(8)] }));
+    const u = unit(num(50), 'mm');
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(u, glyph('+'), num(8))));
     expect(controller.getState().log.length).toBe(4); // [`50`] [`mm`+settle] [`+`] [`8`]
     ctrlZ(container); // removes the 8
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'op', op: 'add', args: [unit, null] }));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(u, glyph('+'))));
     ctrlZ(container); // removes the +
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j(unit));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(u)));
     ctrlZ(container); // removes the unit wholesale — the value stays
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j(num(50)));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50))));
     expect(controller.getState().log.length).toBe(1);
     ctrlY(container); // replays typing + settle: the UNIT comes back
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j(unit));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(u)));
   });
 
   it('`50mm` + Backspace (the BS leaves the run: settle + peel) → `50m`; Ctrl+Z restores `50mm`', () => {
@@ -182,10 +177,10 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     container.focus();
     typeRun(container);
     press(container, 'Backspace');
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'unit', value: num(50), unit: 'm' }));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(unit(num(50), 'm'))));
     expect(controller.getState().log.length).toBe(3); // [`50`] [`mm`+settle] [peel]
     ctrlZ(container); // undoes the peel — the second m is back
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'unit', value: num(50), unit: 'mm' }));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(unit(num(50), 'mm'))));
     expect(controller.getState().log.length).toBe(2);
   });
 
@@ -193,15 +188,15 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
     for (const ch of ['5', '0', 'a', 'b', 'c', '+', '8']) press(container, ch);
-    const pair = { type: 'op', op: 'multiply', args: [num(50), sym('abc')], implicit: true };
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'op', op: 'add', args: [pair, num(8)] }));
+    const pair = expr(num(50), sym('abc'));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), sym('abc'), glyph('+'), num(8))));
     expect(controller.getState().log.length).toBe(4); // [`50`] [`abc`] [`+`] [`8`]
     ctrlZ(container);
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'op', op: 'add', args: [pair, null] }));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), sym('abc'), glyph('+'))));
     ctrlZ(container);
     expect(j(envelopeOf(controller.getState()).root)).toBe(j(pair));
     ctrlZ(container); // the symbol run as one node — the value stays (standardized with the unit undo)
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j(num(50)));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50))));
     ctrlZ(container);
     expect(j(envelopeOf(controller.getState()).root)).toBe('null');
   });
@@ -216,13 +211,11 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
       new KeyboardEvent('keydown', { key: 'Control', code: 'ControlLeft', ctrlKey: true, bubbles: true, cancelable: true }),
     );
     // the run is still the ordinary pair — no settle entry landed
-    expect(j(envelopeOf(controller.getState()).root)).toBe(
-      j({ type: 'op', op: 'multiply', args: [num(50), sym('mm')], implicit: true }),
-    );
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), unit(null, 'mm'))));
     expect(controller.getState().log.length).toBe(logBefore);
-    // so the following Ctrl+Z is the FIRST undo: it pops the symbol run → `50`
+    // so the following Ctrl+Z is the FIRST undo: it pops the unit run → `50`
     ctrlZ(container);
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j(num(50)));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50))));
     expect(controller.getState().log.length).toBe(logBefore - 1);
   });
 
@@ -230,13 +223,11 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
     for (const ch of ['5', '0', 'x', 'y']) press(container, ch);
-    expect(j(envelopeOf(controller.getState()).root)).toBe(
-      j({ type: 'op', op: 'multiply', args: [num(50), sym('xy')], implicit: true }),
-    );
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), sym('xy'))));
     expect(controller.getState().log.length).toBe(2); // [`50`] [`xy`]
     ctrlZ(container);
     // `xy` is not a unit, but the pair birth still split the run: the symbol goes first
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j(num(50)));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50))));
     expect(controller.getState().log.length).toBe(1);
     ctrlZ(container);
     expect(j(envelopeOf(controller.getState()).root)).toBe('null');
@@ -285,9 +276,8 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
     typeRun(container);
-    press(container, 'Escape'); // T9: dismiss the open suggestion band ("mm" matches) so the arrow reaches the run-leave
-    press(container, 'ArrowRight'); // the settle: 50mm -> unit, joined into the run's unit
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'unit', value: num(50), unit: 'mm' }));
+    press(container, 'ArrowRight'); // the settle: 50mm -> unit cell, joined into the run's unit
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(unit(num(50), 'mm'))));
     // the host undo walk-back lands the pre-settle pair and reseeds the session
     controller.reset({ v: 1, root: pairRoot });
     expect(controller.getState().log.length).toBe(0);
@@ -302,7 +292,7 @@ describe('controller — S-051 leave triggers (the unit-run conversion)', () => 
     container.focus();
     typeRun(container); // run open, two undo units, no settle yet
     const committed = controller.commit();
-    expect(j(committed.root)).toBe(j({ type: 'unit', value: num(50), unit: 'mm' }));
+    expect(j(committed.root)).toBe(j(expr(unit(num(50), 'mm'))));
     expect(controller.getState().log.length).toBe(2); // the settle joined the run's unit
   });
 });
@@ -387,9 +377,7 @@ describe('chunk 1 (2026-12-12): digit-glue at the run end (the 50mm2 reorder fix
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
     for (const ch of ['5', '0', 'm', 'm', '2']) press(container, ch);
-    expect(j(envelopeOf(controller.getState()).root)).toBe(
-      j({ type: 'op', op: 'multiply', args: [num(50), sym('mm2')], implicit: true }),
-    );
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), sym('mm2'))));
     expect(controller.getState().caret).toEqual({ kind: 'token', path: [1], index: 3 });
   });
 
@@ -398,28 +386,22 @@ describe('chunk 1 (2026-12-12): digit-glue at the run end (the 50mm2 reorder fix
     container.focus();
     for (const ch of ['5', '0', 'm', 'm', '2']) press(container, ch);
     press(container, 'ArrowRight');
-    expect(j(envelopeOf(controller.getState()).root)).toBe(
-      j({ type: 'op', op: 'multiply', args: [num(50), sym('mm2')], implicit: true }),
-    );
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), sym('mm2'))));
     // operators still settle-first: 50mm + wraps the unit
     const c2 = make({ v: 1, root: null });
     c2.container.focus();
     typeRun(c2.container);
     press(c2.container, '+');
-    expect(j(envelopeOf(c2.controller.getState()).root)).toBe(
-      j({ type: 'op', op: 'add', args: [{ type: 'unit', value: num(50), unit: 'mm' }, null] }),
-    );
+    expect(j(envelopeOf(c2.controller.getState()).root)).toBe(j(expr(unit(num(50), 'mm'), glyph('+'))));
   });
 
   it('the settled path: 50mm + arrow (settle → unit) + a digit at the label edge lands AT THE CARET — every digit glues into the label (blocked as a unit → symbol pair); only 2/3 open the band (pow alias), other digits are legal names with the band closed (2026-12-14 testlog flag seq 23)', () => {
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
     typeRun(container);
-    press(container, 'ArrowRight'); // settles: unit{50, mm}, caret at the label end
+    press(container, 'ArrowRight'); // settles: expr[unit{50, mm}], caret at the label end
     press(container, '2');
-    expect(j(envelopeOf(controller.getState()).root)).toBe(
-      j({ type: 'op', op: 'multiply', args: [num(50), sym('mm2')], implicit: true }),
-    );
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(num(50), sym('mm2'))));
     expect(controller.suggestionOpen()).toBe(true); // prefix "mm2" — the pow-unit alias match
     const c2 = make({ v: 1, root: null });
     c2.container.focus();
@@ -427,9 +409,7 @@ describe('chunk 1 (2026-12-12): digit-glue at the run end (the 50mm2 reorder fix
     press(c2.container, 'ArrowRight');
     press(c2.container, '5');
     // `50 mm|` + `5` → `50·mm5` (NOT the value channel `505 mm`); mm5 has no pow alias → band stays closed
-    expect(j(envelopeOf(c2.controller.getState()).root)).toBe(
-      j({ type: 'op', op: 'multiply', args: [num(50), sym('mm5')], implicit: true }),
-    );
+    expect(j(envelopeOf(c2.controller.getState()).root)).toBe(j(expr(num(50), sym('mm5'))));
     expect(c2.controller.suggestionOpen()).toBe(false);
   });
 });

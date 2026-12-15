@@ -126,8 +126,8 @@ describe('dogfood v2 chunk A — continuous session (dev emitter)', () => {
     expect(mock.calls.length).toBe(0);
     const e1 = ses.entries[1];
     expect(e1.input).toMatchObject({ kind: 'key', key: '5' });
-    expect(e1.ast).toEqual({ v: 1, root: { type: 'num', value: 5 } });
-    expect(ses.entries[2].ast).toEqual({ v: 1, root: { type: 'num', value: 50 } });
+    expect(e1.ast).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
+    expect(ses.entries[2].ast).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
     expect(ses.entries[2].rects).toBeUndefined(); // diff rule holds on the session too
 
     await rec.flushNow();
@@ -225,12 +225,12 @@ describe('dogfood v2 chunk A — continuous session (dev emitter)', () => {
     rec.recordCommit();
     let last = ses.entries[ses.entries.length - 1];
     expect(last.input).toEqual({ kind: 'commit' });
-    expect(last.ast).toEqual({ v: 1, root: { type: 'num', value: 5 } }); // full snapshot present
+    expect(last.ast).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } }); // full snapshot present
     expect(last.rects).toBeDefined();
     rec.recordCommit(); // no state change since — a plain diff would carry NO ast
     last = ses.entries[ses.entries.length - 1];
     expect(last.input).toEqual({ kind: 'commit' });
-    expect(last.ast).toEqual({ v: 1, root: { type: 'num', value: 5 } }); // anchor: still full
+    expect(last.ast).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } }); // anchor: still full
 
     // case-load anchor: loading the SAME case twice — the second load changes
     // nothing, so only a full-snapshot anchor carries ast
@@ -453,8 +453,8 @@ describe('dogfood v2 chunk C — flag chord (Ctrl+Alt+F) + flag inbox UI', () =>
     expect(row2.classList.contains('flag-target')).toBe(true); // scrolled-to + highlighted
     expect(editor.classList.contains('input-locked')).toBe(true);
     const st = app.getController()!.getState();
-    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'num', value: 50 } });
-    expect(st.caret).toEqual({ kind: 'token', path: [], index: 2 }); // the flagged step's caret
+    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
+    expect(st.caret).toEqual({ kind: 'token', path: [0], index: 2 }); // the flagged step's caret
     expect(li.classList.contains('viewing')).toBe(true);
     expect(ses.entries.length).toBe(4); // the row click appended nothing
     // the flagged step carries the "flagged" pill in the step list
@@ -628,10 +628,10 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
     expect(ses.entries.length).toBe(3);
     await tick();
     expect(target.querySelectorAll('button[data-entry-seq]').length).toBe(3);
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 50 } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
 
-    // click step 1 (an old step) → the EDITOR loads the step-1 snapshot (num 5,
-    // caret token@1) and locks; the click appends no entry (row takes focus first)
+    // click step 1 (an old step) → the EDITOR loads the step-1 snapshot (expr[num 5],
+    // caret token[0]@1) and locks; the click appends no entry (row takes focus first)
     const contBefore = ses.entries.length;
     const row1 = target.querySelector('button[data-entry-seq="1"]') as HTMLButtonElement;
     row1.focus();
@@ -645,8 +645,8 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
     // the case-grid buttons are VISIBLY inert while locked (disabled, not silently dead)
     expect((target.querySelector('button[data-case-id="K-16"]') as HTMLButtonElement).disabled).toBe(true);
     let st = app.getController()!.getState();
-    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'num', value: 5 } }); // the viewed state
-    expect(st.caret).toEqual({ kind: 'token', path: [], index: 1 });
+    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } }); // the viewed state
+    expect(st.caret).toEqual({ kind: 'token', path: [0], index: 1 });
     expect(editor.querySelector('mn')!.textContent).toBe('5');
 
     // locked: keydown + click aimed at the editor are swallowed at document capture
@@ -658,12 +658,12 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
     expect(keyEv.defaultPrevented).toBe(true);
     expect(clickEv.defaultPrevented).toBe(true);
     expect(ses.entries.length).toBe(contBefore); // nothing logged
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 5 } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
     // a programmatic editor action (recordAction — a case load) no-ops while locked — no unlogged state jump
     click(target.querySelector('button[data-case-id="K-16"]') as HTMLButtonElement);
     await tick();
     expect(app.getActiveCaseId()).toBeNull();
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 5 } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
     expect(ses.entries.length).toBe(contBefore);
     // the flag chord still fires while locked (document-level, ahead of the guard) — on the VIEWED step
     editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', code: 'KeyF', ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
@@ -679,22 +679,22 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
     expect((target.querySelector('button[data-case-id="K-16"]') as HTMLButtonElement).disabled).toBe(false);
     expect(document.activeElement).toBe(editor);
     st = app.getController()!.getState();
-    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'num', value: 50 } });
-    expect(st.caret).toEqual({ kind: 'token', path: [], index: 2 });
+    expect(envelopeOf(st)).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
+    expect(st.caret).toEqual({ kind: 'token', path: [0], index: 2 });
     expect(ses.entries.length).toBe(contBefore); // the jump logged nothing
 
     // typing lands again (cont entry + live change) — and stays unlocked: the
     // viewed HEAD is not re-compared against the moving HEAD, so the next input
     // does NOT re-lock the editor
-    press(editor, '7'); // caret token@2 (end of 50) → 507
+    press(editor, '7'); // caret token[0]@2 (end of 50) → 507
     await tick();
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 507 } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 507 }] } });
     expect(ses.entries.length).toBe(contBefore + 1);
     expect(editor.classList.contains('input-locked')).toBe(false);
     press(editor, '8'); // one more input after jump-to-HEAD → 5078, still unlocked
     await tick();
     expect(editor.classList.contains('input-locked')).toBe(false);
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 5078 } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5078 }] } });
     expect(ses.entries.length).toBe(contBefore + 2);
     await unmount(app as never);
   });
@@ -715,25 +715,25 @@ describe('dogfood v2 chunk D — step inspector: click loads the recorded state 
     await tick();
     expect(editor.classList.contains('input-locked')).toBe(false);
     expect(target.querySelector('button[data-jump-head]')).toBeNull();
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 50 } });
-    press(editor, '7'); // caret token@2 (end of 50) → 507
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 50 }] } });
+    press(editor, '7'); // caret token[0]@2 (end of 50) → 507
     await tick();
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 507 } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 507 }] } });
 
     // click an old step → locked, editor loads the step-1 state; click it again (collapse) → HEAD restored, unlocked
     const row1 = target.querySelector('button[data-entry-seq="1"]') as HTMLButtonElement;
     click(row1);
     await tick();
     expect(editor.classList.contains('input-locked')).toBe(true);
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 5 } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
     click(row1); // toggle off → back to HEAD
     await tick();
     expect(editor.classList.contains('input-locked')).toBe(false);
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 507 } }); // HEAD = seq 3 now
-    expect(app.getController()!.getState().caret).toEqual({ kind: 'token', path: [], index: 3 });
-    press(editor, '8'); // caret token@3 (end of 507) → 5078
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 507 }] } }); // HEAD = seq 3 now
+    expect(app.getController()!.getState().caret).toEqual({ kind: 'token', path: [0], index: 3 });
+    press(editor, '8'); // caret token[0]@3 (end of 507) → 5078
     await tick();
-    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'num', value: 5078 } });
+    expect(envelopeOf(app.getController()!.getState())).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5078 }] } });
     await unmount(app as never);
   });
 
@@ -863,7 +863,10 @@ describe('dogfood v2 chunk F — engine noop classification in the demo (pill + 
     editor.focus();
     const rec = app.getRecorder()!;
     mockFetch(rec);
-    for (let i = 0; i < 130; i += 1) press(editor, '(');
+    // expr rework: '(' is a plain glyph cell (no auto-close, no fence) and never
+    // grows the depth budget — the structure key '/' nests a frac per press, so
+    // it is what drives the tree past the fromJSON depth budget now
+    for (let i = 0; i < 130; i += 1) press(editor, '/');
     const ses = rec.continuousSession()!;
     const tagged = ses.entries.filter((e) => e.noop !== undefined);
     expect(tagged.length).toBeGreaterThan(0);
@@ -891,7 +894,7 @@ describe('dogfood v2 chunk F — engine noop classification in the demo (pill + 
     const last = ses.entries[ses.entries.length - 1];
     expect(arrow.noop).toEqual({ cls: 'silent' });
     expect(last.noop).toBeUndefined();
-    expect(last.ast).toEqual({ v: 1, root: { type: 'num', value: 5 } });
+    expect(last.ast).toEqual({ v: 1, root: { type: 'expr', cells: [{ type: 'num', value: 5 }] } });
     await tick();
     expect(target.querySelector('[data-noop-pill]')).toBeNull();
     await unmount(app as never);

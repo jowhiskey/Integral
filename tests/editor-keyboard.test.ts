@@ -21,6 +21,10 @@ afterEach(() => vi.restoreAllMocks());
 
 const num = (value: number) => ({ type: 'num', value }) as const;
 const sym = (name: string) => ({ type: 'sym', name }) as const;
+const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
+const glyph = (g: string) => ({ type: 'glyph', glyph: g }) as const;
+const sub = (base: string, s: string) => ({ type: 'sub', base, sub: s }) as const;
+const pow = (base: unknown, exp: unknown) => ({ type: 'pow', base, exp }) as const;
 const node = (path: readonly (number | string)[]): Caret => ({ kind: 'node', path });
 const row = (path: readonly (number | string)[], index: number): Caret => ({ kind: 'row', path, index });
 const j = (x: unknown): string => JSON.stringify(x);
@@ -117,19 +121,19 @@ describe('T9 `_` entry key (rec-mwesdgob-6, 2026-11-13)', () => {
     const { controller, container } = make({ v: 1, root: null });
     container.focus();
     press(container, 'x');
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j(sym('x')));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(sym('x'))));
     const ev = press(container, '_', { shift: true, code: 'Slash' });
     expect(ev.defaultPrevented).toBe(true);
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'sub', base: 'x', sub: '' }));
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [], index: 0, label: 'sub' }));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(sub('x', ''))));
+    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [0], index: 0, label: 'sub' }));
     expect(controller.getState().log.length).toBe(2); // the `x` run + the `_` insertion — one op = one undo step (U2)
     press(container, '5');
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'sub', base: 'x', sub: '5' }));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(sub('x', '5'))));
     expect(controller.getState().log.length).toBe(3);
     press(container, 'z', { ctrl: true }); // undo the digit (its own run)
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j({ type: 'sub', base: 'x', sub: '' }));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(sub('x', ''))));
     press(container, 'z', { ctrl: true }); // undo the `_` insertion
-    expect(j(envelopeOf(controller.getState()).root)).toBe(j(sym('x')));
+    expect(j(envelopeOf(controller.getState()).root)).toBe(j(expr(sym('x'))));
   });
 });
 
@@ -170,22 +174,22 @@ describe('typing', () => {
     press(container, '5');
     expect(controller.getState().log.length).toBe(1);
     expect(controller.getState().log[0].ops.length).toBe(1);
-    expect(j(controller.getEnvelope().root)).toBe(j(num(5)));
-    // 4a re-pin (OA-token-end): the typed 5's in-token end
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [], index: 1 }));
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(5))));
+    // 4a re-pin (OA-token-end): the typed 5's in-token end (cell [0])
+    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [0], index: 1 }));
 
     press(container, '+');
     // OA-undo-burst (ruled 2026-11-10): every operator press is its OWN undo
-    // unit — the `+` closes the `5` run and logs its own entry
+    // unit — the `+` closes the `5` run and logs its own entry (a glyph cell)
     expect(controller.getState().log.length).toBe(2);
     expect(controller.getState().log[1].ops.length).toBe(1);
-    expect(j(controller.getEnvelope().root)).toBe(j({ type: 'op', op: 'add', args: [num(5), null] }));
-    expect(j(controller.getState().caret)).toBe(j(row([], 1)));
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(5), glyph('+'))));
+    expect(j(controller.getState().caret)).toBe(j(row([], 2)));
 
     press(container, '3');
     expect(controller.getState().log.length).toBe(3); // the `+` closed the run — `3` starts a new one
     expect(controller.getState().log[2].ops.length).toBe(1);
-    expect(j(controller.getEnvelope().root)).toBe(j({ type: 'op', op: 'add', args: [num(5), num(3)] }));
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(5), glyph('+'), num(3))));
   });
 
   it('a mid-row operator-adjacent caret inserts the glyph literally (S-006: before the existing operator)', () => {
@@ -432,8 +436,8 @@ describe('undo / redo via keyboard', () => {
     const z = press(container, 'z', { ctrl: true });
     expect(z.defaultPrevented).toBe(true);
     expect(controller.getState().log.length).toBe(1); // only the `+` unit unwound
-    expect(j(controller.getEnvelope().root)).toBe(j(num(5)));
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [], index: 1 }));
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(5))));
+    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: [0], index: 1 }));
     expect(controller.getState().redo.length).toBe(1);
     expect(controller.getState().redo[0].ops.length).toBe(1);
 
@@ -481,7 +485,7 @@ describe('undo / redo via keyboard', () => {
     const before = controller.getState();
     press(container, 'y', { ctrl: true });
     expect(controller.getState()).toBe(before); // redo-on-empty: defined no-op
-    expect(j(controller.getEnvelope().root)).toBe(j(num(7)));
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(7))));
     expect(controller.getState().log.length).toBe(1);
   });
 
@@ -538,14 +542,15 @@ describe('T8 — dead-key pending for the `^` position', () => {
     container.focus();
     press(container, 'Dead', { shift: true, code: 'Backquote' });
     press(container, '2');
-    expect(j(controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: num(2) }));
-    // 4a re-pin (OA-token-end): the typed 2's in-token end
-    expect(controller.getState().caret).toEqual({ kind: 'token', path: ['exp'], index: 1 });
+    // the exp slot holds an expr (chunk 6 rewire: slots hold exprs universally)
+    expect(j(controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2)))));
+    // 4a re-pin (OA-token-end): the typed 2's in-token end (exp cell 0)
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: ['exp', 0], index: 1 });
     // two ops for two keys — undo parity with a live layout's `^` then `2`;
     // undo walks the character, then the power
     expect(controller.getState().log.length).toBe(2);
     controller.undo();
-    expect(j(controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: null }));
+    expect(j(controller.getEnvelope().root)).toBe(j(pow(sym('a'), null)));
     controller.undo();
     expect(j(controller.getEnvelope().root)).toBe(j(sym('a')));
   });
@@ -555,7 +560,7 @@ describe('T8 — dead-key pending for the `^` position', () => {
     container.focus();
     press(container, 'Dead', { shift: true, code: 'BracketLeft' });
     press(container, '2');
-    expect(j(controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: num(2) }));
+    expect(j(controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2)))));
   });
 
   it('Firefox/Windows `Process` keystrokes resolve the pending: the physical code supplies the character (2026-11-09 live-check bug)', () => {
@@ -566,20 +571,20 @@ describe('T8 — dead-key pending for the `^` position', () => {
     digit.container.focus();
     press(digit.container, 'Dead', { shift: true, code: 'BracketLeft' });
     press(digit.container, 'Process', { code: 'Digit2' });
-    expect(j(digit.controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: num(2) }));
+    expect(j(digit.controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2)))));
     // a letter arrives the same way
     const letter = make({ v: 1, root: sym('a') });
     letter.container.focus();
     press(letter.container, 'Dead', { shift: true, code: 'Backquote' });
     press(letter.container, 'Process', { code: 'KeyN' });
-    expect(j(letter.controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: sym('n') }));
+    expect(j(letter.controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(sym('n')))));
     // an unmappable code (e.g. Space completing the composition): the power
     // materializes with the empty □ exponent — the composed char is retyped
     const bare = make({ v: 1, root: sym('a') });
     bare.container.focus();
     press(bare.container, 'Dead', { shift: true, code: 'Backquote' });
     press(bare.container, 'Process', { code: 'Space' });
-    expect(j(bare.controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: null }));
+    expect(j(bare.controller.getEnvelope().root)).toBe(j(pow(sym('a'), null)));
   });
 
   it('Firefox composition path (2026-11-09 live check): the composed character arrives via compositionend and resolves the pending', () => {
@@ -591,11 +596,11 @@ describe('T8 — dead-key pending for the `^` position', () => {
       container.dispatchEvent(new CompositionEvent('compositionend', { data }));
       return { controller };
     };
-    expect(j(compose('2\u0302').controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: num(2) })); // decomposed digit
-    expect(j(compose('^2').controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: num(2) })); // spacing-circumflex prefix (non-composable emission)
-    expect(j(compose('e\u0302').controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: sym('e') })); // decomposed letter
-    expect(j(compose('^').controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: null })); // dead-^ + SPACE (S-035 B)
-    expect(j(compose('').controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: null })); // unrecoverable data: at least the empty power
+    expect(j(compose('2\u0302').controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2))))); // decomposed digit
+    expect(j(compose('^2').controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2))))); // spacing-circumflex prefix (non-composable emission)
+    expect(j(compose('e\u0302').controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(sym('e'))))); // decomposed letter
+    expect(j(compose('^').controller.getEnvelope().root)).toBe(j(pow(sym('a'), null))); // dead-^ + SPACE (S-035 B)
+    expect(j(compose('').controller.getEnvelope().root)).toBe(j(pow(sym('a'), null))); // unrecoverable data: at least the empty power
   });
 
   it('the keyup last resort resolves a pending that keydown/compositionend never delivered', () => {
@@ -603,7 +608,7 @@ describe('T8 — dead-key pending for the `^` position', () => {
     container.focus();
     press(container, 'Dead', { code: 'Backquote' });
     container.dispatchEvent(new KeyboardEvent('keyup', { key: '2', bubbles: true }));
-    expect(j(controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: num(2) }));
+    expect(j(controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2)))));
     // a second resolution attempt (however it arrives) never double-fires
     container.dispatchEvent(new CompositionEvent('compositionend', { data: '^' }));
     expect(controller.getState().log.length).toBe(2); // the pow op + the digit — one power total
@@ -619,7 +624,7 @@ describe('T8 — dead-key pending for the `^` position', () => {
     container.focus();
     press(container, 'Dead', { shift: true, code: 'Backquote' });
     press(container, '1');
-    expect(j(controller.getEnvelope().root)).toBe(j({ type: 'pow', base: null, exp: num(1) }));
+    expect(j(controller.getEnvelope().root)).toBe(j(pow(null, expr(num(1)))));
     expect(controller.getState().log.length).toBe(2); // the deferred ^ op + the digit
   });
 
@@ -628,7 +633,7 @@ describe('T8 — dead-key pending for the `^` position', () => {
     container.focus();
     press(container, 'Dead', { shift: true, code: 'Backquote' });
     press(container, ' ');
-    expect(j(controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: null }));
+    expect(j(controller.getEnvelope().root)).toBe(j(pow(sym('a'), null)));
     expect(controller.getState().caret).toEqual({ kind: 'slot', path: [], slot: 'exp' });
     expect(controller.getState().log.length).toBe(1); // the space re-dispatch no-ops in the exponent void
     // the platform that emits the literal `^` after the dead press instead:
@@ -636,7 +641,7 @@ describe('T8 — dead-key pending for the `^` position', () => {
     other.container.focus();
     press(other.container, 'Dead', { shift: true, code: 'Backquote' });
     press(other.container, '^', { code: 'Backquote' });
-    expect(j(other.controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: null }));
+    expect(j(other.controller.getEnvelope().root)).toBe(j(pow(sym('a'), null)));
     expect(other.controller.getState().log.length).toBe(1); // one power only — the literal was the intent
   });
 
@@ -648,7 +653,7 @@ describe('T8 — dead-key pending for the `^` position', () => {
     press(container, 'Dead', { shift: true, code: 'Backquote' });
     expect(controller.getState()).toBe(mid);
     press(container, '2');
-    expect(j(controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: num(2) }));
+    expect(j(controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2)))));
     expect(controller.getState().log.length).toBe(2);
   });
 
@@ -687,7 +692,7 @@ describe('T8 — dead-key pending for the `^` position', () => {
     press(container, 'Dead', { shift: true, code: 'Backquote' });
     container.dispatchEvent(new Event('blur'));
     press(container, '1');
-    expect(j(controller.getEnvelope().root)).toBe(j(num(1))); // an ordinary lone number — no power
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(1)))); // an ordinary lone number — no power
   });
 
   it('every dead key arms the pending (owner directive 2026-11-09): the character lands in the exponent', () => {
@@ -699,7 +704,7 @@ describe('T8 — dead-key pending for the `^` position', () => {
       container.focus();
       press(container, 'Dead', opts);
       press(container, '2');
-      expect(j(controller.getEnvelope().root)).toBe(j({ type: 'pow', base: sym('a'), exp: num(2) }));
+      expect(j(controller.getEnvelope().root)).toBe(j(pow(sym('a'), expr(num(2)))));
     }
   });
 });

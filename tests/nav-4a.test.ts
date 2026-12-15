@@ -222,22 +222,22 @@ describe('4a — OA-token-end: typed-token result states (T-07/T-08/T-09/I-14 fi
   it('typing `abc` ends as the token caret at offset 3; typing `*` ends at the after-seam', () => {
     let s = seed(null);
     s = typeToken(s, { t: 'leaf', node: sym('a') });
-    expect(s.caret).toEqual(tok([], 1));
+    expect(s.caret).toEqual(tok([0], 1));
     s = typeToken(s, { t: 'leaf', node: sym('b') });
-    expect(s.caret).toEqual(tok([], 2));
+    expect(s.caret).toEqual(tok([0], 2));
     s = typeToken(s, { t: 'leaf', node: sym('c') });
-    expect(s.caret).toEqual(tok([], 3)); // the in-token end
+    expect(s.caret).toEqual(tok([0], 3)); // the in-token end
     s = typeToken(s, { t: 'operator', fn: 'multiply' });
-    expect(rootNode(s.root).type).toBe('op');
-    expect(s.caret).toEqual(seam([], 1)); // the pending cell — the seam station immediately after the glyph
+    expect(rootNode(s.root).type).toBe('expr'); // the flat row wraps in one expr
+    expect(s.caret).toEqual(seam([], 2)); // the seam station immediately after the glyph cell
   });
 
   it('digits and the dot end in-token; structure keys land their ruled slots (T7/OA-token-end)', () => {
     let s = seed(null);
     s = typeToken(s, { t: 'leaf', node: num(5) });
-    expect(s.caret).toEqual(tok([], 1));
+    expect(s.caret).toEqual(tok([0], 1));
     s = typeToken(s, { t: 'dot' });
-    expect(s.caret).toEqual(tok([], 2)); // inside `5.`
+    expect(s.caret).toEqual(tok([0], 2)); // inside `5.`
     s = typeToken(s, { t: 'leaf', node: sym('x') });
     expect(s.caret).toEqual(tok([1], 1)); // the juxtaposed x's in-token end
     const p = typeToken(seed(num(2)), { t: 'pow' });

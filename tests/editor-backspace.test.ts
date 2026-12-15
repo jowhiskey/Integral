@@ -21,6 +21,7 @@ const num = (value: number) => ({ type: 'num', value });
 const sym = (name: string) => ({ type: 'sym', name });
 const op = (name: string, ...args: (unknown | null)[]) => ({ type: 'op', op: name, args });
 const frac = (n: unknown, d: unknown) => ({ type: 'frac', num: n, den: d });
+const expr = (...cells: unknown[]) => ({ type: 'expr', cells });
 const node = (path: readonly (number | string)[]): Caret => ({ kind: 'node', path });
 const slot = (path: readonly (number | string)[], s: string): Caret => ({ kind: 'slot', path, slot: s as never });
 const rowc = (path: readonly (number | string)[], index: number): Caret => ({ kind: 'row', path, index });
@@ -98,12 +99,13 @@ describe('the Firefox/Windows dead-key sequence through the controller (the sess
     // value — NO composition events fire at all on Firefox/Windows
     const ev = press(container, '^2', { code: 'Digit2' });
     expect(ev.defaultPrevented).toBe(true);
-    // the power materializes and the composed character lands in the exponent (S-034)
+    // the power materializes and the composed character lands in the exponent (S-034;
+    // chunk 6 rewire: the exp slot holds an expr)
     expect(j(controller.getEnvelope().root)).toBe(
-      j({ type: 'pow', base: null, exp: { type: 'num', value: 2 } }),
+      j({ type: 'pow', base: null, exp: expr(num(2)) }),
     );
-    // 4a re-pin (OA-token-end): the typed 2's in-token end
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: ['exp'], index: 1 }));
+    // 4a re-pin (OA-token-end): the typed 2's in-token end (exp expr cell 0)
+    expect(j(controller.getState().caret)).toBe(j({ kind: 'token', path: ['exp', 0], index: 1 }));
     // two ops: the deferred pow creation + the character — undo parity with a
     // live layout (the ^ then the 2)
     expect(controller.getState().log.length).toBe(2);

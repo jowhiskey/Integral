@@ -40,6 +40,7 @@ import {
 
 const num = (value: number): NodeJson => ({ type: 'num', value });
 const sym = (name: string): NodeJson => ({ type: 'sym', name });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
 const add = (...args: (NodeJson | null)[]): NodeJson => ({ type: 'op', op: 'add', args });
 const imp = (...args: (NodeJson | null)[]): NodeJson => ({ type: 'op', op: 'multiply', args, implicit: true });
 const group = (child: NodeJson | null): NodeJson => ({ type: 'group', parens: 'always', child });
@@ -258,8 +259,8 @@ describe('A5/A6 — assignment-ness re-derives continuously with the LHS content
     expectTree(emptied, asg(null, num(3)));
     expect(emptied.caret).toEqual({ kind: 'slot', path: [], slot: 'lhs' });
     const renamed = typeToken(emptied, s('x'));
-    expectTree(renamed, asg(sym('x'), num(3)));
-    expect(rootIsEvaluable(treeOf(renamed))).toBe(true);
+    expectTree(renamed, asg(expr(sym('x')), num(3))); // the typed slot content wraps in an expr
+    expect(rootIsEvaluable(treeOf(renamed))).toBe(true); // assignLhsName unwraps the single-cell expr
   });
 
   it('every other LHS shape is DECLINED evaluation but storable + renders (no dissolve)', () => {
@@ -559,9 +560,9 @@ describe('nav — the assign profile (flow lhs→rhs, horizontal edges across th
     expect(s1.caret).toEqual({ kind: 'slot', path: [], slot: 'lhs' }); // natural continue into the empty lhs
     const s2 = initSession({ v: 1, root: asg(sym('x'), num(5)) });
     expect(caretResolvesIn(envelopeOf(s2), s2.caret)).toBe(true);
-    // typing at the seeded lhs slot fills it (A2 surface)
+    // typing at the seeded lhs slot fills it (A2 surface; the fresh slot content wraps in an expr)
     const typed = typeToken(at(asg(null, num(5)), { kind: 'slot', path: [], slot: 'lhs' }), s('x'));
-    expectTree(typed, asg(sym('x'), num(5)));
+    expectTree(typed, asg(expr(sym('x')), num(5)));
     expect(rootIsEvaluable(treeOf(typed))).toBe(true);
   });
 });

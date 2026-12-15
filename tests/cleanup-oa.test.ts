@@ -25,6 +25,7 @@ import { applyVerticalKey, regionKey, type VerticalMemory } from '../src/editor/
 const j = (x: unknown): string => JSON.stringify(x);
 const num = (value: number) => ({ type: 'num', value });
 const sym = (name: string) => ({ type: 'sym', name });
+const expr = (...cells: unknown[]) => ({ type: 'expr', cells });
 const op = (o: string, ...args: unknown[]) => ({ type: 'op', op: o, args });
 const frac = (n: unknown, d: unknown) => ({ type: 'frac', num: n, den: d });
 const rowc = (path: (number | string)[], index: number): Caret => ({ kind: 'row', path: path as never, index });
@@ -305,8 +306,8 @@ describe('cleanup — the mroot □-index flag-drop (K-12/K-17)', () => {
   it('typing a digit fills the index and drops mroot; a structure key does the same; the flag survives only while the slot is empty', () => {
     const s = initSession({ v: 1, root: { type: 'root', radicand: num(5), mroot: true } as never });
     const d = typeToken(s, { t: 'leaf', node: num(3) });
-    expect(j(envelopeOf(d).root)).toBe(j({ type: 'root', radicand: num(5), index: num(3) }));
-    expect(d.caret).toEqual(tok(['index'], 1));
+    expect(j(envelopeOf(d).root)).toBe(j({ type: 'root', radicand: num(5), index: expr(num(3)) })); // typed slot content wraps in an expr
+    expect(d.caret).toEqual(tok(['index', 0], 1));
     const s2 = initSession({ v: 1, root: { type: 'root', radicand: num(5), mroot: true } as never });
     const dv = typeToken(s2, { t: 'divide' });
     expect(j(envelopeOf(dv).root)).toBe(j({ type: 'root', radicand: num(5), index: { type: 'frac', num: null, den: null } }));

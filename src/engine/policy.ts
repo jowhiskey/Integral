@@ -282,6 +282,28 @@ const stationText = (station: TokenStation): string =>
 const tokenHalf = (node: NodeJson, s: string): NodeJson | null =>
   node.type === 'sym' ? symFromText(s) : numFromText(s);
 
+/** One half of a split EXPR token cell (chunk 6 rewire): a sym half must keep
+ *  ruling 6's identifier shape — a digit-leading half (`b2` split at offset 1)
+ *  reads as a number cell instead; anything else unrepresentable refuses. */
+const exprTokenHalf = (node: NodeJson, s: string): NodeJson | null => {
+  if (node.type !== 'sym') return tokenHalf(node, s);
+  if (isSymNameLegal(s)) return symFromText(s);
+  return /^\d+$/.test(s) ? { type: 'num', value: Number(s) } as NodeJson : null;
+};
+
+/** tokenSplitAt with the expr-cell half rule (used by the expr assign key). */
+function exprTokenSplitAt(node: NodeJson, text: string, offset: number): { left: NodeJson | null; right: NodeJson | null } | null {
+  if (node.type === 'unit' || node.type === 'sub') {
+    if (offset === 0) return { left: null, right: node };
+    if (offset === text.length) return { left: node, right: null };
+    return null; // interior label offset: silent no-op
+  }
+  const left = offset > 0 ? exprTokenHalf(node, text.slice(0, offset)) : null;
+  const right = offset < text.length ? exprTokenHalf(node, text.slice(offset)) : null;
+  if ((offset > 0 && left === null) || (offset < text.length && right === null)) return null;
+  return { left, right };
+}
+
 /** The juxtapose side a token offset reads as (edge before/after, interior split). */
 const juxtaposeSide = (offset: number, len: number): 'before' | 'after' | 'split' =>
   offset === 0 ? 'before' : offset === len ? 'after' : 'split';
@@ -631,10 +653,10 @@ function exprRowAt(env: Envelope, caret: Caret): Path | null {
       const node = nodeAt(env, caret.path);
       if (node === null) return null;
       if (node.type === 'expr') return caret.path;
-      if (node.type === 'glyph') {
-        const ref = refOfPath(caret.path);
-        return ref.at === 'cell' && nodeAt(env, ref.path)?.type === 'expr' ? ref.path : null;
-      }
+      // Any cell of an expr (glyph, token, structure — chunk 6 rewire: a
+      // flank/node caret standing on a cell also types into the flat row).
+      const ref = refOfPath(caret.path);
+      if (ref.at === 'cell' && nodeAt(env, ref.path)?.type === 'expr') return ref.path;
       return null;
     }
     case 'token': {
@@ -2689,8 +2711,15 @@ export function insertSuggestion(state: EditingState, node: NodeJson, caret: Sug
       }
       return place(ctx, node, replacePosOf(station.ref), caretAt(station.path));
     }
-    case 'void':
-      return place(ctx, node, posOf(station.ref), caretAt(pathOf(station.ref)));
+    case 'void': {
+      const base = pathOf(station.ref);
+      // Chunk 6 rewire: at a v2 void (root/structure slot/fn arg) the
+      // suggestion lands wrapped in an expr, caret one step deeper.
+      if (voidHoldsExpr(env, station.ref)) {
+        return place(ctx, { type: 'expr', cells: [node] } as NodeJson, posOf(station.ref), caretAt([...base, 0]));
+      }
+      return place(ctx, node, posOf(station.ref), caretAt(base));
+    }
     case 'after': {
       const fwd = forwardCellOf(env, station.ref);
       if (fwd !== null) {
@@ -2809,8 +2838,9 @@ function exprUnitGrow(
   }
   if (value === null) {
     // a valueless unit whose grown label is unknown reverts to a bare sym cell
+    // IN PLACE (same cell index — the caret stays on the cell, `toKept`)
     if (!isSymNameLegal(grown)) return ctx.state;
-    return place(ctx, symFromText(grown), replacePosOf(cellRef), toReverted);
+    return place(ctx, symFromText(grown), replacePosOf(cellRef), toKept);
   }
   const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
   const newCells = [...cells.slice(0, cellIndex), value, symFromText(grown), ...cells.slice(cellIndex + 1)];
@@ -2835,7 +2865,10 @@ function exprSeamOfStation(station: Station, exprPath: Path, cellCount: number):
     }
     case 'after': {
       const ref = refOfPath(station.path);
-      if (ref.at === 'cell' && samePath(ref.path, exprPath)) return ref.index + 1; // on a glyph cell
+      if (ref.at === 'cell' && samePath(ref.path, exprPath)) {
+        // on a cell of the expr: the flank side decides before/after the cell
+        return station.before === true ? ref.index : ref.index + 1;
+      }
       return samePath(station.path, exprPath) ? cellCount : null; // on the expr itself
     }
     default:
@@ -2867,6 +2900,16 @@ function exprSubtreeAt(env: Envelope, path: Path): boolean {
     if (node !== null && node.type === 'expr') return true;
   }
   return false;
+}
+
+/** True when a void position holds flat content as an expr in the v2 model
+ *  (chunk 6 rewire): the root and every fixed slot wrap; a CELL void wraps
+ *  unless its host is a v1 op row (a pending glyph operand keeps the bare
+ *  null semantics while v1 shapes still read). */
+function voidHoldsExpr(env: Envelope, ref: Ref): boolean {
+  if (ref.at !== 'cell') return true;
+  const host = nodeAt(env, ref.path);
+  return host === null || host.type !== 'op';
 }
 
 /** The operand unit nearest left of seam `i` of the expr's cells — the unit
@@ -2918,8 +2961,8 @@ function exprStructureKey(ctx: Ctx, exprPath: Path, station: Station, kind: 'div
     }
     if (offset < text.length) {
       // Interior: the token splits into the two slots; the structure replaces it.
-      const left = tokenHalf(node, text.slice(0, offset));
-      const right = tokenHalf(node, text.slice(offset));
+      const left = exprTokenHalf(node, text.slice(0, offset));
+      const right = exprTokenHalf(node, text.slice(offset));
       if (left === null || right === null) return ctx.state;
       const struct = structJsonOf(kind, exprWrap([left]), exprWrap([right]));
       const newCells = [...cells.slice(0, ref.index), struct, ...cells.slice(ref.index + 1)];
@@ -2981,7 +3024,7 @@ function exprAssignKey(ctx: Ctx, exprPath: Path, station: Station): EditingState
   if (station.kind === 'tok') {
     const { node, ref, offset } = station;
     if (ref.at !== 'cell' || !samePath(ref.path, exprPath)) return ctx.state;
-    const halves = tokenSplitAt(node, stationText(station), offset);
+    const halves = exprTokenSplitAt(node, stationText(station), offset);
     if (halves === null) return ctx.state;
     i = ref.index;
     leftCells = [...cells.slice(0, i), halves.left];
@@ -3080,8 +3123,8 @@ function insertRootInExpr(
         const newCells = [...cells.slice(0, ref.index), rootOf(exprWrap([node])), ...cells.slice(ref.index + 1)];
         return replaceExprCells(ctx, exprPath, newCells, { kind: 'row', path: [...exprPath, ref.index, 'radicand'], index: 0 });
       }
-      const left = tokenHalf(node, text.slice(0, offset));
-      const right = tokenHalf(node, text.slice(offset));
+      const left = exprTokenHalf(node, text.slice(0, offset));
+      const right = exprTokenHalf(node, text.slice(offset));
       if (left === null || right === null) return ctx.state;
       const newCells = [...cells.slice(0, ref.index), left, rootOf(exprWrap([right])), ...cells.slice(ref.index + 1)];
       return replaceExprCells(ctx, exprPath, newCells, {
@@ -3183,7 +3226,11 @@ function exprDigitKey(ctx: Ctx, exprPath: Path, station: Station, digits: string
     if (node.type === 'num' && !ctx.flagged) {
       const next = numFromText(text.slice(0, offset) + digits + text.slice(offset));
       if (next === null) return ctx.state;
-      return place(ctx, next, replacePosOf(ref), { kind: 'token', path: station.path, index: offset + digits.length });
+      // clamp: past 1e21 String(value) renders exponential and the text shrinks
+      // below the typed length (the v1 growLeft path relies on the reducer's
+      // token-caret clamp — the explicit caret here must clamp the same way)
+      const at = Math.min(offset + digits.length, tokenText(next).length);
+      return place(ctx, next, replacePosOf(ref), { kind: 'token', path: station.path, index: at });
     }
     if (node.type === 'sym') {
       if (offset > 0 && !ctx.flagged) {
@@ -3359,8 +3406,8 @@ function exprGlyphKey(ctx: Ctx, exprPath: Path, station: Station, glyph: ExprGly
     // interior token offset: split the token around the glyph cell
     const { node, ref, offset } = station;
     const text = stationText(station);
-    const left = tokenHalf(node, text.slice(0, offset));
-    const right = tokenHalf(node, text.slice(offset));
+    const left = exprTokenHalf(node, text.slice(0, offset));
+    const right = exprTokenHalf(node, text.slice(offset));
     if (left === null || right === null) return ctx.state;
     const newCells = [...cells.slice(0, ref.index), left, glyphJson(glyph), right, ...cells.slice(ref.index + 1)];
     return replaceExprCells(ctx, exprPath, newCells, { kind: 'row', path: exprPath, index: ref.index + 2 });
@@ -3473,10 +3520,12 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
   // station readings run only outside exprs.
   const exprPath = exprRowAt(env, state.caret);
   if (exprPath !== null) return exprTypeToken(ctx, exprPath, station0, token);
-  // Chunk 5: an empty slot/arg cell inside an expr subtree fills with an
-  // expr — slots of structures sitting in an expr hold exprs (ruling 1),
-  // so the fresh flat content wraps into one instead of a bare node.
-  if (station0.kind === 'void' && exprSubtreeAt(env, station0.path)) {
+  // Chunk 6 rewire: an empty position that holds flat content in the v2
+  // model fills with ONE expr wrapping the fresh content (ruling 1 — root =
+  // expr | assign | null, slots hold exprs) — the root, any structure slot,
+  // fn arg cells, and anything inside an expr subtree; only a pending cell
+  // of a v1 op row keeps the bare fill until the cutover chunk.
+  if (station0.kind === 'void' && (exprSubtreeAt(env, station0.path) || voidHoldsExpr(env, station0.ref))) {
     const wrapped = voidExprCell(token);
     if (wrapped !== null) {
       const hostPath = pathOfRef(station0.ref);

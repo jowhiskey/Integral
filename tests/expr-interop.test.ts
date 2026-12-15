@@ -271,12 +271,19 @@ describe('chunk 5 — void slots inside an expr subtree fill with exprs (slots h
     expect(cellsOf(s1)).toEqual([frac(expr(sym('a')), expr(glyph('+')))]);
     expect(s1.caret).toEqual(row([0, 'den'], 1));
   });
-  it('a v1 slot OUTSIDE any expr subtree keeps the bare fill (v1 surface untouched)', () => {
+  it('chunk 6 rewire: a v1 slot OUTSIDE any expr subtree now wraps too (slots universally hold exprs); only a v1 op-row pending cell keeps the bare fill', () => {
     const s0 = at(frac(num(1), null), slotc([], 'den'));
     const s1 = typeToken(s0, digit(5));
     legal(s1);
-    expect(rootOf(s1)).toEqual(frac(num(1), num(5)));
-    expect(s1.caret).toEqual(token(['den'], 1));
+    expect(rootOf(s1)).toEqual(frac(num(1), expr(num(5))));
+    expect(s1.caret).toEqual(token(['den', 0], 1));
+    // the exception: a pending null cell of a v1 op row is the glyph's
+    // pending operand — typing fills it bare, no expr wrap
+    const v0 = at({ type: 'op', op: 'add', args: [num(1), null] } as NodeJson, row([], 1));
+    const v1 = typeToken(v0, digit(5));
+    legal(v1);
+    expect(rootOf(v1)).toEqual({ type: 'op', op: 'add', args: [num(1), num(5)] });
+    expect(v1.caret).toEqual(token([1], 1));
   });
   it('typing into a pending fn arg cell inside an expr wraps it in an expr', () => {
     const s0 = at(expr(fn('f', null)), row([0], 0));

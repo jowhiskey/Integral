@@ -436,7 +436,7 @@ describe('4b-1 — I-19/20/21: the trapped-carets probes, pinned', () => {
     let s = initSession();
     for (const t of ['5', '0', 'm', 'm']) s = typeToken(s, KEY(t));
     const settled = settleUnits(s);
-    expect(settled.caret).toEqual(tok([], 2));
+    expect(settled.caret).toEqual(tok([0], 2)); // the settled unit cell is the expr's cell 0
     expect(caretResolvesIn(envOf(settled), settled.caret)).toBe(true);
   });
 

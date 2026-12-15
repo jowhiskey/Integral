@@ -31,6 +31,8 @@ import {
 
 const num = (value: number) => ({ type: 'num', value }) as const;
 const sym = (name: string) => ({ type: 'sym', name }) as const;
+const glyph = (g: string) => ({ type: 'glyph', glyph: g }) as const;
+const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
 const d = (str: string): TypedToken => ({ t: 'leaf', node: { type: 'num', value: Number(str) } });
 const letter = (name: string): TypedToken => ({ t: 'leaf', node: { type: 'sym', name } });
 const plus: TypedToken = { t: 'operator', fn: 'add' };
@@ -66,26 +68,26 @@ describe('digit typing merges at the number’s own end station (node caret on a
     let s = initSession();
     s = typeToken(s, d('1'));
     s = typeToken(s, d('2'));
-    expect(j(envelopeOf(s).root)).toBe(j(num(12)));
+    expect(j(envelopeOf(s).root)).toBe(j(expr(num(12))));
     // 4a re-pin (OA-token-end): the in-token end survives the merge
-    expect(s.caret).toEqual({ kind: 'token', path: [], index: 2 });
+    expect(s.caret).toEqual({ kind: 'token', path: [0], index: 2 });
     expect(s.log.length).toBe(2);
     const u = undo(s);
-    expect(j(envelopeOf(u).root)).toBe(j(num(1)));
+    expect(j(envelopeOf(u).root)).toBe(j(expr(num(1))));
     const r = redo(u);
-    expect(j(envelopeOf(r).root)).toBe(j(num(12)));
+    expect(j(envelopeOf(r).root)).toBe(j(expr(num(12))));
     expect(j(r.caret)).toBe(j(s.caret)); // redo is byte-exact (tree + caret)
     legalEndState(s);
   });
 
   it('typing fills a slot and then merges into the number there (a numerator takes multi-digit input)', () => {
     let s = seed({ type: 'frac', num: null, den: num(3) });
-    s = typeToken(s, d('1')); // operand: fill
+    s = typeToken(s, d('1')); // operand: fill (the fresh slot content wraps in an expr)
     // 4a re-pin (OA-token-end): the typed digit's in-token end
-    expect(s.caret).toEqual({ kind: 'token', path: ['num'], index: 1 });
+    expect(s.caret).toEqual({ kind: 'token', path: ['num', 0], index: 1 });
     s = typeToken(s, d('2')); // merge at the number's end
-    expect(j(envelopeOf(s).root)).toBe(j({ type: 'frac', num: num(12), den: num(3) }));
-    expect(s.caret).toEqual({ kind: 'token', path: ['num'], index: 2 });
+    expect(j(envelopeOf(s).root)).toBe(j({ type: 'frac', num: expr(num(12)), den: num(3) }));
+    expect(s.caret).toEqual({ kind: 'token', path: ['num', 0], index: 2 });
     expect(s.log.length).toBe(2);
     legalEndState(s);
   });
@@ -105,18 +107,18 @@ describe('digit typing merges at the number’s own end station (node caret on a
     let s = initSession();
     for (const t of [d('1'), d('2'), plus, d('3'), d('4')]) s = typeToken(s, t);
     expect(j(envelopeOf(s).root)).toBe(
-      j({ type: 'op', op: 'add', args: [num(12), num(34)] }),
+      j(expr(num(12), glyph('+'), num(34))),
     );
     // 4a re-pin (OA-token-end): the typed run's in-token end
-    expect(s.caret).toEqual({ kind: 'token', path: [1], index: 2 });
+    expect(s.caret).toEqual({ kind: 'token', path: [2], index: 2 });
     expect(s.log.length).toBe(5);
     legalEndState(s);
 
     let f = initSession();
     for (const t of [d('1'), d('2'), divide, d('3')]) f = typeToken(f, t);
-    expect(j(envelopeOf(f).root)).toBe(j({ type: 'frac', num: num(12), den: num(3) }));
+    expect(j(envelopeOf(f).root)).toBe(j(expr({ type: 'frac', num: expr(num(12)), den: expr(num(3)) })));
     // 4a re-pin (OA-token-end): the typed 3's in-token end
-    expect(j(f.caret)).toBe(j({ kind: 'token', path: ['den'], index: 1 }));
+    expect(j(f.caret)).toBe(j({ kind: 'token', path: [0, 'den', 0], index: 1 }));
     expect(f.log.length).toBe(4);
     legalEndState(f);
   });
@@ -197,15 +199,15 @@ describe('typing at the row-end seam (route to the last operand’s hold / trail
       j({ type: 'op', op: 'add', args: [sym('x'), { type: 'frac', num: num(50), den: null }] }),
     );
     expect(j(s.caret)).toBe(j({ kind: 'slot', path: [1], slot: 'den' })); // identical to typing on the 50
-    s = typeToken(s, d('3')); // the fill lands the caret on the 3, so:
+    s = typeToken(s, d('3')); // the fill wraps in an expr, so:
     expect(j(envelopeOf(s).root)).toBe(
-      j({ type: 'op', op: 'add', args: [sym('x'), { type: 'frac', num: num(50), den: num(3) }] }),
+      j({ type: 'op', op: 'add', args: [sym('x'), { type: 'frac', num: num(50), den: expr(num(3)) }] }),
     );
-    // 4a re-pin (OA-token-end): the typed 5's in-token end
-    expect(j(s.caret)).toBe(j({ kind: 'token', path: [1, 'den'], index: 1 }));
+    // 4a re-pin (OA-token-end): the typed 3's in-token end
+    expect(j(s.caret)).toBe(j({ kind: 'token', path: [1, 'den', 0], index: 1 }));
     s = typeToken(s, d('0')); // …the next digit merges into the denominator
     expect(j(envelopeOf(s).root)).toBe(
-      j({ type: 'op', op: 'add', args: [sym('x'), { type: 'frac', num: num(50), den: num(30) }] }),
+      j({ type: 'op', op: 'add', args: [sym('x'), { type: 'frac', num: num(50), den: expr(num(30)) }] }),
     );
     legalEndState(s);
   });

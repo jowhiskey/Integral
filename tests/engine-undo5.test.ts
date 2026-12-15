@@ -26,6 +26,8 @@ import { KEYMAP } from '../src/editor/keys.js';
 const j = (x: unknown): string => JSON.stringify(x);
 const num = (value: number) => ({ type: 'num', value });
 const sym = (name: string) => ({ type: 'sym', name });
+const expr = (...cells: unknown[]) => ({ type: 'expr', cells });
+const fn = (name: string, ...args: unknown[]) => ({ type: 'fn', name, args });
 const tok = (path: (number | string)[], index: number): Caret => ({ kind: 'token', path, index });
 const rowc = (path: (number | string)[], index: number): Caret => ({ kind: 'row', path, index });
 const sl = (path: (number | string)[], slot: string): Caret => ({ kind: 'slot', path, slot: slot as never });
@@ -117,41 +119,46 @@ describe('session 5 — U1 typing-run coalescing via typeToken’s coalesce flag
     s = typeToken(s, K('b'), { coalesce: true });
     expect(s.log.length).toBe(1);
     expect(s.log[0].ops.length).toBe(2);
-    expect(j(envelopeOf(s).root)).toBe(j(sym('ab')));
+    expect(j(envelopeOf(s).root)).toBe(j(expr(sym('ab'))));
     s = typeToken(s, K('c')); // no flag → new unit
     expect(s.log.length).toBe(2);
     expect(s.log[1].ops.length).toBe(1);
+    expect(j(envelopeOf(s).root)).toBe(j(expr(sym('abc'))));
     // undo walks the units: abc → ab → empty
     let u = undo(s);
-    expect(j(envelopeOf(u).root)).toBe(j(sym('ab')));
+    expect(j(envelopeOf(u).root)).toBe(j(expr(sym('ab'))));
     u = undo(u);
     expect(j(envelopeOf(u).root)).toBe('null');
     expect(u.log.length).toBe(0);
     // redo replays the coalesced unit byte-exactly
     let r = redo(u);
-    expect(j(envelopeOf(r).root)).toBe(j(sym('ab')));
+    expect(j(envelopeOf(r).root)).toBe(j(expr(sym('ab'))));
     expect(r.log[0].ops.length).toBe(2);
     r = redo(r);
     expect(j([envelopeOf(r), r.caret, j(r.log)])).toBe(j([envelopeOf(s), s.caret, j(s.log)]));
   });
 
   it('S-085: the T5 function conversion SPLITS the run even with coalesce set — `(`+conversion is its own unit', () => {
+    // a typed letter run can never END in a function name (parser-shadowed
+    // names are not legal expr syms — ruling 6), so the in-expr T5 head is a
+    // seeded sym cell; the conversion is structural: its own unit even with
+    // coalesce armed, never joined into a typing run.
     let s = initSession();
-    s = typeToken(s, K('s'), { coalesce: true });
-    s = typeToken(s, K('i'), { coalesce: true });
-    s = typeToken(s, K('n'), { coalesce: true });
+    s = typeToken(s, K('a'), { coalesce: true });
+    s = typeToken(s, K('b'), { coalesce: true });
     expect(s.log.length).toBe(1);
-    expect(s.log[0].ops.length).toBe(3);
-    expect(j(envelopeOf(s).root)).toBe(j(sym('sin')));
-    // the `(` press converts sin → fn head: structural emission → new entry despite coalesce
-    s = typeToken(s, K('('), { coalesce: true });
-    expect(s.log.length).toBe(2);
-    expect(s.log[1].ops.length).toBe(1);
-    expect(j(envelopeOf(s).root)).toBe(j({ type: 'fn', name: 'sin', args: [null] }));
+    expect(s.log[0].ops.length).toBe(2);
+    const head: EditingState = { ...initSession(envOf(expr(sym('sin')))), caret: tok([0], 3) };
+    // the `(` press converts sin → fn head: structural emission → its own entry despite coalesce
+    const conv = typeToken(head, K('('), { coalesce: true });
+    expect(conv.log.length).toBe(1);
+    expect(conv.log[0].ops.length).toBe(1);
+    expect(j(envelopeOf(conv).root)).toBe(j(expr(fn('sin', null))));
     // undo of the conversion unit reverts to the BARE SYMBOL alone (no leftover empty group)
-    const u = undo(s);
-    expect(j(envelopeOf(u).root)).toBe(j(sym('sin')));
-    expect(u.caret).toEqual(tok([], 3));
+    const u = undo(conv);
+    expect(j(envelopeOf(u).root)).toBe(j(expr(sym('sin'))));
+    expect(u.caret).toEqual(tok([0], 3));
+    expect(s.log.length).toBe(1); // the coalesced run was untouched by the conversion's unit split
   });
 
   it('S-086 shape: a rebind `(` (head-less fence pair, OA-rehead) coalesces with the letter run', () => {
@@ -184,12 +191,12 @@ describe('session 5 — U1 typing-run coalescing via typeToken’s coalesce flag
   it('U2 re-pin: one undo unwinds a structure creation incl. the node-grab (S-083)', () => {
     let s = initSession();
     s = typeToken(s, K('b'));
-    s = typeToken(s, K('/')); // T7: grabs b into the numerator, □ denominator
-    expect(j(envelopeOf(s).root)).toBe(j({ type: 'frac', num: sym('b'), den: null }));
+    s = typeToken(s, K('/')); // T7: grabs b into the numerator (expr-wrapped), □ denominator
+    expect(j(envelopeOf(s).root)).toBe(j(expr({ type: 'frac', num: expr(sym('b')), den: null })));
     expect(s.log.length).toBe(2);
     const u = undo(s);
-    expect(j(envelopeOf(u).root)).toBe(j(sym('b'))); // b back in the row
-    expect(u.caret).toEqual(tok([], 1)); // caret restored
+    expect(j(envelopeOf(u).root)).toBe(j(expr(sym('b')))); // b back in the expr
+    expect(u.caret).toEqual(tok([0], 1)); // caret restored
   });
 });
 
@@ -199,9 +206,10 @@ describe('session 5 rider — RESOLVED in the consolidated cleanup: the mroot �
     expect(s.caret).toEqual(sl([], 'index')); // the seed pends in the □ index
     const next = typeToken(s, K('5'));
     // the flag marks the EMPTY index only — filling it drops the flag (the
-    // fromJSON gate would reject the combination); typed index content sticks
-    expect(j(envelopeOf(next).root)).toBe(j({ type: 'root', radicand: num(5), index: num(5) }));
-    expect(next.caret).toEqual(tok(['index'], 1));
+    // fromJSON gate would reject the combination); typed index content sticks,
+    // wrapped in an expr (slots hold exprs)
+    expect(j(envelopeOf(next).root)).toBe(j({ type: 'root', radicand: num(5), index: expr(num(5)) }));
+    expect(next.caret).toEqual(tok(['index', 0], 1));
     expect(next.log.length).toBe(1);
     expect(caretResolvesIn(envelopeOf(next), next.caret)).toBe(true);
   });

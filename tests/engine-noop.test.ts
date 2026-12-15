@@ -141,18 +141,20 @@ describe('controller swallow points', () => {
     const { controller, container } = makeController(null);
     const events: NoopEvent[] = [];
     setNoopClassifier((e) => events.push(e));
+    press(container, '2');
     const logLenBefore = controller.getState().log.length;
-    for (let i = 0; i < 130; i += 1) press(container, '(');
+    // `^` nests one pow per keypress (a paren is a flat glyph cell in an expr, no depth)
+    for (let i = 0; i < 130; i += 1) press(container, '^');
     const ruleEvents = events.filter((e) => e.cls === 'rule');
     expect(ruleEvents.length).toBeGreaterThan(0);
     expect(ruleEvents.every((e) => e.rule === 'validation')).toBe(true);
     expect(events.every((e) => e.cls === 'rule')).toBe(true); // no silent/gate noise from the run
     expect(controller.getLastRejection()).not.toBeNull(); // session-5 rider readout still works
-    // the tree stopped growing at the budget: further parens changed nothing
+    // the tree stopped growing at the budget: further powers changed nothing
     const logLenAfter = controller.getState().log.length;
     expect(logLenAfter).toBeGreaterThan(logLenBefore);
     const depthAtLimit = JSON.stringify(controller.getEnvelope()).length;
-    for (let i = 0; i < 10; i += 1) press(container, '(');
+    for (let i = 0; i < 10; i += 1) press(container, '^');
     expect(JSON.stringify(controller.getEnvelope()).length).toBe(depthAtLimit);
   });
 

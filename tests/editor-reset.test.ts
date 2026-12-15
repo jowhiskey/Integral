@@ -19,6 +19,7 @@ afterEach(() => vi.restoreAllMocks());
 
 const num = (value: number) => ({ type: 'num', value }) as const;
 const sym = (name: string) => ({ type: 'sym', name }) as const;
+const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
 const j = (x: unknown): string => JSON.stringify(x);
 
 const nod = (path: Path, side: 'left' | 'right' = 'right'): Caret => ({ kind: 'node', path, side });
@@ -220,7 +221,7 @@ describe('reset: pinned internal-state semantics', () => {
     press(dk.container, 'Dead', { code: 'Backquote' });
     dk.controller.reset(); // empty formula
     press(dk.container, '5');
-    expect(j(dk.controller.getEnvelope().root)).toBe(j(num(5))); // a surviving pending would have diverted this into a pow
+    expect(j(dk.controller.getEnvelope().root)).toBe(j(expr(num(5)))); // a surviving pending would have diverted this into a pow
     expect(dk.controller.getLastRejection()).toBeNull(); // the rejection report is session-scoped, cleared
   });
 

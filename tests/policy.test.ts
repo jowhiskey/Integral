@@ -11,7 +11,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { parse } from 'mathjs';
-import { fromJSON, isEvaluable, toJSON, toMathML, unfencedOperandViolation, type Envelope, type NodeJson } from '../src/ast/index.js';
+import { fromJSON, isEvaluable, toJSON, toMathML, unfencedOperandViolation, type Envelope, type ExprGlyph, type NodeJson } from '../src/ast/index.js';
 import {
   applyOp,
   backspace,
@@ -39,6 +39,9 @@ const group = (child: NodeJson | null, close = true): NodeJson =>
 const fence = (): NodeJson => ({ type: 'fence', side: 'close' });
 const frac = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'frac', num: n, den: d });
 const pow = (b: NodeJson | null, e: NodeJson | null): NodeJson => ({ type: 'pow', base: b, exp: e });
+const glyph = (g: ExprGlyph): NodeJson => ({ type: 'glyph', glyph: g });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
+const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
 
 const plus: TypedToken = { t: 'operator', fn: 'add' };
 const minus: TypedToken = { t: 'operator', fn: 'subtract' };
@@ -91,10 +94,10 @@ const expectedEmpty: Envelope = { v: 1, root: null };
 // ——— T1: literal operator insertion ———
 
 describe('T1 — literal operator insertion (glyphs appear at the caret, nothing restructures)', () => {
-  it('from empty: every glyph creates a bare [null, null] row, caret right after the glyph', () => {
-    for (const [token, name] of [[plus, 'add'], [minus, 'subtract'], [times, 'multiply']] as const) {
+  it('from empty: every glyph splices a single glyph cell into the root expr, caret right after it', () => {
+    for (const [token, g] of [[plus, '+'], [minus, '-'], [times, '*']] as const) {
       const state = typeSeq([token as TypedToken]);
-      expectTree(state, op(name as string, null, null));
+      expectTree(state, expr(glyph(g as ExprGlyph)));
       expect(state.caret).toEqual(rowc([], 1));
       legal(state);
     }
@@ -164,9 +167,9 @@ describe('T1 — literal operator insertion (glyphs appear at the caret, nothing
     legal(wrapped);
   });
 
-  it('into empty 2D slots: a typed glyph template lands inside the slot', () => {
+  it('into empty 2D slots: a typed glyph lands inside the slot, expr-wrapped (slots hold exprs)', () => {
     const state = typeToken(at(frac(null, num(3)), { kind: 'slot', path: [], slot: 'num' }), times);
-    expectTree(state, frac(op('multiply', null, null), num(3)));
+    expectTree(state, frac(expr(glyph('*')), num(3)));
     expect(state.caret).toEqual(rowc(['num'], 1));
     legal(state);
   });
@@ -191,7 +194,7 @@ describe('T1 — literal operator insertion (glyphs appear at the caret, nothing
 
   it('the glyph after a typed number flows into the flat chain (2−−3 builds toward the pinned shape)', () => {
     const state = typeSeq([d('2'), minus, minus, d('3')]);
-    expectTree(state, op('subtract', num(2), null, num(3)));
+    expectTree(state, expr(num(2), glyph('-'), glyph('-'), num(3)));
     legal(state);
     const ast = fromJSON(envelopeOf(state))!;
     expect(isEvaluable(ast)).toBe(true);
@@ -204,17 +207,18 @@ describe('T1 — literal operator insertion (glyphs appear at the caret, nothing
 
 describe('null-cell splice — null args cells at any index', () => {
   it('leading, interior, trailing nulls are all reachable by typing (S-003/S-001 flows)', () => {
-    expectTree(typeSeq([plus, s('a')]), op('add', null, sym('a'))); // leading
+    expectTree(typeSeq([plus, s('a')]), expr(glyph('+'), sym('a'))); // leading
     expectTree(
       typeToken(at(op('add', sym('a'), sym('b'), sym('c')), rowc([], 2)), plus),
-      op('add', sym('a'), sym('b'), null, sym('c')), // interior
+      op('add', sym('a'), sym('b'), null, sym('c')), // interior (seeded v1 row keeps its pending null)
     );
-    expectTree(typeSeq([s('a'), plus, s('b'), plus]), op('add', sym('a'), sym('b'), null)); // trailing
+    // trailing: `b` splices as a valueless unit cell (b is a vocabulary unit)
+    expectTree(typeSeq([s('a'), plus, s('b'), plus]), expr(sym('a'), glyph('+'), unit(null, 'b'), glyph('+')));
   });
 
-  it('the pending null pends the next leaf (fill) — one glyph-chasing flow end to end', () => {
+  it('the flat glyph chain pends nothing — every next leaf splices a cell (one glyph-chasing flow end to end)', () => {
     const state = typeSeq([d('1'), plus, d('2'), plus, d('3'), plus, d('4')]);
-    expectTree(state, op('add', num(1), num(2), num(3), num(4)));
+    expectTree(state, expr(num(1), glyph('+'), num(2), glyph('+'), num(3), glyph('+'), num(4)));
     expect(state.log.length).toBe(7); // one op per token
     legal(state);
   });
@@ -224,8 +228,8 @@ describe('null-cell splice — null args cells at any index', () => {
 
 describe('T3 — letters glue, different-type splits, digit-glue, juxtaposition, Space', () => {
   it('letters glue onto the symbol from either side at any caret offset', () => {
-    // behind (the post-typing station: node caret on the symbol)
-    expectTree(typeSeq([s('a'), s('b')]), sym('ab'));
+    // behind (the post-typing station: the in-token end of the expr's sym cell)
+    expectTree(typeSeq([s('a'), s('b')]), expr(sym('ab')));
     // front: token caret at offset 0
     const front = typeToken(at(sym('ab'), tokc([], 0)), s('z'));
     expectTree(front, sym('zab'));
@@ -247,7 +251,7 @@ describe('T3 — letters glue, different-type splits, digit-glue, juxtaposition,
 
   it('digit-glue (owner amendment, supersedes S-030 A): digits join the symbol NAME wherever letters sit to their left', () => {
     // `x` + `1` → the one symbol `x1`
-    expectTree(typeSeq([s('x'), d('1')]), sym('x1'));
+    expectTree(typeSeq([s('x'), d('1')]), expr(sym('x1')));
     // inside a symbol: `a|b` + `5` → the ONE symbol `a5b`
     const mid = typeToken(at(sym('ab'), tokc([], 1)), d('5'));
     expectTree(mid, sym('a5b'));
@@ -282,7 +286,7 @@ describe('T3 — letters glue, different-type splits, digit-glue, juxtaposition,
 
   it('the x3-class adjacency states: typing produces glued names, never symbol-before-number-glue', () => {
     // symbol-then-digit is ONE symbol (digit-glue), never an adjacency row
-    expectTree(typeSeq([s('x'), d('3')]), sym('x3'));
+    expectTree(typeSeq([s('x'), d('3')]), expr(sym('x3')));
     // number-before-symbol evaluates
     const nx = typeSeq([d('5'), s('x')]);
     expect(isEvaluable(fromJSON(envelopeOf(nx))!)).toBe(true);
@@ -322,10 +326,14 @@ describe('T3 — letters glue, different-type splits, digit-glue, juxtaposition,
     const third = typeToken(sec, s('d'));
     expectTree(third, imp(sym('ab'), sym('cd')));
     legal(third);
-    // Space forced number-number adjacency after a number (S-098)
+    // Space in an expr only arms the boundary flag (no gap cell — juxtaposition
+    // is plain adjacency); a digit after it splices a fresh number cell: the
+    // number-number adjacency (S-098) persists and refuses evaluation
     const spaced = typeToken(typeToken(typeSeq([d('5')]), space), d('7'));
-    expectTree(spaced, imp(num(5), num(7)));
+    expectTree(spaced, expr(num(5), num(7)));
+    expect((typeToken(typeSeq([d('5')]), space).caret as { boundary?: true }).boundary).toBe(true);
     expect(isEvaluable(fromJSON(envelopeOf(spaced))!)).toBe(false);
+    expect(toMathML(fromJSON(envelopeOf(spaced))!)).toContain('integral-seam'); // the gate-rendered seam between 5 and 7
     legal(spaced);
   });
 });
@@ -333,25 +341,23 @@ describe('T3 — letters glue, different-type splits, digit-glue, juxtaposition,
 // ——— 2026-12-13 testlog cluster — rec-mxlslofl-8: Space eagerly splices the gap cell ———
 
 describe('2026-12-13 testlog cluster — rec-mxlslofl-8: Space creates the gap AT keypress (one logged op)', () => {
-  it('root token edge: `abc` + Space → multiply[abc, null] immediately, caret at the gap’s right end, red seam renders; the next letter fills the gap (rec seq 4→5)', () => {
+  it('root token edge: `abc` + Space → the boundary flag arms AT the keypress (tree + log unchanged); the next letter splices a fresh cell (rec seq 4→5)', () => {
     let st = typeSeq([s('a'), s('b'), s('c')]);
-    expectTree(st, sym('abc'));
+    expectTree(st, expr(sym('abc')));
     const logsBefore = st.log.length;
     st = typeToken(st, space);
-    expectTree(st, imp(sym('abc'), null)); // the gap cell exists AT the keypress
-    expect(st.log.length).toBe(logsBefore + 1); // one logged place op
-    expect(st.caret).toEqual(rowc([], 2)); // the gap's right end
-    expect((st.caret as { boundary?: true }).boundary).toBeUndefined(); // no arming flag at edges anymore
+    expectTree(st, expr(sym('abc'))); // no gap cell in an expr — the flag carries it
+    expect(st.log.length).toBe(logsBefore); // the arming is not a logged op
+    expect(st.caret).toEqual({ kind: 'token', path: [0], index: 3, boundary: true }); // armed at the token end
     legal(st);
-    expect(toMathML(fromJSON(envelopeOf(st))!)).toContain('integral-seam'); // the red gap renders immediately
-    // the next input fills the pending cell — the same stored state as the typed juxtaposition
-    const filled = typeToken(st, s('e'));
-    expectTree(filled, imp(sym('abc'), sym('e')));
+    // the next input splices a fresh sym cell — the same stored state as a typed juxtaposition
+    const filled = typeToken(st, s('z'));
+    expectTree(filled, expr(sym('abc'), sym('z')));
     expect(filled.caret).toEqual(tokc([1], 1)); // rec seq 5's landing
     legal(filled);
-    // the gap is its own undo unit
-    expectTree(undo(filled), imp(sym('abc'), null));
-    expectTree(undo(undo(filled)), sym('abc'));
+    // undo steps the typed letter back; the space left no unit to unwind
+    expectTree(undo(filled), expr(sym('abc')));
+    expectTree(undo(undo(filled)), expr(sym('ab')));
   });
 
   it('root token start: Space at offset 0 → multiply[null, abc], caret row#1; the next letter fills the leading gap', () => {
@@ -405,7 +411,7 @@ describe('2026-12-13 testlog cluster — rec-mxlslofl-8: Space creates the gap A
 describe('T4 — digits extend, the dot states', () => {
   it('digits extend at the caret, in-token offsets included', () => {
     let state = typeSeq([d('1'), d('2')]);
-    expectTree(state, num(12));
+    expectTree(state, expr(num(12)));
     const off = typeToken(at(num(123), tokc([], 1)), d('9'));
     expectTree(off, num(1923));
     expect(off.caret).toEqual(tokc([], 2));
@@ -435,24 +441,24 @@ describe('T4 — digits extend, the dot states', () => {
   it('a `.` that creates a new number auto-prefixes zero — renders `0.`, caret inside after the dot (S-012/S-033)', () => {
     // from the empty formula
     const fromEmpty = typeSeq([dot]);
-    expectTree(fromEmpty, num(0, true));
-    expect(fromEmpty.caret).toEqual(tokc([], 2));
+    expectTree(fromEmpty, expr(num(0, true)));
+    expect(fromEmpty.caret).toEqual(tokc([0], 2));
     legal(fromEmpty);
-    // after a symbol: `a` juxtaposed with `0.|` — the ruled S-012 example
+    // after a symbol: `a` juxtaposed with `0.|` — the ruled S-012 example (v1 seed keeps the pair)
     const afterSym = typeToken(at(sym('a'), node([])), dot);
     expectTree(afterSym, imp(sym('a'), num(0, true)));
     expect(afterSym.caret).toEqual(tokc([1], 2));
     legal(afterSym);
-    // into a pending 2D slot
+    // into a pending 2D slot (the fresh slot content wraps in an expr)
     const inSlot = typeToken(at(frac(null, num(3)), { kind: 'slot', path: [], slot: 'num' }), dot);
-    expectTree(inSlot, frac(num(0, true), num(3)));
-    expect(inSlot.caret).toEqual(tokc(['num'], 2));
+    expectTree(inSlot, frac(expr(num(0, true)), num(3)));
+    expect(inSlot.caret).toEqual(tokc(['num', 0], 2));
     legal(inSlot);
   });
 
   it('a digit typed next to a `0.` extends it (0.5)', () => {
     const state = typeToken(typeSeq([dot]), d('5'));
-    expectTree(state, num(0.5));
+    expectTree(state, expr(num(0.5)));
     legal(state);
   });
 });
@@ -460,15 +466,22 @@ describe('T4 — digits extend, the dot states', () => {
 // ——— T5/T10: function paren-conversion ———
 
 describe('T5/T10 — paren conversion, bare heads, comma arg append', () => {
-  it('typed letters build an ordinary symbol; `(` after a matching name converts to the atomic head', () => {
-    const state = typeSeq([s('s'), s('i'), s('n'), open]);
-    expectTree(state, fn('sin', [null]));
-    expect(state.caret).toEqual(rowc([], 0)); // inside the first argument
-    expect(state.log.length).toBe(4); // one op per token
+  it('a typed run can never end in a function name (parser-shadowed, ruling 6); `(` after a seeded matching head converts to the atomic fn cell', () => {
+    // typing `sin`: the final `n` is a silent no-op — `sin` is parser-shadowed, not a legal expr sym
+    const typed = typeSeq([s('s'), s('i'), s('n')]);
+    expectTree(typed, expr(sym('si')));
+    expect(typed.log.length).toBe(2);
+    legal(typed);
+    // the T5 conversion fires on a (seeded/host-built) known-function sym cell
+    const state = typeToken(at(expr(sym('sin')), tokc([0], 3)), open);
+    expectTree(state, expr(fn('sin', [null])));
+    expect(state.caret).toEqual(rowc([0], 0)); // inside the first argument
+    expect(state.log.length).toBe(1); // one op
     legal(state);
-    // completing a first argument continues inside the call
+    // completing a first argument continues inside the call (the arg holds an expr)
     const filled = typeToken(state, d('3'));
-    expectTree(filled, fn('sin', [num(3)]));
+    expectTree(filled, expr(fn('sin', [expr(num(3))])));
+    expect(filled.caret).toEqual(tokc([0, 0, 0], 1));
     legal(filled);
   });
 
@@ -504,10 +517,10 @@ describe('T5/T10 — paren conversion, bare heads, comma arg append', () => {
 // ——— T6 / S-097: groups never auto-wrap; the movable close paren ———
 
 describe('T6 — group creation, S-097 close-paren pairing, dangling fences', () => {
-  it('a plain `(` creates a group with BOTH fences at the caret; content to the left stays outside', () => {
+  it('a plain `(` is a single glyph cell with NO auto-close (v1 T6 auto-pair superseded); content to the left stays outside', () => {
     const fromEmpty = typeSeq([open]);
-    expectTree(fromEmpty, group(null, true));
-    expect(fromEmpty.caret).toEqual({ kind: 'slot', path: [], slot: 'child' });
+    expectTree(fromEmpty, expr(glyph('(')));
+    expect(fromEmpty.caret).toEqual(rowc([], 1));
     legal(fromEmpty);
     // content to the left stays outside — the 5(□) juxtaposition
     const afterNum = typeToken(at(num(5), node([])), open);
@@ -532,9 +545,10 @@ describe('T6 — group creation, S-097 close-paren pairing, dangling fences', ()
     legal(nested);
   });
 
-  it('with nothing unclosed, `)` inserts as a literal dangling close — storable, renders, refused by the gate', () => {
+  it('with nothing unclosed, `)` splices a literal dangling-close glyph cell — storable, renders, refused at evaluation', () => {
     const fromEmpty = typeSeq([close]);
-    expectTree(fromEmpty, fence());
+    expectTree(fromEmpty, expr(glyph(')')));
+    expect(fromEmpty.caret).toEqual(rowc([], 1));
     legal(fromEmpty);
     expect(isEvaluable(fromJSON(envelopeOf(fromEmpty))!)).toBe(false);
     const afterNum = typeToken(at(num(5), node([])), close);
@@ -568,29 +582,29 @@ describe('juxtaposition evaluation — the widened pair rule (group-before-X rul
 });
 
 describe('mixed multiply rows — juxtaposition never shares a row with explicit glyphs', () => {
-  it('explicit × after glyph-less 5x splits at the pair’s right edge (hard rule): `5x|` + `×` → implicit{5, ×{x, □}}', () => {
+  it('explicit × after glyph-less 5x splices a flat glyph cell: `5x|` + `×` → expr[5, x, ×] (juxtaposition never shares a row with explicit glyphs — in v2 the row IS flat)', () => {
     const state = typeToken(typeSeq([d('5'), s('x')]), times);
-    expectTree(state, imp(num(5), op('multiply', sym('x'), null)));
-    expect(state.caret).toEqual(rowc([1], 1));
+    expectTree(state, expr(num(5), sym('x'), glyph('*')));
+    expect(state.caret).toEqual(rowc([], 3));
     legal(state);
-    // filling the pending cell completes the explicit segment: 5·x·3 evaluates 30
+    // completing the explicit segment: 5·x·3 evaluates 30
     const filled = typeToken(state, d('3'));
-    expectTree(filled, imp(num(5), op('multiply', sym('x'), num(3))));
+    expectTree(filled, expr(num(5), sym('x'), glyph('*'), num(3)));
     expect(fromJSON(envelopeOf(filled))!.toMathNode().evaluate({ x: 2 })).toBe(30);
     legal(filled);
   });
 
-  it('a letter after an explicit edge cell nests into it: `2×3|` + `x` → [2, implicit{3,x}]', () => {
+  it('a letter after an explicit edge cell is plain adjacency: `2×3|` + `x` → expr[2, ×, 3, x]', () => {
     const state = typeToken(typeSeq([d('2'), times, d('3')]), s('x'));
-    expectTree(state, op('multiply', num(2), imp(num(3), sym('x'))));
+    expectTree(state, expr(num(2), glyph('*'), num(3), sym('x')));
     legal(state);
     expect(fromJSON(envelopeOf(state))!.toMathNode().evaluate({ x: 4 })).toBe(24);
   });
 
   it('required pin (owner-confirmed definition): marker-carrying subrows never flatten into explicit parents — both directions', () => {
-    // typing produces the nested shape only …
+    // typing produces the flat expr row only …
     const typed = typeSeq([d('5'), s('x'), times, d('3')]);
-    expectTree(typed, imp(num(5), op('multiply', sym('x'), num(3))));
+    expectTree(typed, expr(num(5), sym('x'), glyph('*'), num(3)));
     // … and fromJSON/toJSON round-trips the nesting byte-identically —
     // the marked subrow survives as its own cell, never flattened away.
     const env = envelopeOf(typed);
@@ -651,15 +665,15 @@ describe('T7 — the fraction key `/` creates a fraction over the preceding node
     legal(state);
   });
 
-  it('`a|` whole-token grab: frac(a, □), caret in the denominator (S-019); typing continues into the slot', () => {
+  it('`a|` whole-token grab: frac(a, □), caret in the denominator (S-019); typing continues into the slot (expr-wrapped)', () => {
     let state = typeToken(at(sym('a'), node([])), { t: 'divide' });
     expectTree(state, frac(sym('a'), null));
     expect(state.caret).toEqual(slotc([], 'den'));
     legal(state);
     state = typeToken(state, s('b'));
-    expectTree(state, frac(sym('a'), sym('b')));
+    expectTree(state, frac(sym('a'), expr(sym('b'))));
     // 4a (OA-token-end): the typed b's in-token end
-    expect(state.caret).toEqual(tokc(['den'], 1));
+    expect(state.caret).toEqual(tokc(['den', 0], 1));
     legal(state);
   });
 
@@ -721,10 +735,10 @@ describe('T7 — the power key `^` creates a power over the preceding node', () 
     expect(state.caret).toEqual(slotc([], 'exp'));
     legal(state);
     state = typeToken(state, d('2'));
-    expectTree(state, pow(sym('a'), num(2)));
+    expectTree(state, pow(sym('a'), expr(num(2)))); // the fresh slot content wraps in an expr
     // 4a re-pin (OA-token-end): the typed 2's in-token end — never a
     // whole-node caret (the state that painted at the element's LEFT edge)
-    expect(state.caret).toEqual(tokc(['exp'], 1));
+    expect(state.caret).toEqual(tokc(['exp', 0], 1));
     legal(state);
   });
 
@@ -779,11 +793,12 @@ describe('HARD RULE 2026-12-12 — a pow base is never a multi-glyph node: a val
     expectTree(back, unit50mm);
     legal(back);
     const full = typeToken(split, d('2'));
-    expectTree(full, imp(num(50), mm2));
+    expectTree(full, imp(num(50), pow(sym('mm'), expr(num(2))))); // the typed exponent wraps in an expr
+    expect(full.caret).toEqual(tokc([1, 'exp', 0], 1));
     legal(full);
     expect(isEvaluable(fromJSON(envelopeOf(full))!)).toBe(true);
     expect(toMathML(fromJSON(envelopeOf(full))!)).toBe(
-      '<math><mrow><mn>50</mn><msup><mi>mm</mi><mn>2</mn></msup></mrow></math>',
+      '<math><mrow><mn>50</mn><msup><mi>mm</mi><mrow><mn>2</mn></mrow></msup></mrow></math>',
     );
   });
 
@@ -867,19 +882,19 @@ describe('exponent nesting (chunk 2 breakout REVERTED 2026-12-13 per owner: no o
     legal(back);
   });
 
-  it('typed `2^3+4` -> pow(2, add(3,4)) and evaluates to 128 — the nested editor reading (owner ruling 2026-12-13: the editor nests, deliberately diverging from the mathjs TEXT parse 12)', () => {
+  it('typed `2^3+4` -> pow(2, expr[3,+,4]) and evaluates to 128 — the nested editor reading (owner ruling 2026-12-13: the editor nests, deliberately diverging from the mathjs TEXT parse 12)', () => {
     const state = typeSeq([d('2'), { t: 'pow' }, d('3'), plus, d('4')]);
-    expectTree(state, pow(num(2), op('add', num(3), num(4))));
+    expectTree(state, expr(pow(expr(num(2)), expr(num(3), glyph('+'), num(4)))));
     legal(state);
     expect(fromJSON(envelopeOf(state))!.toMathNode().evaluate()).toBe(128);
   });
 
-  it('`*` and `-` nest the same way: `2^3*4` -> pow(2, mul(3,4)) = 2^12, `2^3-4` -> pow(2, sub(3,4))', () => {
+  it('`*` and `-` nest the same way: `2^3*4` -> pow(2, expr[3,*,4]) = 2^12, `2^3-4` -> pow(2, expr[3,-,4])', () => {
     const mul = typeSeq([d('2'), { t: 'pow' }, d('3'), times, d('4')]);
-    expectTree(mul, pow(num(2), op('multiply', num(3), num(4))));
+    expectTree(mul, expr(pow(expr(num(2)), expr(num(3), glyph('*'), num(4)))));
     expect(fromJSON(envelopeOf(mul))!.toMathNode().evaluate()).toBe(4096);
     const sub = typeSeq([d('2'), { t: 'pow' }, d('3'), minus, d('4')]);
-    expectTree(sub, pow(num(2), op('subtract', num(3), num(4))));
+    expectTree(sub, expr(pow(expr(num(2)), expr(num(3), glyph('-'), num(4)))));
     expect(fromJSON(envelopeOf(sub))!.toMathNode().evaluate()).toBe(0.5);
   });
 
@@ -918,7 +933,7 @@ describe('exponent nesting (chunk 2 breakout REVERTED 2026-12-13 per owner: no o
     expectTree(state, pow(num(2), pow(num(3), op('add', num(4), null))));
     legal(state);
     const typed = typeSeq([d('2'), { t: 'pow' }, d('3'), { t: 'pow' }, d('4'), plus, d('5')]);
-    expectTree(typed, pow(num(2), pow(num(3), op('add', num(4), num(5)))));
+    expectTree(typed, expr(pow(expr(num(2)), expr(pow(expr(num(3)), expr(num(4), glyph('+'), num(5)))))));
     expect(fromJSON(envelopeOf(typed))!.toMathNode().evaluate()).toBe(Math.pow(2, Math.pow(3, 9)));
   });
 
@@ -934,9 +949,9 @@ describe('exponent nesting (chunk 2 breakout REVERTED 2026-12-13 per owner: no o
     legal(state);
   });
 
-  it('an EMPTY exponent slot keeps the void natural-continue (no right edge yet): 2^| + -> pow(2, add([],[]))', () => {
+  it('an EMPTY exponent slot keeps the void natural-continue (no right edge yet): 2^| + -> pow(2, expr[+]) — the glyph lands in the expr-wrapped slot', () => {
     const state = typeToken(at(pow(num(2), null), slotc([], 'exp')), plus);
-    expectTree(state, pow(num(2), op('add', null, null)));
+    expectTree(state, pow(num(2), expr(glyph('+'))));
     expect(state.caret).toEqual(rowc(['exp'], 1));
     legal(state);
   });
@@ -1041,29 +1056,32 @@ describe('OPERAND HARD RULES (2026-12-13, owner ruling) — no unfenced multi-no
     expect(() => fromJSON({ v: 1, root: imp(op('add', sym('a'), sym('b')), fence()) })).not.toThrow();
   });
 
-  it('testlog rec-mxlk6c42-0 repro: `(5x)` ArrowRight `^2` ArrowLeft ArrowLeft ArrowRight `+` `5` — the `+5` can NEVER squeeze into the pow base (defined no-op, tree unchanged)', () => {
-    let state = typeSeq([open, d('5'), s('x')]);
-    state = applyOp(state, { op: 'move', dir: 'right' }); // node{[], right} — the group flank
+  it('testlog rec-mxlk6c42-0 repro (v2 shapes): `(5x)` + `^2` — the CLOSED paren span grabs whole as the pow base; the walk rides base→exp; `+` at the base end stays INSIDE the single base cell, never an unfenced multi-node base', () => {
+    let state = typeSeq([open, d('5'), s('x'), close]);
+    state = applyOp(state, { op: 'move', dir: 'right' }); // row end: N3, stays
     state = typeToken(state, { t: 'pow' });
     state = typeToken(state, d('2'));
-    const built = pow(group(imp(num(5), sym('x'))), num(2));
+    // the closed paren span is the ONE legal multi-unit pow base (one expr cell)
+    const built = expr(pow(expr(glyph('('), num(5), sym('x'), glyph(')')), expr(num(2))));
     expectTree(state, built);
+    expect(state.caret).toEqual(tokc([0, 'exp', 0], 1));
     state = applyOp(state, { op: 'move', dir: 'left' });
     state = applyOp(state, { op: 'move', dir: 'left' });
     state = applyOp(state, { op: 'move', dir: 'right' });
-    // 2026-12-13 (rec-mxlrx7w5-2): the base-slot flank is no longer a station —
     // → out of the fenced base rides the base→exp edge straight into the exponent
-    expect(state.caret).toEqual({ kind: 'token', path: ['exp'], index: 0 });
-    // the flank itself stays force-placeable; typing there is still
-    // contract-rejected (defined no-op, nothing logged)
-    const atFlank = at(built, { kind: 'node', path: ['base'], side: 'right' });
-    const before = j([envelopeOf(atFlank), atFlank.caret, atFlank.log.length]);
-    const afterPlus = typeToken(atFlank, plus);
-    // the would-be add-inside-base is contract-rejected: silent no-op, nothing logged
-    expect(j([envelopeOf(afterPlus), afterPlus.caret, afterPlus.log.length])).toBe(before);
-    const after5 = typeToken(afterPlus, d('5'));
-    expect(j([envelopeOf(after5), after5.caret, after5.log.length])).toBe(before);
-    expectTree(after5, built);
+    expect(state.caret).toEqual({ kind: 'token', path: [0, 'exp', 0], index: 0 });
+    // typing at the base expr's end stays INSIDE the base cell — the base is one
+    // expr cell, so no unfenced multi-node base can ever form (hard rule holds structurally)
+    const atBaseEnd = at(built, rowc([0, 'base'], 4));
+    const afterPlus = typeToken(atBaseEnd, plus);
+    expectTree(afterPlus, expr(pow(expr(glyph('('), num(5), sym('x'), glyph(')'), glyph('+')), expr(num(2)))));
+    expect(afterPlus.caret).toEqual(rowc([0, 'base'], 5));
+    legal(afterPlus);
+    // and the `+5` at the exponent start splices into the exponent, not the base
+    const atExpStart = at(built, tokc([0, 'exp', 0], 0));
+    const expPlus = typeToken(atExpStart, plus);
+    expectTree(expPlus, expr(pow(expr(glyph('('), num(5), sym('x'), glyph(')')), expr(glyph('+'), num(2)))));
+    legal(expPlus);
   });
 
   it('pow base flank + `*` also no-ops (mul inside the base would be an unfenced multi-node base)', () => {
@@ -1144,20 +1162,21 @@ describe('OPERAND HARD RULES (2026-12-13, owner ruling) — no unfenced multi-no
     legal(flat);
   });
 
-  it('parens still fence: `(5x)` + ArrowRight + `^` + `2` → pow{group{imp(5,x)}, 2} — the ONE legal multi-node base', () => {
-    let state = typeSeq([open, d('5'), s('x')]);
+  it('parens still fence: `(5x)` + `^` + `2` → pow{expr[(,5,x,)] , expr[2]} — the ONE legal multi-unit base (a closed paren span grabs whole)', () => {
+    let state = typeSeq([open, d('5'), s('x'), close]);
     state = applyOp(state, { op: 'move', dir: 'right' });
     state = typeToken(state, { t: 'pow' });
     state = typeToken(state, d('2'));
-    expectTree(state, pow(group(imp(num(5), sym('x'))), num(2)));
+    expectTree(state, expr(pow(expr(glyph('('), num(5), sym('x'), glyph(')')), expr(num(2)))));
     legal(state);
     expect(fromJSON(envelopeOf(state))!.toMathNode().evaluate({ x: 3 })).toBe(225);
   });
 
-  it('`2*5x` typed keeps the implicit subrow as the mul operand (associative, legal): mul[2, imp(5,x)]', () => {
+  it('`2*5x` typed is the flat expr row [2, ×, 5, x] (juxtaposition is plain adjacency; mathjs precedence at projection): evaluates 2*5*x', () => {
     const state = typeSeq([d('2'), times, d('5'), s('x')]);
-    expectTree(state, op('multiply', num(2), imp(num(5), sym('x'))));
+    expectTree(state, expr(num(2), glyph('*'), num(5), sym('x')));
     legal(state);
+    expect(fromJSON(envelopeOf(state))!.toMathNode().evaluate({ x: 4 })).toBe(40);
   });
 });
 
@@ -1254,7 +1273,7 @@ describe('the standing rejection pattern: rejected keys are silent no-ops', () =
 // ——— One op per typed token; undo steps one token back ———
 
 describe('discipline: one typed token = one op = one undo step; movement never logs', () => {
-  it('a long mixed sequence logs exactly one op per token (2026-12-13: Space at an edge/seam logs its gap op too; a Space in a void still never logs — pinned above)', () => {
+  it('a long mixed sequence logs at most one op per token (2026-12-15: in an expr a Space only arms the boundary — it never logs; a Space in a void still never logs — pinned above)', () => {
     const flow: TypedToken[] = [d('5'), plus, s('x'), space, s('y'), times, open, d('2'), close];
     let state = initSession();
     let ops = 0;
@@ -1267,7 +1286,7 @@ describe('discipline: one typed token = one op = one undo step; movement never l
       // every intermediate state is fromJSON-legal with a resolving caret
       legal(state);
     }
-    expect(ops).toBe(flow.length); // the Space here sits at a row-cell token edge → its gap op logs too
+    expect(ops).toBe(flow.length - 1); // the Space inside the expr logs nothing (boundary flag only)
     expect(state.log.length).toBe(ops);
   });
 
@@ -1305,15 +1324,16 @@ function expectJSONRoundTrip(state: EditingState): void {
 
 /** Operator-name sanity for the glyph set (× is the multiply row). */
 describe('operator glyph sanity', () => {
-  it('the three T1 glyph ops are add/subtract/multiply rows', () => {
-    const fns: Readonly<[TypedToken, OperatorFn]>[] = [
-      [plus, 'add'],
-      [minus, 'subtract'],
-      [times, 'multiply'],
+  it('the three T1 glyph ops are the + - * glyph cells of the flat expr', () => {
+    const fns: Readonly<[TypedToken, ExprGlyph]>[] = [
+      [plus, '+'],
+      [minus, '-'],
+      [times, '*'],
     ];
-    for (const [token, name] of fns) {
+    for (const [token, g] of fns) {
       const state = typeSeq([s('a'), token]);
-      expect((tree(state) as unknown as { op: string }).op).toBe(name);
+      const cells = (tree(state) as unknown as { cells: NodeJson[] }).cells;
+      expect(cells[1]).toEqual(glyph(g));
     }
   });
 });
@@ -1385,14 +1405,14 @@ describe('2026-12-14 testlog chunk E — `)` lands BEHIND the new fence; an oper
     legal(s2);
   });
 
-  it('void landings at root and in a slot keep the side-less node caret (no seam exists behind a lone fence)', () => {
+  it('void landings at root and in a slot splice the `)` glyph cell (expr-wrapped in the slot), caret at the row end behind it', () => {
     const fromEmpty = typeSeq([close]);
-    expectTree(fromEmpty, fence());
-    expect(fromEmpty.caret).toEqual(node([]));
+    expectTree(fromEmpty, expr(glyph(')')));
+    expect(fromEmpty.caret).toEqual(rowc([], 1));
     legal(fromEmpty);
     const inSlot = typeToken(at(frac(group(op('add', sym('a'), sym('b')), false), null), slotc([], 'den')), close);
-    expectTree(inSlot, frac(group(op('add', sym('a'), sym('b')), false), fence()));
-    expect(inSlot.caret).toEqual(node(['den']));
+    expectTree(inSlot, frac(group(op('add', sym('a'), sym('b')), false), expr(glyph(')'))));
+    expect(inSlot.caret).toEqual(rowc(['den'], 1));
     legal(inSlot);
   });
 
