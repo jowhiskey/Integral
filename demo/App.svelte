@@ -530,7 +530,7 @@
   <div class="logger-col" bind:this={loggerCol}>
     <div class="live-line">
       <span class="caret-readout" data-caret>caret {caretText}</span>
-      <span class="rejection-readout" data-rejection>rejection {rejectionText}</span>
+      <span class="rejection-readout" class:ok={rejectionText === '—'} data-rejection>rejection {rejectionText}</span>
       {#if noopPill !== null}
         <span class="noop-pill {noopPill.cls}" data-noop-pill>noop {noopPill.cls}{#if noopPill.rule} {noopPill.rule}{/if}</span>
       {/if}
@@ -557,7 +557,7 @@
               onkeydown={(ev) => { if ((ev.target as HTMLElement).closest('textarea, .flag-remove') !== null) return; if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onFlagClick(f); } }}
             >
               <div class="flag-left">
-                <span class="flag-label">#{f.seq} {flagInputSummary(f)}</span>
+                <span class="flag-label"><span class="seq">#{f.seq}</span>{flagInputSummary(f)}</span>
                 <button
                   type="button"
                   class="flag-remove"
@@ -614,7 +614,7 @@
               class:viewing={viewingSessionSeq === e.seq}
               class:flag-target={flagTargetSeq === e.seq}
               onclick={() => onEntryClick(e.seq)}>
-              #{e.seq} {inputSummary(e.input)}
+              <span class="seq">#{e.seq}</span> {inputSummary(e.input)}
               {#if flagSeqs.has(e.seq)}<span class="flagged" data-flagged={e.seq}>flagged</span>{/if}
               {#if e.rejection}<span class="rej">rejected</span>{/if}
               {#if e.noop}<span class="noop eng">noop {e.noop.cls}{#if e.noop.rule} {e.noop.rule}{/if}</span>{/if}
