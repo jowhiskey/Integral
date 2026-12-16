@@ -18,8 +18,8 @@
 // decideBackspace+applyOps / decideDelete+applyOps / undo / redo /
 // insertSubscript), carrying the small controller-transient state the key path
 // owns (pending dead-^, the D5 highlight arm, the typing-run marker, the V2
-// vertical memory). Anchor entries (session-open / record-start / commit /
-// case-load — full snapshots) re-seed the replayed state verbatim from the
+// vertical memory). Anchor entries (session-open / commit / case-load — full
+// snapshots) re-seed the replayed state verbatim from the
 // record, so controller effects outside this model (suggest box, settle on
 // click) never poison the window: the next anchor re-syncs. After every step
 // the replayed (ast, caret) is compared with the recorded resolveAt state —
@@ -481,7 +481,7 @@ export function replaySeqs(
 /** Replay a flag's incident window; the verdict is the match at the flag seq. */
 export function replayWindow(session: TriageSession, flag: Flag): ReplayResult {
   const entries = session.entries;
-  const w = sliceWindow(entries.length, flag);
+  const w = sliceWindow(entries.length, flag.seq);
   if (w === null) {
     return { from: 0, to: entries.length - 1, seedSeq: 0, steps: [], flagMatch: false, firstMismatchSeq: null };
   }
@@ -512,7 +512,7 @@ export function replayWindow(session: TriageSession, flag: Flag): ReplayResult {
 // step) while the flagged step still reproduces. Returns the kept seqs. */
 export function ddminShrink(session: TriageSession, flag: Flag, result: ReplayResult): { kept: number[]; seedSeq: number; windowFrom: number; windowTo: number } {
   const entries = session.entries;
-  const w = sliceWindow(entries.length, flag);
+  const w = sliceWindow(entries.length, flag.seq);
   const seedSeq = result.seedSeq;
   if (w === null) return { kept: [], seedSeq, windowFrom: 0, windowTo: entries.length - 1 };
   const universe: number[] = [];
@@ -636,7 +636,7 @@ export function triageSessions(
           sessionId: session.id,
           flagId: flag.id,
           seq: flag.seq,
-          reason: sliceWindow(session.entries.length, flag) === null ? 'flag-seq-outside-log' : 'replay-mismatch',
+          reason: sliceWindow(session.entries.length, flag.seq) === null ? 'flag-seq-outside-log' : 'replay-mismatch',
           ...(result.firstMismatchSeq !== null ? { firstMismatchSeq: result.firstMismatchSeq } : {}),
         });
         continue;
