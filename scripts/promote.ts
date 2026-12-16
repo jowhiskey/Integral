@@ -19,7 +19,7 @@ import { join, resolve } from 'node:path';
 
 import { parseBatch, type LogBatch } from '../demo/logger-core.js';
 import { draftFromBucket, draftSource } from './promote-core.js';
-import { sessionsFromBatches, type TriageArtifact } from './triage-core.js';
+import { sessionsFromIncidents, type TriageArtifact } from './triage-core.js';
 
 const LOG_FILE_RE = /^testlog-.*\.jsonl$/;
 const ARTIFACT_RE = /^triage-.*\.json$/;
@@ -83,7 +83,7 @@ export function main(argv: readonly string[]): void {
   const logFiles = readdirSync(dir).filter((f) => LOG_FILE_RE.test(f));
   const { batches, warnings } = loadBatches(dir, logFiles);
   for (const w of warnings) console.warn(`warning: ${w}`);
-  const sessions = sessionsFromBatches(batches);
+  const sessions = sessionsFromIncidents(batches);
   const bucketId = positional[0];
 
   if (bucketId === undefined) {

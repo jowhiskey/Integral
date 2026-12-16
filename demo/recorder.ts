@@ -44,6 +44,7 @@ import { envelopeOf, isRowNode, nodeAt, rowArgs, type Caret, type Path } from '.
 
 import {
   LOG_VERSION,
+  buildIncident,
   diffSnapshots,
   serializeBatch,
   serializeBugFile,
@@ -54,6 +55,7 @@ import {
   preflaggedWindow,
   STYLE_WHITELIST,
   type Flag,
+  type Incident,
   type InputEvent,
   type NoopTag,
   type PaintState,
@@ -232,10 +234,10 @@ export interface RecorderOptions {
 /** The ingest endpoint the dev-server sink (demo/vite.config.ts) answers on. */
 export const INGEST_URL = '/__testlog/ingest';
 
-/** Batch size that triggers an immediate flush; hard cap keeps a dead server from
- *  growing the in-page buffer without bound. */
-const FLUSH_BATCH_SIZE = 50;
-const OUTBOX_CAP = 10000;
+/** Hard cap on buffered incidents: a dead server never grows the in-page buffer
+ *  without bound (the in-page session itself stays whole — only the sink copy is
+ *  capped). */
+const INCIDENT_CAP = 200;
 
 interface PendingInput {
   readonly input: InputEvent;
@@ -268,7 +270,9 @@ export class Recorder {
   /** The always-on continuous session (null until startContinuous). */
   private cont: { id: string; entries: TestEntry[]; flags: Flag[] } | null = null;
   private contSnap: Snapshot | null = null;
-  private outbox: TestEntry[] = [];
+  /** Incidents not yet acknowledged by the sink (the only payload the sink
+   *  ever sees — the step stream stays in the page). */
+  private outIncidents: Incident[] = [];
   private outFlags: Flag[] = [];
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private flushing = false;
@@ -478,8 +482,6 @@ export class Recorder {
     this.contSnap = this.sample(ctl);
     const baseline: TestEntry = { seq: 0, t: this.now(), input: { kind: 'session-open' }, ...diffSnapshots(null, this.contSnap) };
     this.cont.entries.push(baseline);
-    this.outbox.push(baseline);
-    this.scheduleFlush();
     this.onChange?.();
     return id;
   }
@@ -503,8 +505,6 @@ export class Recorder {
     const entry: TestEntry = { seq: this.cont.entries.length, t: this.now(), input: { kind: 'commit' }, ...diffSnapshots(null, snap) };
     this.cont.entries.push(entry);
     this.contSnap = snap;
-    this.outbox.push(entry);
-    this.scheduleFlush();
     this.onChange?.();
   }
 
@@ -536,10 +536,26 @@ export class Recorder {
       ...(comment !== undefined && comment !== '' ? { comment } : {}),
     };
     this.cont.flags.push(f);
-    this.outFlags.push(f);
-    this.scheduleFlush();
+    this.emitIncident(f);
     this.onChange?.();
     return f;
+  }
+
+  /** Queue the incident of one flag for the sink: the seed anchor, the window
+   *  entries and the flag, repsliced from the CURRENT stream — so a comment edit
+   *  also refreshes the window. Re-sent incidents are deduped by flag id at the
+   *  reader (append-only store, last write wins). */
+  private emitIncident(flag: Flag): void {
+    if (this.cont === null) return;
+    const incident = buildIncident(this.cont.entries, flag);
+    if (incident === null) {
+      this.outFlags.push(flag); // no window to send (the flag sits outside the stream): the flag alone
+      this.scheduleFlush();
+      return;
+    }
+    this.outIncidents.push(incident);
+    if (this.outIncidents.length > INCIDENT_CAP) this.outIncidents.splice(0, this.outIncidents.length - INCIDENT_CAP);
+    this.scheduleFlush();
   }
 
   listFlags(): Flag[] {
@@ -577,8 +593,7 @@ export class Recorder {
     if (updated.comment === '') delete (updated as { comment?: string }).comment;
     if (updated.title === '') delete (updated as { title?: string }).title;
     this.cont.flags.splice(i, 1, updated);
-    this.outFlags.push(updated);
-    this.scheduleFlush();
+    this.emitIncident(updated);
     this.onChange?.();
   }
 
@@ -618,10 +633,6 @@ export class Recorder {
    *  (a timer/await callback), never on the keypress path. */
   private scheduleFlush(): void {
     if (this.cont === null) return;
-    if (this.outbox.length >= FLUSH_BATCH_SIZE) {
-      void this.runFlush();
-      return;
-    }
     if (this.flushTimer === null) {
       this.flushTimer = setTimeout(() => {
         this.flushTimer = null;
@@ -635,29 +646,29 @@ export class Recorder {
    *  cap drops the oldest entries if the server stays unreachable. */
   async runFlush(): Promise<void> {
     if (this.flushing || this.cont === null) return;
-    if (this.outbox.length === 0 && this.outFlags.length === 0) return;
+    if (this.outIncidents.length === 0 && this.outFlags.length === 0) return;
     this.flushing = true;
-    const entries = this.outbox;
+    const incidents = this.outIncidents;
     const flags = this.outFlags;
-    this.outbox = [];
+    this.outIncidents = [];
     this.outFlags = [];
     try {
       const body = serializeBatch({
         sessionId: this.cont.id,
         flushedAt: new Date(this.now()).toISOString(),
-        entries,
+        incidents,
         flags,
       });
       const res = await this.fetchFn(INGEST_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
       if (!res.ok) throw new Error(`ingest ${res.status}`);
     } catch {
-      this.outbox = [...entries, ...this.outbox];
+      this.outIncidents = [...incidents, ...this.outIncidents];
       this.outFlags = [...flags, ...this.outFlags];
-      if (this.outbox.length > OUTBOX_CAP) {
-        this.outbox.splice(0, this.outbox.length - OUTBOX_CAP);
+      if (this.outIncidents.length > INCIDENT_CAP) {
+        this.outIncidents.splice(0, this.outIncidents.length - INCIDENT_CAP);
         if (!this.outboxWarned) {
           this.outboxWarned = true;
-          console.warn('Recorder: testlog sink unreachable — dropping oldest buffered entries');
+          console.warn('Recorder: testlog sink unreachable — dropping oldest buffered incidents');
         }
       }
     } finally {
@@ -673,14 +684,14 @@ export class Recorder {
   /** Last-chance flush when the page goes away. */
   private readonly onPageHide = (): void => {
     if (this.cont === null || this.beaconFn === null) return;
-    if (this.outbox.length === 0 && this.outFlags.length === 0) return;
+    if (this.outIncidents.length === 0 && this.outFlags.length === 0) return;
     const body = serializeBatch({
       sessionId: this.cont.id,
       flushedAt: new Date(this.now()).toISOString(),
-      entries: this.outbox,
+      incidents: this.outIncidents,
       flags: this.outFlags,
     });
-    this.outbox = [];
+    this.outIncidents = [];
     this.outFlags = [];
     this.beaconFn(INGEST_URL, body);
   };
@@ -722,8 +733,6 @@ export class Recorder {
       };
       this.cont.entries.push(entry);
       this.contSnap = snap;
-      this.outbox.push(entry);
-      this.scheduleFlush();
       // gate no-ops auto-flag the continuous session at THIS entry's seq (the
       // entry was just pushed, so flag()'s seq lands exactly on it): "the user
       // did something and nothing happened" at the contract gate is the

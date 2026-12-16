@@ -444,15 +444,57 @@ export function windowEntries(entries: readonly TestEntry[], flag: Pick<Flag, 's
   return entries.slice(w.from, w.to + 1);
 }
 
+// ——— incidents (what the sink stores: a flagged moment, never the stream) ———
+
+/** Input kinds whose entry carries a FULL snapshot and re-seeds a replay. */
+const ANCHOR_INPUT_KINDS: ReadonlySet<string> = new Set(['session-open', 'record-start', 'commit', 'case-load']);
+
+export const isAnchorInput = (input: InputEvent): boolean => ANCHOR_INPUT_KINDS.has(input.kind);
+
+/** One incident: the self-contained material of a flagged moment — the last
+ *  anchor at or before the flag's window, every entry up to the window's tail,
+ *  and the flag itself. Entries carry LOCAL seqs (0..n-1) so the diff chain
+ *  resolves like a session slice; `seedSeq` is the session seq the slice starts
+ *  at. The store grows per flag, not per keystroke. */
+export interface Incident {
+  readonly flag: Flag;
+  readonly seedSeq: number;
+  readonly entries: TestEntry[];
+}
+
+/** Slice an incident out of a session's entry stream: seed at the nearest
+ *  anchor at or before the window head, end at the window tail (or the last
+ *  entry that exists yet — a flag is usually made at HEAD). Null when the flag
+ *  seq is outside the stream. */
+export function buildIncident(entries: readonly TestEntry[], flag: Flag): Incident | null {
+  if (entries.length === 0) return null;
+  const head = entries.length - 1;
+  if (flag.seq < 0 || flag.seq > head) return null;
+  const from = Math.max(0, flag.seq - FLAG_WINDOW_BEFORE);
+  let seedSeq = 0;
+  for (let i = from; i >= 0; i -= 1) {
+    if (isAnchorInput(entries[i].input)) {
+      seedSeq = i;
+      break;
+    }
+  }
+  const to = Math.min(head, flag.seq + FLAG_WINDOW_AFTER);
+  const slice: TestEntry[] = [];
+  for (let i = seedSeq; i <= to; i += 1) slice.push({ ...entries[i], seq: i - seedSeq });
+  return { flag: { ...flag, seq: flag.seq - seedSeq }, seedSeq, entries: slice };
+}
+
 // ——— server batches (the continuous emitter's flush envelope) ———
 
-/** One flushed batch to the dev-server sink: the entries/flags not yet
- *  acknowledged, wrapped with the session id and a client timestamp. The sink
- *  adds its own `receivedAt` per line (append-only JSONL). */
+/** One flushed batch to the dev-server sink: the incidents and flag-state
+ *  changes not yet acknowledged, wrapped with the session id and a client
+ *  timestamp. The sink adds its own `receivedAt` per line (append-only JSONL).
+ *  `flags` carries the changes that have no incident — a deleted flag's
+ *  tombstone. */
 export interface LogBatch {
   readonly sessionId: string;
   readonly flushedAt: string;
-  readonly entries: TestEntry[];
+  readonly incidents: Incident[];
   readonly flags: Flag[];
 }
 
@@ -469,10 +511,16 @@ export function parseBatch(text: string): LogBatch {
     typeof parsed !== 'object' ||
     typeof parsed.sessionId !== 'string' ||
     typeof parsed.flushedAt !== 'string' ||
-    !Array.isArray(parsed.entries) ||
+    !Array.isArray(parsed.incidents) ||
     !Array.isArray(parsed.flags)
   ) {
     throw new Error('parseBatch: not a testlog batch');
+  }
+  for (const inc of parsed.incidents) {
+    const i = inc as Partial<Incident> | null;
+    if (i === null || typeof i !== 'object' || typeof i.seedSeq !== 'number' || !Array.isArray(i.entries) || i.flag === undefined) {
+      throw new Error('parseBatch: malformed incident');
+    }
   }
   return parsed as LogBatch;
 }

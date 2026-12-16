@@ -16,7 +16,7 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { parseBatch, type LogBatch } from '../demo/logger-core.js';
-import { sessionsFromBatches, triageSessions, type TriageArtifact } from './triage-core.js';
+import { sessionsFromIncidents, triageSessions, type TriageArtifact } from './triage-core.js';
 
 const FILE_RE = /^testlog-.*\.jsonl$/;
 
@@ -49,7 +49,7 @@ export function runTriage(dir: string, now: () => Date = () => new Date()): { ar
     batches.push(...r.batches);
     warnings.push(...r.warnings);
   }
-  const sessions = sessionsFromBatches(batches);
+  const sessions = sessionsFromIncidents(batches);
   const artifact = triageSessions(sessions, { now, files });
   const stamp = now().toISOString().replace(/[:.]/g, '-');
   const artifactPath = join(dir, `triage-${stamp}.json`);
@@ -63,7 +63,7 @@ export function main(argv: readonly string[]): void {
   for (const w of warnings) console.warn(`warning: ${w}`);
   const b = artifact.buckets;
   console.log(
-    `triage: ${artifact.source.sessions} session(s), ${artifact.source.entries} entries, ${artifact.source.flags} flag(s) ` +
+    `triage: ${artifact.source.incidents} incident(s), ${artifact.source.entries} entries, ${artifact.source.flags} flag(s) ` +
       `→ ${b.length} bucket(s), ${artifact.pruned.length} stale flag(s) pruned`,
   );
   for (const bucket of b) {

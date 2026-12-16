@@ -54,43 +54,47 @@ import { charFromCode, classifyKey, deadComposedBase, deadCompositionBase, isTyp
 import { applyVerticalKey, wipeSideways, type VerticalMemory } from '../src/editor/vertical-memory.js';
 import {
   deriveMechanicalNoop,
+  isAnchorInput,
   resolveAt,
   sliceWindow,
   type Flag,
+  type Incident,
   type InputEvent,
   type LogBatch,
   type ResolvedState,
   type TestEntry,
 } from '../demo/logger-core.js';
 
-// ——— sessions from sink batches ———
+// ——— sessions from the sink's incidents ———
 
-/** One triage session: the entries of one continuous session (deduped by seq,
-// in seq order) plus its flags (deduped by id, last write wins — the sink is
-// append-only and flag edits/deletes are re-sent; a `deleted` tombstone wins
-// and the flag is dropped). */
+/** One triage session: the entries of one INCIDENT (dense local seqs, entry 0
+// the seed anchor's full snapshot) plus its one flag. The sink stores a
+// self-contained incident per flag, never the keystroke stream, so an incident
+// IS the unit of triage. */
 export interface TriageSession {
   readonly id: string;
   readonly entries: TestEntry[];
   readonly flags: Flag[];
 }
 
-export function sessionsFromBatches(batches: readonly LogBatch[]): TriageSession[] {
-  const byId = new Map<string, { entries: Map<number, TestEntry>; flags: Map<string, Flag> }>();
+/** Group the sink's incidents into triage sessions. Deduped by flag id, last
+ *  write wins (the store is append-only; a comment edit re-sends the incident
+ *  with its now-grown window). A flag deleted after the fact arrives as a
+ *  tombstone without an incident — its incident is dropped. */
+export function sessionsFromIncidents(batches: readonly LogBatch[]): TriageSession[] {
+  const byFlag = new Map<string, { sessionId: string; incident: Incident }>();
+  const deleted = new Set<string>();
   for (const b of batches) {
-    let s = byId.get(b.sessionId);
-    if (s === undefined) {
-      s = { entries: new Map(), flags: new Map() };
-      byId.set(b.sessionId, s);
-    }
-    for (const e of b.entries) s.entries.set(e.seq, e);
-    for (const f of b.flags) s.flags.set(f.id, f);
+    for (const incident of b.incidents) byFlag.set(incident.flag.id, { sessionId: b.sessionId, incident });
+    for (const f of b.flags) if (f.deleted === true) deleted.add(f.id);
   }
-  return [...byId.entries()].map(([id, s]) => ({
-    id,
-    entries: [...s.entries.values()].sort((a, b) => a.seq - b.seq),
-    flags: [...s.flags.values()].filter((f) => f.deleted !== true).sort((a, b) => a.seq - b.seq || (a.createdAt < b.createdAt ? -1 : 1)),
-  }));
+  return [...byFlag.entries()]
+    .filter(([flagId]) => !deleted.has(flagId))
+    .map(([flagId, { sessionId, incident }]) => ({
+      id: `${sessionId}#${flagId}`,
+      entries: incident.entries,
+      flags: [incident.flag],
+    }));
 }
 
 /** A session is honestly replayable: its entries are DENSE (entries[i].seq ===
@@ -199,10 +203,6 @@ export function signatureOf(session: TriageSession, flag: Flag): Signature {
 }
 
 // ——— mechanical replay ———
-
-/** Input kinds that carry a full snapshot and re-seed the replay (anchors). */
-const ANCHOR_KINDS: ReadonlySet<string> = new Set(['session-open', 'record-start', 'commit', 'case-load']);
-export const isAnchorInput = (input: InputEvent): boolean => ANCHOR_KINDS.has(input.kind);
 
 /** The replay carry: the engine state plus the controller-transient key-path
 // state the replayer models (pending dead-^, D5 highlight arm, typing-run
@@ -596,11 +596,11 @@ export interface TriageBucket {
 
 export interface TriageArtifact {
   readonly format: 'integral-triage';
-  readonly version: 1;
+  readonly version: 2;
   readonly generatedAt: string;
   readonly source: {
     readonly files: readonly string[];
-    readonly sessions: number;
+    readonly incidents: number;
     readonly entries: number;
     readonly flags: number;
   };
@@ -695,11 +695,11 @@ export function triageSessions(
     });
   return {
     format: 'integral-triage',
-    version: 1,
+    version: 2,
     generatedAt: now().toISOString(),
     source: {
       files: opts.files ?? [],
-      sessions: sessions.length,
+      incidents: sessions.length,
       entries: entryCount,
       flags: flagCount,
     },
