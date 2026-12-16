@@ -1,8 +1,9 @@
 // Projection (toMathNode) regression tests, ported from the adversarial
 // audit: fold/oracle equivalence, display parity, unit-projection equivalence
-// over the whole default vocabulary, and the unary channel. The n-ary pow
-// cases are adapted to the decided semantics (reject >2-arg chains at the
-// boundary instead of folding them).
+// over the whole default vocabulary, and the unary channel. Ported to the
+// v2 expr node (2026-12-15 rework): flat rows are expr cells parsed by mathjs
+// at projection time; the v1 operand hard rules / n-ary pow chain are dead
+// shapes (op/group tags are unknown) and are replaced by the pow-base rule.
 
 import { describe, expect, it } from 'vitest';
 import { parse, Unit } from 'mathjs';
@@ -10,7 +11,13 @@ import {
   defaultStaticVocabulary,
   fromJSON,
   isEvaluable,
+  type NodeJson,
 } from '../src/ast/index.js';
+
+const num = (value: number): NodeJson => ({ type: 'num', value });
+const sym = (name: string): NodeJson => ({ type: 'sym', name });
+const glyph = (g: '+' | '-' | '*' | 'mod' | '(' | ')' | ','): NodeJson => ({ type: 'glyph', glyph: g });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
 
 /** Oracle: the AST fold must match mathjs's own parse of the equivalent expression. */
 function expectFoldMatchesOracle(ast: { toMathNode: () => { evaluate: () => unknown } }, equivalentSource: string) {
@@ -19,55 +26,50 @@ function expectFoldMatchesOracle(ast: { toMathNode: () => { evaluate: () => unkn
   expect(folded).toEqual(oracle);
 }
 
-describe('n-ary pow chains have no ambiguous fold (decided: rejected at the boundary)', () => {
-  it('a three-arg pow chain is not a legal stored shape', () => {
-    // The audit asserted both right-association and a toMathNode throw; the
-    // decided pick rejects the shape at fromJSON — no editor path produces
-    // it, and a fold (either direction) would legitimize a shape no mathjs
-    // user can type.
-    const root = {
-      type: 'op',
-      op: 'pow',
-      args: [{ type: 'num', value: 2 }, { type: 'num', value: 3 }, { type: 'num', value: 4 }],
-    };
-    expect(() => fromJSON({ v: 1, root })).toThrow(/unambiguous association/);
+describe('pow-base rule at the boundary (replaces the v1 operand hard rules / n-ary pow pins)', () => {
+  it('a multi-unit unfenced expr is not a legal pow base (storable shapes refuse at the boundary)', () => {
+    // The audit's 3-arg pow chain is a dead v1 shape (the op tag is unknown);
+    // the rework's equivalent guard is the pow-base rule: `5+3` as a base
+    // reads ambiguously, `(5+3)^2` is explicit.
+    const root = { type: 'pow', base: expr(num(5), glyph('+'), num(3)), exp: num(2) };
+    expect(() => fromJSON({ v: 2, root })).toThrow(/a pow base must be a single node/);
+  });
+
+  it('a paren-wrapped expr base folds with the fence visible in evaluation: (5-3)^2 = 4', () => {
+    const ast = fromJSON({ v: 2, root: { type: 'pow', base: expr(glyph('('), num(5), glyph('-'), num(3), glyph(')')), exp: num(2) } })!;
+    expectFoldMatchesOracle(ast, '(5 - 3) ^ 2');
+  });
+
+  it('deliberate divergence preserved: pow with an expr exponent [3+4] = 2^7 = 128', () => {
+    const ast = fromJSON({ v: 2, root: { type: 'pow', base: num(2), exp: expr(num(3), glyph('+'), num(4)) } })!;
+    expect(ast.toMathNode().evaluate()).toBe(128);
   });
 });
 
-describe('structural precedence survives the fold', () => {
+describe('structural precedence survives the fold (parens are glyph cells now)', () => {
   const grouped = {
-    v: 1 as const,
-    root: {
-      type: 'op',
-      op: 'multiply',
-      args: [
-        // 2026-12-13 operand hard rule: an unfenced subtract row can no longer
-        // stand as a multiply operand — the group is the required fence.
-        { type: 'group', parens: 'always', child: { type: 'op', op: 'subtract', args: [{ type: 'num', value: 5 }, { type: 'num', value: 3 }] } },
-        { type: 'num', value: 2 },
-      ],
-    },
+    v: 2 as const,
+    root: expr(glyph('('), num(5), glyph('-'), num(3), glyph(')'), glyph('*'), num(2)),
   };
 
-  it('grouped subtraction under multiply folds with the group visible in evaluation', () => {
+  it('grouped subtraction under multiply folds with the fence visible in evaluation', () => {
     const ast = fromJSON(grouped)!;
     // 5-3*2 in text is -1; structurally the AST is (5-3)*2 = 4. The fold
-    // carries the args, so evaluation agrees with the structure.
+    // carries the paren cells, so evaluation agrees with the structure.
     expectFoldMatchesOracle(ast, '(5 - 3) * 2');
   });
 
-  it('an UNFENCED subtract row as a multiply operand is rejected at the boundary (the 20-vs-14 cheat)', () => {
-    expect(() => fromJSON({
-      v: 1,
-      root: {
-        type: 'op',
-        op: 'multiply',
-        args: [
-          { type: 'op', op: 'subtract', args: [{ type: 'num', value: 5 }, { type: 'num', value: 3 }] },
-          { type: 'num', value: 2 },
-        ],
-      },
-    })).toThrowError(/multiply operand must be a single node/);
+  it('an UNFENCED subtract row is fine as a flat operand (precedence comes from mathjs: 5-3*2 = -1)', () => {
+    // The v1 "multiply operand must be a single node" hard rule is gone —
+    // precedence now comes from mathjs at projection (expr.toMathNode).
+    const ast = fromJSON({ v: 2, root: expr(num(5), glyph('-'), num(3), glyph('*'), num(2)) })!;
+    expect(ast.toMathNode().evaluate()).toBe(-1);
+    expectFoldMatchesOracle(ast, '5 - 3 * 2');
+  });
+
+  it('flat precedence comes from mathjs: 2+3*4 = 14 (not 20)', () => {
+    const ast = fromJSON({ v: 2, root: expr(num(2), glyph('+'), num(3), glyph('*'), num(4)) })!;
+    expectFoldMatchesOracle(ast, '2 + 3 * 4');
   });
 
   it('the folded tree toString() re-parses to the same value (display parity)', () => {
@@ -78,15 +80,22 @@ describe('structural precedence survives the fold', () => {
     // based re-parse drifting from the fold.
     expect(parse(displayed).evaluate()).toBe(4);
   });
+
+  it('an illegal juxtaposition refuses the projection (seam gate), mathjs natively refuses "5 3" too', () => {
+    const ast = fromJSON({ v: 2, root: expr(num(5), num(3)) })!; // storable — the seam refuses evaluation only
+    expect(isEvaluable(ast)).toBe(false);
+    expect(() => ast.toMathNode()).toThrow(/illegal operand juxtaposition/);
+    expect(() => parse('5 3')).toThrow();
+  });
 });
 
 describe('assign projection: a subscript LHS folds to the same AssignmentNode as the typed name (rule 4)', () => {
   const subLhsAssign = {
-    v: 1 as const,
+    v: 2 as const,
     root: {
       type: 'assign' as const,
       lhs: { type: 'sub' as const, base: 'x', sub: 'max' },
-      rhs: { type: 'op' as const, op: 'add', args: [{ type: 'num' as const, value: 5 }, { type: 'num' as const, value: 3 }] },
+      rhs: expr(num(5), glyph('+'), num(3)),
     },
   };
 
@@ -100,10 +109,19 @@ describe('assign projection: a subscript LHS folds to the same AssignmentNode as
     expect(scope.x_max).toBe(8);
   });
 
+  it('an expr-wrapped single-cell LHS keeps the same name channel', () => {
+    const ast = fromJSON({
+      v: 2 as const,
+      root: { type: 'assign' as const, lhs: expr(sym('x')), rhs: expr(num(5), glyph('+'), num(3)) },
+    })!;
+    expect(isEvaluable(ast)).toBe(true);
+    expectFoldMatchesOracle(ast, 'x = 5 + 3');
+  });
+
   it('declined LHS shapes still refuse the projection (num lhs, empty-part sub lhs)', () => {
-    const numLhs = { v: 1 as const, root: { type: 'assign' as const, lhs: { type: 'num' as const, value: 5 }, rhs: { type: 'num' as const, value: 3 } } };
+    const numLhs = { v: 2 as const, root: { type: 'assign' as const, lhs: { type: 'num' as const, value: 5 }, rhs: { type: 'num' as const, value: 3 } } };
     expect(() => fromJSON(numLhs)!.toMathNode()).toThrow(/declined/);
-    const emptySub = { v: 1 as const, root: { type: 'assign' as const, lhs: { type: 'sub' as const, base: 'x', sub: '' }, rhs: { type: 'num' as const, value: 3 } } };
+    const emptySub = { v: 2 as const, root: { type: 'assign' as const, lhs: { type: 'sub' as const, base: 'x', sub: '' }, rhs: { type: 'num' as const, value: 3 } } };
     expect(() => fromJSON(emptySub)!.toMathNode()).toThrow(/declined/);
   });
 });
@@ -113,11 +131,11 @@ describe('subscript projection stays inside the symbol channel', () => {
     // sub('a+b', 'c') projected to SymbolNode('a+b_c'), whose display
     // re-parses as addition — render/eval divergence through an unvalidated
     // name channel.
-    expect(() => fromJSON({ v: 1, root: { type: 'sub', base: 'a+b', sub: 'c' } })).toThrow();
+    expect(() => fromJSON({ v: 2, root: { type: 'sub', base: 'a+b', sub: 'c' } })).toThrow();
   });
 
   it('a legal subscript display re-parses to the same symbol and value', () => {
-    const ast = fromJSON({ v: 1, root: { type: 'sub', base: 'a', sub: 'c' } })!;
+    const ast = fromJSON({ v: 2, root: { type: 'sub', base: 'a', sub: 'c' } })!;
     const folded = ast.toMathNode();
     const displayed = folded.toString();
     const scope = { a_c: 7, a: 1, c: 1 };
@@ -132,7 +150,7 @@ describe('UnitNode projection matches the mathjs parse for every default unit', 
     // default vocabulary — no skip list: parser-shadowed entries (chain,
     // min, sec) are no longer in the list at all.
     for (const unit of defaultStaticVocabulary.units) {
-      const ast = fromJSON({ v: 1, root: { type: 'unit', value: { type: 'num', value: 5 }, unit } })!;
+      const ast = fromJSON({ v: 2, root: { type: 'unit', value: { type: 'num', value: 5 }, unit } })!;
       const folded = ast.toMathNode().evaluate();
       const oracle = parse(`5 ${unit}`).evaluate();
       if (oracle instanceof Unit) {
@@ -146,29 +164,31 @@ describe('UnitNode projection matches the mathjs parse for every default unit', 
 
   it('every accepted unit is evaluable (no validation/evaluation disagreement)', () => {
     for (const unit of ['mm', 'km', 'degC', 'us']) {
-      const ast = fromJSON({ v: 1, root: { type: 'unit', value: { type: 'num', value: 5 }, unit } })!;
+      const ast = fromJSON({ v: 2, root: { type: 'unit', value: { type: 'num', value: 5 }, unit } })!;
       expect(isEvaluable(ast), unit).toBe(true);
       expect(ast.toMathNode().evaluate()).toBeInstanceOf(Unit);
     }
   });
 });
 
-describe('unary operator channel', () => {
-  it('unaryMinus folds to a mathjs tree whose display matches its evaluation', () => {
-    const ast = fromJSON({ v: 1, root: { type: 'op', op: 'unaryMinus', args: [{ type: 'num', value: 5 }] } })!;
+describe('unary channel (flat glyph, parsed natively by mathjs)', () => {
+  it('unary minus folds to a mathjs tree whose display matches its evaluation', () => {
+    const ast = fromJSON({ v: 2, root: expr(glyph('-'), num(5)) })!;
     const folded = ast.toMathNode();
     expect(folded.toString()).toBe('-5');
   });
 
-  it('double unaryMinus chains through a group fold deterministically', () => {
+  it('double unary minus chains through a paren span deterministically: -(-5) = 5', () => {
     const ast = fromJSON({
-      v: 1,
-      root: {
-        type: 'op',
-        op: 'unaryMinus',
-        args: [{ type: 'group', parens: 'always', child: { type: 'op', op: 'unaryMinus', args: [{ type: 'num', value: 5 }] } }],
-      },
+      v: 2,
+      root: expr(glyph('-'), glyph('('), glyph('-'), num(5), glyph(')')),
     })!;
     expect(ast.toMathNode().evaluate()).toBe(5);
+  });
+
+  it('typed flat unary parses natively: a+-b = -1', () => {
+    const ast = fromJSON({ v: 2, root: expr(sym('a'), glyph('+'), glyph('-'), sym('b')) })!;
+    // @ts-expect-error mathjs Node.evaluate takes a scope
+    expect(ast.toMathNode().evaluate({ a: 3, b: 4 })).toBe(-1);
   });
 });

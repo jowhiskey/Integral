@@ -34,6 +34,8 @@ import {
   insertSuggestion as engineInsertSuggestion,
   nodeAt,
   noopReportCount,
+  parenAtCaret,
+  parenPartnerOf,
   redo as engineRedo,
   reportNoop,
   resolveBoundary,
@@ -54,19 +56,18 @@ import {
 } from '../engine/index.js';
 
 import { caretAnchor, updateCaretOverlay } from './caret-overlay.js';
-import { buildClassifier, buildJsonClassifier, CLASSIFY_CSS, variableNameOfJson } from './classify.js';
+import { buildClassifier, buildJsonClassifier, CLASSIFY_CSS, variableNameOfJson, type ClassifyContext } from './classify.js';
 import { caretFromHit, hitFromMouseEvent } from './click.js';
 import { charFromCode, classifyKey, deadComposedBase, deadCompositionBase, isTypingToken, KEYMAP } from './keys.js';
 import { buildMathML, fenceRefKey, pathKey, type RenderedMath } from './mathml-dom.js';
 import { candidatesFor, paintSuggestBand, paintSuggestBox, SUGGEST_CSS, suggestionPrefix, type Suggestion, type SuggestUIState } from './suggest.js';
 import { applyVerticalKey, wipeSideways, type VerticalMemory } from './vertical-memory.js';
 
-/** A typing op rejected by the reducer's fromJSON gate (session-5 rider):
- *  classified + reported through EditorController.getLastRejection instead of
- *  silently swallowed — still a no-op on the tree. The known live shape:
- *  typing at an `mroot` □ index fills the index, leaves the `mroot` flag, and
- *  the gate rejects (the flag-drop fix itself is banked for the consolidated
- *  cleanup session). */
+/** A typing op rejected by the reducer's fromJSON gate: classified + reported
+ *  through EditorController.getLastRejection instead of silently swallowed —
+ *  still a no-op on the tree. The known shape: typing at an `mroot` □ index
+ *  fills the index, leaves the `mroot` flag, and the gate rejects (the
+ *  flag-drop fix itself is still outstanding). */
 export interface ControllerRejection {
   readonly kind: 'validation';
   readonly name: string;
@@ -92,10 +93,10 @@ export interface EditorControllerOptions {
   /** Fired after every undo that leaves the internal op log EMPTY — the
    *  editor's own history is spent and any further walk-back belongs to the
    *  outer layer. Fires on the undo that takes the log from non-empty to
-   *  empty AND on a no-op undo of an already-empty log (amended U5,
-   *  2026-12-05: a reseeded session's first Ctrl+Z must still reach the
-   *  outer layer) — not at mount, not on a non-emptying undo, not on reset;
-   *  re-fires whenever a later undo leaves the log empty again. */
+   *  empty AND on a no-op undo of an already-empty log (a reseeded
+   *  session's first Ctrl+Z must still reach the outer layer) — not at
+   *  mount, not on a non-emptying undo, not on reset; re-fires whenever a
+   *  later undo leaves the log empty again. */
   readonly onUndoExhausted?: () => void;
   /** Contextual vocabulary: the document's defined names (variables) — drives
    *  the glyph classification (styling seam) and the hover callback. */
@@ -106,24 +107,22 @@ export interface EditorControllerOptions {
   /** The variable washed from outside (e.g. a panel-row hover) — its glyphs
    *  get the wash class. Initial value; later changes go through setWashedVariable. */
   readonly washedVariable?: string | null;
-  /** Owner ruling 2026-12-12 (fixing round 3): name paint (variable /
-   *  undefined / wash classes) is deferred to settle — a LIVE editor passes
-   *  false and its syms stay unpainted while typing; on blur/commit the host's
-   *  resting render (default true) paints them (a name is then a unit, a
-   *  defined variable, or an undefined one). Unit/constant classes apply
-   *  either way. Default true. */
+  /** Name paint (variable / undefined / wash classes) is deferred to settle —
+   *  a LIVE editor passes false and its syms stay unpainted while typing; on
+   *  blur/commit the host's resting render (default true) paints them (a name
+   *  is then a unit, a defined variable, or an undefined one). Unit/constant
+   *  classes apply either way. Default true. */
   readonly paintNames?: boolean;
-  /** Fixing round 4 (2026-12-12): with paintNames:true, suppress the name
-   *  paint of exactly the name node the caret sits inside — a name paints the
-   *  moment the caret LEAVES the node (not only on cell commit/blur). The
-   *  suppression follows pure caret placements surgically (no MathML
-   *  rebuild). Default false (no suppression — every name paints). */
+  /** With paintNames:true, suppress the name paint of exactly the name node
+   *  the caret sits inside — a name paints the moment the caret LEAVES the
+   *  node (not only on cell commit/blur). The suppression follows pure caret
+   *  placements surgically (no MathML rebuild). Default false (no suppression
+   *  — every name paints). */
   readonly suppressActiveName?: boolean;
-  /** View-only state (demo step inspector, ruled 2026-12-14): the caret
-   *  overlay paints STATIC — red, no blink — at the seeded caret even while
-   *  the container is unfocused (the old case browser's recorded-state
-   *  caret). Default false: a live editor paints the caret only while
-   *  focused (OA-caret-focus, rec-mwes87dv-3). */
+  /** View-only state (the demo step inspector): the caret overlay paints
+   *  STATIC — red, no blink — at the seeded caret even while the container is
+   *  unfocused (the old case browser's recorded-state caret). Default false:
+   *  a live editor paints the caret only while focused. */
   readonly staticCaret?: boolean;
 }
 
@@ -181,106 +180,108 @@ export class EditorController {
   private readonly onStateChange?: (state: EditingState) => void;
   private readonly onCaretChange?: (caret: Caret) => void;
   private readonly onUndoExhausted?: () => void;
-  /** Vertical positional memory V2 (never logged): one stored caret per child
+  /** Vertical positional memory (never logged): one stored caret per child
    *  region of every vertically aligned parent, keyed by (parent path, slot) —
    *  path-keyed, so it is immune to full rebuilds; nothing ever clears it
    *  (stores are caretResolvesIn-validated on read and discarded only when
    *  dangling). */
   private vmem: VerticalMemory = new Map();
-  /** T8 dead-key pending (session 2b-1): controller-side and transient — a
-   *  dead-key press (any layout — the owner directive 2026-11-09 overruled the
-   *  positional event.code identification) gives no live feedback and the
-   *  power materializes with the NEXT key press. Never a tree change, never
-   *  serialized, never logged; one-shot (owner ruling 2026-11-09): it survives
-   *  until the very next key press of any kind — a typing key resolves it,
-   *  every other input (non-typing keys, clicks, blur) discards it and does
-   *  its ordinary job untouched, EXCEPT the two-character composed emission
-   *  (Firefox/Windows, rework session 3: `keydown key="^2"`, no composition
-   *  events at all) which resolves it with the character after the dead
-   *  accent. */
+  /** Dead-key pending: controller-side and transient — a dead-key press (any
+   *  layout; the positional event.code identification is not used) gives no
+   *  live feedback and the power materializes with the NEXT key press. Never a
+   *  tree change, never serialized, never logged; one-shot: it survives until
+   *  the very next key press of any kind — a typing key resolves it, every
+   *  other input (non-typing keys, clicks, blur) discards it and does its
+   *  ordinary job untouched, EXCEPT the two-character composed emission
+   *  (Firefox/Windows: `keydown key="^2"`, no composition events at all) which
+   *  resolves it with the character after the dead accent. */
   private pendingDeadPow = false;
-  /** D5 highlight-then-delete (rework session 3): the armed target structure
-   *  path — a TRANSIENT controller/UI state derived from the engine's
-   *  highlight decision kind, never serialized, NEVER an undo-log entry
-   *  (U2). Any input that is not the confirming BS clears it and behaves as
-   *  if it never had happened; the confirming BS deletes the structure WITH
-   *  its content. Survives only caret movement (the visual-state roll). */
+  /** Highlight-then-delete: the armed target structure path — a TRANSIENT
+   *  controller/UI state derived from the engine's highlight decision kind,
+   *  never serialized, NEVER an undo-log entry. Any input that is not the
+   *  confirming BS clears it and behaves as if it never had happened; the
+   *  confirming BS deletes the structure WITH its content. Survives only
+   *  caret movement (the visual-state roll). */
   private highlighted: Path | null = null;
-  /** Paren redesign chunk 2 (2026-12-14): the fence glyph pair the caret
-   *  touches, currently carrying the `.integral-fence-paint` class — keyed by
-   *  fence ref key, valued by the stamped element (so the unstamp always hits
-   *  the exact element that was stamped, even across surgical re-stamps).
-   *  Transient UI state, never logged, never serialized. */
+  /** The fence glyph pair the caret touches, currently carrying the
+   *  `.integral-fence-paint` class — keyed by fence ref key, valued by the
+   *  stamped element (so the unstamp always hits the exact element that was
+   *  stamped, even across surgical re-stamps). Transient UI state, never
+   *  logged, never serialized. */
   private fencePainted: ReadonlyMap<string, Element> = new Map();
-  /** Paren redesign chunk 3 (2026-12-14): the fence glyph under the pointer
-   *  (null = none), plus the currently washed hover pair — keyed by fence ref
-   *  key, valued by the stamped element, mirroring fencePainted. Transient
-   *  UI state, never logged, never serialized. */
+  /** The fence glyph under the pointer (null = none), plus the currently
+   *  washed hover pair — keyed by fence ref key, valued by the stamped
+   *  element, mirroring fencePainted. Transient UI state, never logged, never
+   *  serialized. */
   private hoveredFence: FenceRef | null = null;
   private fenceHovered: ReadonlyMap<string, Element> = new Map();
-  /** U1 run-closing (rework session 5): the last action kind. A consecutive
-   *  typing run coalesces into ONE log entry; any non-typing action (structure
-   *  key, Backspace, arrow, Home/End, click, undo/redo, blur-commit) closes
-   *  the open run and becomes its own unit. Controller-side by the mechanical
-   *  ruling — run boundaries are NOT derivable from the op log. */
+  /** The last action kind. A consecutive typing run coalesces into ONE log
+   *  entry; any non-typing action (structure key, Backspace, arrow, Home/End,
+   *  click, undo/redo, blur-commit) closes the open run and becomes its own
+   *  unit. Controller-side of necessity — run boundaries are NOT derivable
+   *  from the op log. */
   private lastAction: 'typing' | 'other' = 'other';
-  /** The last classified typing-op rejection (session-5 rider) — reported,
-   *  never swallowed; a no-op on the tree. */
+  /** The last classified typing-op rejection — reported, never swallowed;
+   *  a no-op on the tree. */
   private lastRejection: ControllerRejection | null = null;
-  /** OA-caret-focus (rec-mwes87dv-3, 2026-11-13): the overlay caret paints only
-   *  while the editor container is focused (the keydown handler already acts
-   *  only while focused; the caret div now hides on blur too). */
+  /** The overlay caret paints only while the editor container is focused (the
+   *  keydown handler already acts only while focused; the caret div hides on
+   *  blur too). */
   private focused = false;
-  /** Static view-only caret (ruled 2026-12-14): when true the overlay paints
-   *  regardless of focus, styled `.integral-caret-static` (red, no blink). */
+  /** Host-held visibility: a host that parks DOM focus in its own adjacent
+   *  chrome (a comment box, a toolbar) without leaving the editing surface
+   *  keeps the ordinary blinking caret painting while the container is
+   *  unfocused. Cleared on focus, where the focus flag takes over. */
+  private caretHeld = false;
+  /** Static view-only caret: when true the overlay paints regardless of
+   *  focus, styled `.integral-caret-static` (red, no blink). */
   private readonly staticCaret: boolean;
-  /** Styling seam (2026-12-11): the contextual names (defined variables), the
-   *  washed variable, and the hover callback — host data driving the glyph
+  /** Styling seam: the contextual names (defined variables), the washed
+   *  variable, and the hover callback — host data driving the glyph
    *  classification; plain fields, never logged, never serialized. */
   private contextual: ContextualVocabulary | undefined;
   private washedVariable: string | null;
-  /** Fixing round 3 (2026-12-12): false = this controller is a live editor —
-   *  name-based classes (variable/undefined/wash) are suppressed until the
-   *  host's resting render paints them. Plain field, never logged. */
+  /** False = this controller is a live editor — name-based classes
+   *  (variable/undefined/wash) are suppressed until the host's resting
+   *  render paints them. Plain field, never logged. */
   private readonly paintNames: boolean;
-  /** Fixing round 4 (2026-12-12): true = the name node containing the caret
-   *  stays unpainted while every other name paints (paint-on-node-leave).
-   *  Plain field, never logged. */
+  /** True = the name node containing the caret stays unpainted while every
+   *  other name paints (paint-on-node-leave). Plain field, never logged. */
   private readonly suppressActiveName: boolean;
-  /** Fixing round 5 (2026-12-12): path keys painted DESPITE containing the
-   *  caret — set by confirmSuggestion when the confirmed entry is a variable
+  /** Path keys painted DESPITE containing the caret — set by
+   *  confirmSuggestion when the confirmed entry is a variable
    *  (a name-list pick is known-defined, so the inserted node paints at once,
    *  not only after the caret leaves it); cleared by any other tree change or
    *  caret placement. Plain field, never logged. */
   private forcePaint: ReadonlySet<string> = new Set();
   private pendingForcePaint: string | null = null;
-  /** Fixing round 4: suggestion-box mouse/keyboard priority — the last seen
-   *  mouse position in the box, and whether the keyboard owns the selection
-   *  (set by ↑↓; cleared by the next actual mouse movement). */
+  /** Suggestion-box mouse/keyboard priority — the last seen mouse position
+   *  in the box, and whether the keyboard owns the selection (set by ↑↓;
+   *  cleared by the next actual mouse movement). */
   private suggestMouse: { x: number; y: number } | null = null;
   private suggestKeysWon = false;
   private readonly onVariableHover?: (name: string | null) => void;
   /** The variable name currently under the pointer (null = none) — the hover
    *  callback fires on CHANGE only. */
   private hoveredVariable: string | null = null;
-  /** Suggestion band + box (T9 keyboard path, ruled 2026-12-12): the live
-   *  suggestion state (prefix + matches + box/selection), null = no band.
-   *  Transient UI state — never logged, never serialized. */
+  /** Suggestion band + box (keyboard path): the live suggestion state
+   *  (prefix + matches + box/selection), null = no band. Transient UI
+   *  state — never logged, never serialized. */
   private suggest: SuggestUIState | null = null;
   private readonly bandDiv: HTMLElement;
   private readonly boxDiv: HTMLElement;
   /** Set by a confirm so the post-insert render does not immediately reopen
    *  the band on the fresh token's own text; consumed by the next refresh. */
   private suppressSuggest = false;
-  /** Band trigger provenance (owner ruling 2026-12-12): the band opens ONLY
-   *  from a text edit (typing/Backspace/Delete) whose caret still sits in the
-   *  symbol token that edit session is in. `editCarry` is set by the editing
-   *  key handlers and consumed by the next refresh (a placement clears it);
-   *  `suggestToken` is the path-key of that token, `suggestFresh` records
-   *  that the caret has not left it since — any placement away from it burns
-   *  it. Consequences: a caret click placement NEVER opens the band, and a
-   *  Backspace reopens it only while the caret never left the symbol
-   *  (typing mmi then backspacing to mm opens; leaving and returning does not). */
+  /** The band opens ONLY from a text edit (typing/Backspace/Delete) whose
+   *  caret still sits in the symbol token that edit session is in.
+   *  `editCarry` is set by the editing key handlers and consumed by the
+   *  next refresh (a placement clears it); `suggestToken` is the path-key
+   *  of that token, `suggestFresh` records that the caret has not left it
+   *  since — any placement away from it burns it. Consequences: a caret
+   *  click placement NEVER opens the band, and a Backspace reopens it only
+   *  while the caret never left the symbol (typing mmi then backspacing to
+   *  mm opens; leaving and returning does not). */
   private editCarry = false;
   private suggestToken: string | null = null;
   private suggestFresh = false;
@@ -353,9 +354,9 @@ export class EditorController {
   /** The variable name under the pointer (null = none): the deepest
    *  uid-carrying element's node, resolved to its variable name. Any name
    *  that is neither a unit, a constant, nor a function qualifies — defined
-   *  variables AND undefined ones (fixing round 3, 2026-12-12: same-name
-   *  undefined variables cross-highlight on hover too). Units/constants/
-   *  functions never qualify. */
+   *  variables AND undefined ones (same-name undefined variables
+   *  cross-highlight on hover too). Units/constants/functions never
+   *  qualify. */
   private variableNameAt(event: MouseEvent): string | null {
     if (this.rendered === null) return null;
     const target = event.target;
@@ -368,7 +369,7 @@ export class EditorController {
     let name = variableNameOfJson(nodeAt(json, path));
     if (name === null && path.length > 0) {
       // A pow's exponent resolves to the exp cell, not the msup — the pow
-      // hovers as one group (msup ruling 2026-12-12): fall back to the parent.
+      // hovers as one group: fall back to the parent.
       const parent = nodeAt(json, path.slice(0, -1));
       if (parent !== null && parent.type === 'pow') name = variableNameOfJson(parent);
     }
@@ -387,7 +388,7 @@ export class EditorController {
 
   private readonly handleMouseOver = (event: MouseEvent): void => {
     this.setHovered(this.variableNameAt(event));
-    this.setFenceHovered(this.fenceAtPointer(event)); // paren redesign chunk 3: the fence hover wash
+    this.setFenceHovered(this.fenceAtPointer(event)); // the fence hover wash
   };
 
   private readonly handleMouseLeave = (): void => {
@@ -395,21 +396,21 @@ export class EditorController {
     this.setFenceHovered(null);
   };
 
-  // ——— Suggestion band + box (T9 keyboard path, ruled 2026-12-12) ———
+  // ——— Suggestion band + box (keyboard path) ———
 
   /** Whether the suggestion band/box is currently open — the host seam: a
    *  grid cell checks this BEFORE its own Tab/Escape interception, so a
    *  confirm/dismiss reaches the editor instead of committing the cell.
-   *  Enter is band-owned ONLY while the box is open (fixing round 4) — see
+   *  Enter is band-owned ONLY while the box is open — see
    *  suggestionBoxOpen(); otherwise it commits and the band dies with it. */
   suggestionOpen(): boolean {
     return this.suggest !== null;
   }
 
-  /** Whether the suggestion BOX (the list overlay) is open — fixing round 4
-   *  (2026-12-12): Enter is band-owned ONLY while the box is open (it confirms
-   *  the selected row); with just the band open, Enter ignores the band and
-   *  commits. The host seam mirrors this for its own Enter interception. */
+  /** Whether the suggestion BOX (the list overlay) is open: Enter is
+   *  band-owned ONLY while the box is open (it confirms the selected row);
+   *  with just the band open, Enter ignores the band and commits. The host
+   *  seam mirrors this for its own Enter interception. */
   suggestionBoxOpen(): boolean {
     return this.suggest?.boxOpen ?? false;
   }
@@ -422,11 +423,11 @@ export class EditorController {
     return caret.kind === 'empty' ? null : pathKey(caret.path);
   }
 
-  /** Fixing round 5 (2026-12-12): the effective contextual names = the host's
-   *  defined names PLUS the root assign's LHS name — a defining variable is
-   *  by definition never undefined, so it classifies as a VARIABLE (green) as
-   *  soon as the caret leaves it, never danger-red. An assign exists only at
-   *  the root (nesting is impossible by construction — policy.assignKey). */
+  /** The effective contextual names = the host's defined names PLUS the root
+   *  assign's LHS name — a defining variable is by definition never
+   *  undefined, so it classifies as a VARIABLE (green) as soon as the caret
+   *  leaves it, never danger-red. An assign exists only at the root (nesting
+   *  is impossible by construction — policy.assignKey). */
   private effectiveContextual(): ContextualVocabulary | undefined {
     const root = this.state.root;
     if (root === null || root.type !== 'assign') return this.contextual;
@@ -437,22 +438,30 @@ export class EditorController {
     return { names: [...names, defining] };
   }
 
-  /** Fixing round 4: a PURE caret placement does not rebuild the MathML — the
-   *  name paint follows surgically instead: every node on the old and new
-   *  caret's ancestor chains is re-stamped with the current classifier
-   *  (activePath included), so a name paints the moment the caret leaves it
-   *  and stays plain while the caret sits inside it. No tree/caret/log
-   *  change, nothing logged. */
-  private repaintNamesAround(prev: Caret): void {
-    if (!this.suppressActiveName || this.rendered === null) return;
-    const classify = buildJsonClassifier({
+  /** A PURE caret placement does not rebuild the MathML — the name paint
+   *  follows surgically instead: every node on the old and new caret's
+   *  ancestor chains is re-stamped with the current classifier (activePath
+   *  included), so a name paints the moment the caret leaves it and stays
+   *  plain while the caret sits inside it. No tree/caret/log change, nothing
+   *  logged. */
+  /** The classifier inputs, built in ONE place: a full rebuild and the surgical
+   *  name repaint must classify a node identically, so they cannot drift. The
+   *  caret's own name stays plain (the activePath) and a force-painted name
+   *  wins over that. */
+  private classifyContext(): ClassifyContext {
+    return {
       vocabulary: this.state.vocabulary,
       contextual: this.effectiveContextual(),
       washed: this.washedVariable,
       paintNames: this.paintNames,
       activePath: this.activePathKey(),
       paintDespiteActive: this.forcePaint.size > 0 ? this.forcePaint : undefined,
-    });
+    };
+  }
+
+  private repaintNamesAround(prev: Caret): void {
+    if (!this.suppressActiveName || this.rendered === null) return;
+    const classify = buildJsonClassifier(this.classifyContext());
     const env = toJSON(this.state.root);
     const seen = new Set<string>();
     for (const c of [prev, this.state.caret]) {
@@ -474,9 +483,9 @@ export class EditorController {
 
   /** Recompute the suggestion state from (tree, caret) — called after every
    *  render and every caret placement. Closes the UI when the change was not
-   *  a text edit in a still-fresh symbol token (owner ruling 2026-12-12: only
-   *  typing/Backspace can open the band, never a caret placement), when there
-   *  is no ≥MIN_PREFIX-char symbol prefix, or when there is no match. */
+   *  a text edit in a still-fresh symbol token (only typing/Backspace can
+   *  open the band, never a caret placement), when there is no
+   *  ≥MIN_PREFIX-char symbol prefix, or when there is no match. */
   private refreshSuggestions(): void {
     if (this.suppressSuggest) {
       this.suppressSuggest = false;
@@ -546,7 +555,7 @@ export class EditorController {
    *  unfocused or without a resolvable anchor. */
   private updateSuggestOverlay(): void {
     const s = this.suggest;
-    if (s === null || this.rendered === null || !this.focused) {
+    if (s === null || this.rendered === null || !this.caretVisible()) {
       this.bandDiv.style.display = 'none';
       this.boxDiv.style.display = 'none';
       return;
@@ -575,12 +584,11 @@ export class EditorController {
    *  consumed: Esc dismisses; Tab confirms (box open → the selected
    *  match; band with a single match → it directly; band with several →
    *  opens the box); ↑↓ navigate an open box (wrap-around, and take the
-   *  selection over from a stationary mouse — fixing round 4); ENTER confirms
-   *  the selected row WHILE THE BOX IS OPEN (fixing round 4) — with just the
-   *  band open, Enter ignores the band (round 3) and falls through to the
-   *  ordinary commit+blur, and the band dies with the commit. NOT consumed
-   *  (owner rulings 2026-12-12): Space cancels the band and falls through to
-   *  the ordinary gap insertion, ←/→ cancel the band and fall through to
+   *  selection over from a stationary mouse); ENTER confirms the selected
+   *  row WHILE THE BOX IS OPEN — with just the band open, Enter ignores the
+   *  band and falls through to the ordinary commit+blur, and the band dies
+   *  with the commit. NOT consumed: Space cancels the band and falls through
+   *  to the ordinary gap insertion, ←/→ cancel the band and fall through to
    *  the ordinary caret movement. */
   private handleSuggestKey(event: KeyboardEvent): boolean {
     const s = this.suggest!;
@@ -591,21 +599,14 @@ export class EditorController {
       return true;
     }
     if (key === 'Enter' && s.boxOpen) {
-      // Fixing round 4: only an OPEN BOX owns Enter — confirm the selected row.
+      // Only an OPEN BOX owns Enter — confirm the selected row.
       event.preventDefault();
       this.confirmSuggestion(s.matches[s.selected] ?? s.matches[0]);
       return true;
     }
     if (key === 'Tab') {
       event.preventDefault();
-      if (s.boxOpen) {
-        this.confirmSuggestion(s.matches[s.selected] ?? s.matches[0]);
-      } else if (s.matches.length === 1) {
-        this.confirmSuggestion(s.matches[0]);
-      } else {
-        this.suggest = { ...s, boxOpen: true, selected: 0 };
-        this.paintSuggest();
-      }
+      this.advanceSuggestion(s);
       return true;
     }
     if (key === ' ') {
@@ -626,7 +627,8 @@ export class EditorController {
         const n = s.matches.length;
         const selected = (s.selected + (key === 'ArrowDown' ? 1 : -1) + n) % n;
         this.suggest = { ...s, selected };
-        this.suggestKeysWon = true; // fixing round 4: the keyboard owns the selection until the mouse moves
+        // the keyboard owns the selection until the mouse moves
+        this.suggestKeysWon = true;
         this.paintSuggest();
       }
       return true;
@@ -634,10 +636,10 @@ export class EditorController {
     return false;
   }
 
-  /** Mouse path (owner ruling 2026-12-12): the band/box are clickable — a band
-   *  click behaves like Tab (single match confirms, several open the box), a
-   *  box-row click confirms that row. The click is stopped so the
-   *  container's caret-placement click handler never fires. */
+  /** Mouse path: the band/box are clickable — a band click behaves like Tab
+   *  (single match confirms, several open the box), a box-row click confirms
+   *  that row. The click is stopped so the container's caret-placement click
+   *  handler never fires. */
   private readonly handleSuggestClick = (event: MouseEvent): void => {
     event.preventDefault();
     event.stopPropagation();
@@ -651,24 +653,31 @@ export class EditorController {
       if (Number.isInteger(i) && i >= 0 && i < s.matches.length) this.confirmSuggestion(s.matches[i]);
       return;
     }
-    if (target.closest('.integral-suggest-band') === this.bandDiv) {
-      if (s.boxOpen) {
-        this.confirmSuggestion(s.matches[s.selected] ?? s.matches[0]);
-      } else if (s.matches.length === 1) {
-        this.confirmSuggestion(s.matches[0]);
-      } else {
-        this.suggest = { ...s, boxOpen: true, selected: 0 };
-        this.paintSuggest();
-      }
-    }
+    if (target.closest('.integral-suggest-band') === this.bandDiv) this.advanceSuggestion(s);
   };
 
+  /** The band's advance gesture, shared by Tab and a band click: an open box
+   *  confirms its selected row, a one-match band confirms that match, and
+   *  anything wider opens the box on its first row. */
+  private advanceSuggestion(s: SuggestUIState): void {
+    if (s.boxOpen) {
+      this.confirmSuggestion(s.matches[s.selected] ?? s.matches[0]);
+      return;
+    }
+    if (s.matches.length === 1) {
+      this.confirmSuggestion(s.matches[0]);
+      return;
+    }
+    this.suggest = { ...s, boxOpen: true, selected: 0 };
+    this.paintSuggest();
+  }
+
   /** Moving the mouse over a box row preselects it (the click then confirms
-   *  it) — but ONLY on actual movement (mousemove, fixing round 4): while the
-   *  mouse is still, the keyboard wins the selection (↑↓ set suggestKeysWon);
-   *  the next real mouse movement re-enables the hover preselection. A
-   *  selection repaint replaces the rows, which fires no mousemove — so a
-   *  stationary mouse can never snap the selection back. */
+   *  it) — but ONLY on actual movement (mousemove): while the mouse is
+   *  still, the keyboard wins the selection (↑↓ set suggestKeysWon); the next
+   *  real mouse movement re-enables the hover preselection. A selection
+   *  repaint replaces the rows, which fires no mousemove — so a stationary
+   *  mouse can never snap the selection back. */
   private readonly handleSuggestRowHover = (event: MouseEvent): void => {
     const s = this.suggest;
     if (s === null || !s.boxOpen) return;
@@ -697,12 +706,12 @@ export class EditorController {
       this.closeSuggest();
       return;
     }
-    this.lastAction = 'other'; // a suggestion insert is a non-typing action (U1)
+    this.lastAction = 'other'; // a suggestion insert is a non-typing action
     this.suppressSuggest = true;
     this.closeSuggest();
-    // Fixing round 5: a VARIABLE confirmed from the name list is known-defined —
-    // the inserted node paints immediately (forcePaint overrides the active-
-    // caret suppression; the result caret rests inside it at token/label end).
+    // A VARIABLE confirmed from the name list is known-defined — the inserted
+    // node paints immediately (forcePaint overrides the active-caret
+    // suppression; the result caret rests inside it at token/label end).
     this.pendingForcePaint = s.kind === 'variable' && next.caret.kind !== 'empty' ? pathKey(next.caret.path) : null;
     this.commitState(next);
   }
@@ -714,49 +723,59 @@ export class EditorController {
   /** Set the state, rebuild, notify — the one commit path for tree changes. */
   private commitState(next: EditingState): void {
     this.state = next;
-    // Fixing round 5: only a suggestion-confirm insert arms a force-paint path;
-    // every other tree change clears it (the caret's own typed name stays plain).
+    // Only a suggestion-confirm insert arms a force-paint path; every other
+    // tree change clears it (the caret's own typed name stays plain).
     this.forcePaint = this.pendingForcePaint === null ? new Set() : new Set([this.pendingForcePaint]);
     this.pendingForcePaint = null;
     this.render();
     this.onStateChange?.(this.state);
   }
 
-  /** Placement provenance bookkeeping (owner ruling 2026-12-12), shared by
-   *  setCaretState and the direct move path: a placement never opens the band
-   *  (it supersedes any pending edit carry), and leaving the band-eligible
-   *  token burns it until the caret re-enters via a fresh edit. */
+  /** Placement bookkeeping, shared by setCaretState and the direct move path:
+   *  a placement never opens the band (it supersedes any pending edit carry),
+   *  and leaving the band-eligible token burns it until the caret re-enters
+   *  via a fresh edit. */
   private notePlacement(caret: Caret): void {
     this.editCarry = false;
-    this.forcePaint = new Set(); // fixing round 5: a placement drops the insert force-paint (the node paints normally once the caret is out)
+    // A placement drops the insert force-paint (the node paints normally once
+    // the caret is out).
+    this.forcePaint = new Set();
     const key = caret.kind === 'token' && caret.label === undefined ? pathKey(caret.path) : null;
     if (key !== this.suggestToken) this.suggestFresh = false;
   }
 
-  /** Pure caret placement (movement/clicks): no log entry, overlay re-anchor
-   *  only (no MathML rebuild), notify. A placement never opens the suggestion
-   *  band, and it burns the band-eligible token when the caret leaves it
-   *  (owner ruling 2026-12-12). */
+  /** Pure caret placement (movement/clicks): no log entry, overlay
+   *  re-anchor only (no MathML rebuild), notify. A placement never opens
+   *  the suggestion band, and it burns the band-eligible token when the
+   *  caret leaves it. */
   private setCaretState(caret: Caret): void {
     this.notePlacement(caret);
     const prev = this.state.caret;
     this.state = { root: this.state.root, caret, log: this.state.log, redo: this.state.redo, vocabulary: this.state.vocabulary };
     this.updateCaret();
-    this.repaintNamesAround(prev); // fixing round 4: name paint follows the caret surgically
-    this.refreshFencePaint(); // paren redesign chunk 2: fence paint follows the caret surgically too
-    this.refreshFenceHover(); // chunk 3: the hover wash heals the same surgical wipe
+    this.repaintNamesAround(prev); // name paint follows the caret surgically
+    this.refreshFencePaint(); // fence paint follows the caret surgically too
+    this.refreshFenceHover(); // the hover wash heals the same surgical wipe
     this.refreshSuggestions();
     this.onCaretChange?.(caret);
     this.onStateChange?.(this.state);
   }
 
   /** Run an engine call, swallowing typed EngineError rejections (defined
-   *  no-ops at the DOM boundary); anything else propagates. Null = rejected. */
+   *  no-ops at the DOM boundary); anything else propagates. Null = rejected.
+   *  A ValidationError from the reducer's fromJSON contract gate is likewise a
+   *  classified defined no-op (the same rider the typing path carries) — e.g.
+   *  a v1 deletion rule that could still misfire on an expr-hosted structure;
+   *  nothing reaches the DOM. */
   private tryEngine<T>(fn: () => T): T | null {
     try {
       return fn();
     } catch (e) {
       if (e instanceof EngineError) return null;
+      if (e instanceof ValidationError) {
+        reportNoop('rule', 'validation');
+        return null;
+      }
       throw e;
     }
   }
@@ -782,26 +801,25 @@ export class EditorController {
 
   /** Apply an editing op (logs; undoable) and rebuild. */
   apply(op: Op): void {
-    this.lastAction = 'other'; // a host-applied op is a non-typing action (U1)
+    this.lastAction = 'other'; // a host-applied op is a non-typing action
     this.commitState(applyOp(this.state, op));
   }
 
-  /** Step the history back one unit and rebuild — a pure op-log walkback
-   *  (OA-undo-units, 2026-12-05): no caret-based unit check, no settle, no
-   *  unlogged edit. The unit granularity lives IN the log: a value–symbol
-   *  pair's halves are separate undo units (the pair birth splits the
-   *  typing run — `birthsImplicitPair`), and a settle while the run is open
-   *  joins the run's unit, so undoing a unit operation removes the unit /
-   *  symbol run wholesale and keeps the value, and redo replays it with its
-   *  unit-ness intact. An empty-log walkback is a defined no-op. The
-   *  keyboard's Ctrl+Z path flows through here too, unguarded.
-   *  onUndoExhausted fires on EVERY undo that leaves the log empty —
-   *  including an already-empty log (amended U5) — after the commit, so the
-   *  callback sees the post-undo state. An undo that changes nothing
-   *  commits nothing. */
+  /** Step the history back one unit and rebuild — a pure op-log walkback: no
+   *  caret-based unit check, no settle, no unlogged edit. The unit
+   *  granularity lives IN the log: a value–symbol pair's halves are separate
+   *  undo units (the pair birth splits the typing run — `birthsImplicitPair`),
+   *  and a settle while the run is open joins the run's unit, so undoing a
+   *  unit operation removes the unit / symbol run wholesale and keeps the
+   *  value, and redo replays it with its unit-ness intact. An empty-log
+   *  walkback is a defined no-op. The keyboard's Ctrl+Z path flows through
+   *  here too, unguarded. onUndoExhausted fires on EVERY undo that leaves the
+   *  log empty — including an already-empty log — after the commit, so the
+   *  callback sees the post-undo state. An undo that changes nothing commits
+   *  nothing. */
   undo(): void {
-    this.lastAction = 'other'; // history keys are non-typing actions (U1)
-    this.takeHighlight(); // any input that is not the confirming BS clears it (D5)
+    this.lastAction = 'other'; // history keys are non-typing actions
+    this.takeHighlight(); // any input that is not the confirming BS clears it
     const next = undo(this.state);
     if (next !== this.state) this.commitState(next);
     if (next.log.length === 0) this.onUndoExhausted?.();
@@ -809,8 +827,8 @@ export class EditorController {
 
   /** Step the redo list forward one entry and rebuild. */
   redo(): void {
-    this.lastAction = 'other'; // history keys are non-typing actions (U1)
-    this.takeHighlight(); // any input that is not the confirming BS clears it (D5)
+    this.lastAction = 'other'; // history keys are non-typing actions
+    this.takeHighlight(); // any input that is not the confirming BS clears it
     this.commitState(engineRedo(this.state));
   }
 
@@ -832,7 +850,7 @@ export class EditorController {
    * logged (undo right after a reset is a defined no-op). The caret is the
    * mount-equivalent initial caret of the new document; the session
    * vocabulary is kept. All transient controller state — the pending
-   * dead-key, the armed D5 highlight, the vertical memory, the last action
+   * dead-key, the armed highlight, the vertical memory, the last action
    * kind, the last rejection — is discarded with the session it belonged to.
    * Omitted envelope = the empty formula, mirroring mount.
    *
@@ -866,29 +884,29 @@ export class EditorController {
   }
 
   /** The live vertical-memory map (read-only view; tests/hosts may inspect it). */
-  getVerticalMemory(): ReadonlyMap<unknown, unknown> {
+  getVerticalMemory(): ReadonlyMap<string, Caret> {
     return this.vmem;
   }
 
-  /** The last classified typing-op rejection (session-5 rider) — null when
-   *  the last typing key applied cleanly. Visible to hosts / demo readouts. */
+  /** The last classified typing-op rejection — null when the last typing key
+   *  applied cleanly. Visible to hosts / demo readouts. */
   getLastRejection(): ControllerRejection | null {
     return this.lastRejection;
   }
 
-  // ——— S-051: the unit-run conversion fires on LEAVING the run ———
+  // ——— The unit-run conversion fires on LEAVING the run ———
 
   /**
-   * Settle every convertible unit run (S-051 C): the leave events are
-   * controller-side — any non-letter key press, arrow (all movement keys),
-   * any click (its target caret set first, so the mapping carries it), and
-   * blur. One converted run = one logged place op; nothing convertible = no
-   * state change at all. Letters never fire it (they extend the run), and
-   * neither do the undo/redo keys — history commands are not content keys,
-   * and a settle landing with them would clobber the redo list for a no-op
-   * keystroke. While the typing run is still open (last action typing) the
-   * conversion op JOINS the run's undo unit (OA-undo-units, 2026-12-05) —
-   * undo then walks back to before the run (the bare value) and redo
+   * Settle every convertible unit run: the leave events are
+   * controller-side — any non-letter key press, arrow (all movement
+   * keys), any click (its target caret set first, so the mapping carries
+   * it), and blur. One converted run = one logged place op; nothing
+   * convertible = no state change at all. Letters never fire it (they
+   * extend the run), and neither do the undo/redo keys — history commands
+   * are not content keys, and a settle landing with them would clobber
+   * the redo list for a no-op keystroke. While the typing run is still
+   * open (last action typing) the conversion op JOINS the run's undo unit
+   * — undo then walks back to before the run (the bare value) and redo
    * replays typing + conversion, so the unit itself is redoable.
    */
   private settle(triggerCaret?: Caret): boolean {
@@ -896,17 +914,16 @@ export class EditorController {
       triggerCaret === undefined ? this.state : { ...this.state, caret: triggerCaret };
     const next = settleUnits(base, { extendOpenUnit: this.lastAction === 'typing' });
     if (next === base) return false;
-    this.lastAction = 'other'; // the settle is a non-typing edit — it closes the run (U1)
+    this.lastAction = 'other'; // the settle is a non-typing edit — it closes the run
     this.commitState(next);
     return true;
   }
 
-  /** Whether the pressed key LEAVES a unit run (S-051's "any non-letter
-   *  key"): every key except KEYMAP letters, the undo/redo history
-   *  commands, and the BARE MODIFIER keys — a lone Control/Shift/Alt/Meta
-   *  keydown is not a content key and never settles the run (OA-undo-units,
-   *  2026-12-05: the Ctrl of a Ctrl+Z must not convert the run before the
-   *  undo fires). */
+  /** Whether the pressed key LEAVES a unit run ("any non-letter key"):
+   *  every key except KEYMAP letters, the undo/redo history commands, and
+   *  the BARE MODIFIER keys — a lone Control/Shift/Alt/Meta keydown is not
+   *  a content key and never settles the run (the Ctrl of a Ctrl+Z must not
+   *  convert the run before the undo fires). */
   private readonly keyLeavesRun = (event: KeyboardEvent): boolean => {
     if (event.key === 'Control' || event.key === 'Shift' || event.key === 'Alt' || event.key === 'Meta') return false;
     if (event.ctrlKey || event.metaKey) {
@@ -915,11 +932,11 @@ export class EditorController {
     }
     const token = KEYMAP[event.key];
     if (event.key.length !== 1 || token === undefined || token.t !== 'leaf') return true;
-    // Letters extend the run; a DIGIT also stays — T3 digit-glue joins it
-    // into a symbol name (`mm` + `2` → the one run `mm2`). Settling first on
-    // the digit would convert the [num, sym] pair and land the digit in the
-    // settled unit's value slot — the `50mm2` → `502mm` reorder (owner
-    // 2026-12-12). Operators and every other key still leave (settle first).
+    // Letters extend the run; a DIGIT also stays — digit glue joins it into
+    // a symbol name (`mm` + `2` → the one run `mm2`). Settling first on the
+    // digit would convert the [num, sym] pair and land the digit in the
+    // settled unit's value slot — the `50mm2` → `502mm` reorder. Operators
+    // and every other key still leave (settle first).
     return token.node.type !== 'sym' && token.node.type !== 'num';
   };
 
@@ -927,7 +944,7 @@ export class EditorController {
     if (this.keyLeavesRun(event)) this.settle();
   }
 
-  // ——— D5 highlight-then-delete (transient, never logged) ———
+  // ——— Highlight-then-delete (transient, never logged) ———
 
   /** The highlight element of an armed target path (null before the first render). */
   private highlightElement(path: Path): Element | null {
@@ -951,15 +968,41 @@ export class EditorController {
     return armed;
   }
 
-  /** Paren redesign chunk 2 (2026-12-14): the fence pair the caret touches —
-   *  the touched glyph plus its partner per the engine matchers
-   *  (fenceAtCaret + fencePartnerOf); null when the caret touches no fence or
-   *  the touch is DANGLING (no partner — dangling parens get no paint). */
+  /** The fence ref of an expr PAREN GLYPH CELL path — keyed by cell path +
+   *  side like any container fence ref, so the fenceByRef element lookup is
+   *  shared. Null for non-paren paths. */
+  private glyphFenceRef(env: Envelope, path: Path): FenceRef | null {
+    const node = nodeAt(env, path);
+    if (node === null || node.type !== 'glyph') return null;
+    const g = (node as { glyph: string }).glyph;
+    return g === '(' || g === ')'
+      ? { path, side: g === '(' ? 'open' : 'close' }
+      : null;
+  }
+
+  /** The partner ref of a fence ref: an expr paren glyph cell pairs by the
+   *  LOCAL stack-scan (parenPartnerOf); v1 container/fence refs keep
+   *  fencePartnerOf. Null when the pair is DANGLING. */
+  private partnerRefOf(env: Envelope, ref: FenceRef): FenceRef | null {
+    if (this.glyphFenceRef(env, ref.path) !== null) {
+      const partner = parenPartnerOf(env, ref.path);
+      return partner === null ? null : this.glyphFenceRef(env, partner);
+    }
+    return fencePartnerOf(env, ref.path, ref.side);
+  }
+
+  /** The fence pair the caret touches — the touched glyph plus its partner
+   *  per the engine matchers; null when the caret touches no fence or the
+   *  touch is DANGLING (no partner — dangling parens get no paint). An
+   *  expr's paren glyph cells resolve FIRST (parenAtCaret, cell-ref keyed);
+   *  v1 container fences keep fenceAtCaret. */
   private caretFencePair(): readonly [FenceRef, FenceRef] | null {
     const env = toJSON(this.state.root);
-    const at = fenceAtCaret(env, this.state.caret);
+    const parenPath = parenAtCaret(env, this.state.caret);
+    const at: FenceRef | null =
+      parenPath === null ? fenceAtCaret(env, this.state.caret) : this.glyphFenceRef(env, parenPath);
     if (at === null) return null;
-    const partner = fencePartnerOf(env, at.path, at.side);
+    const partner = this.partnerRefOf(env, at);
     if (partner === null) return null;
     return [at, partner];
   }
@@ -973,23 +1016,45 @@ export class EditorController {
    *  wanted classes, so a same-key wipe by repaintNamesAround is healed by the
    *  refresh that follows it. */
   private refreshFencePaint(): void {
-    const want = new Map<string, Element>();
-    if ((this.focused || this.staticCaret) && this.rendered !== null) {
-      for (const ref of this.caretFencePair() ?? []) {
-        const el = this.rendered.fenceByRef.get(fenceRefKey(ref));
-        if (el !== undefined) want.set(fenceRefKey(ref), el);
-      }
-    }
-    for (const [key, el] of this.fencePainted) {
-      if (!want.has(key)) el.classList.remove('integral-fence-paint');
-    }
-    for (const [key, el] of want) el.classList.add('integral-fence-paint');
-    this.fencePainted = want;
+    const pair = this.caretVisible() ? this.caretFencePair() : null;
+    this.fencePainted = this.restampFence(pair, this.fencePainted, 'integral-fence-paint');
   }
 
-  /** Paren redesign chunk 3 (2026-12-14): the fence glyph under the pointer
-   *  (null = none) — the event target resolved through fenceGlyphs, the same
-   *  map the click path hit-tests with. */
+  /** The caret overlay shows while the container is focused, while the host
+   *  holds it visible (focus parked in adjacent chrome), or ALWAYS on a static
+   *  view-only state; the fence paint rides the same rule, so blur clears both
+   *  and focus restores both. */
+  private caretVisible(): boolean {
+    return this.focused || this.caretHeld || this.staticCaret;
+  }
+
+  /** Re-stamp one class across a fence pair: the wanted glyphs gain `cls`,
+   *  everything previously stamped but no longer wanted loses it. Re-asserts
+   *  (never skips) the wanted classes, so a same-key wipe by
+   *  repaintNamesAround is healed by the refresh that follows it. */
+  private restampFence(
+    pair: readonly [FenceRef, FenceRef] | null,
+    prev: ReadonlyMap<string, Element>,
+    cls: string,
+  ): Map<string, Element> {
+    const want = new Map<string, Element>();
+    if (pair !== null && this.rendered !== null) {
+      for (const ref of pair) {
+        const key = fenceRefKey(ref);
+        const el = this.rendered.fenceByRef.get(key);
+        if (el !== undefined) want.set(key, el);
+      }
+    }
+    for (const [key, el] of prev) {
+      if (!want.has(key)) el.classList.remove(cls);
+    }
+    for (const el of want.values()) el.classList.add(cls);
+    return want;
+  }
+
+  /** The fence glyph under the pointer (null = none) — the event target
+   *  resolved through fenceGlyphs, the same map the click path hit-tests
+   *  with. */
   private fenceAtPointer(event: MouseEvent): FenceRef | null {
     if (this.rendered === null) return null;
     const target = event.target;
@@ -1007,12 +1072,14 @@ export class EditorController {
     this.refreshFenceHover();
   }
 
-  /** The hover pair: the hovered glyph plus its partner per fencePartnerOf;
-   *  null when nothing is hovered or the hover is DANGLING (no paint/wash). */
+  /** The hover pair: the hovered glyph plus its partner (partnerRefOf —
+   *  paren glyph cells of an expr pair by the local stack-scan, container
+   *  fences by fencePartnerOf); null when nothing is hovered or the hover
+   *  is DANGLING (no paint/wash). */
   private hoverFencePair(): readonly [FenceRef, FenceRef] | null {
     if (this.hoveredFence === null) return null;
     const env = toJSON(this.state.root);
-    const partner = fencePartnerOf(env, this.hoveredFence.path, this.hoveredFence.side);
+    const partner = this.partnerRefOf(env, this.hoveredFence);
     if (partner === null) return null;
     return [this.hoveredFence, partner];
   }
@@ -1027,59 +1094,43 @@ export class EditorController {
    *  repaintNamesAround). Coexists with the caret paint: a different class,
    *  both may be present on one glyph. */
   private refreshFenceHover(): void {
-    const want = new Map<string, Element>();
-    if (this.rendered !== null) {
-      for (const ref of this.hoverFencePair() ?? []) {
-        const el = this.rendered.fenceByRef.get(fenceRefKey(ref));
-        if (el !== undefined) want.set(fenceRefKey(ref), el);
-      }
-    }
-    for (const [key, el] of this.fenceHovered) {
-      if (!want.has(key)) el.classList.remove('integral-fence-hover');
-    }
-    for (const [key, el] of want) el.classList.add('integral-fence-hover');
-    this.fenceHovered = want;
+    this.fenceHovered = this.restampFence(this.hoverFencePair(), this.fenceHovered, 'integral-fence-hover');
   }
 
-  /** One Backspace key (D1–D9; Ctrl = the D3 variants): at most one engine
-   *  decision = at most one op = one log entry; the first-press D5 highlight
-   *  arms the transient UI state (nothing applied, nothing logged — U2) and
-   *  the confirming BS deletes the structure with its content. A defined
-   *  no-op changes nothing; a rejected decision (typed EngineError) is a
-   *  no-op, never thrown to the DOM. */
+  /** One Backspace key (Ctrl = the ctrl variants): at most one engine
+   *  decision = at most one op = one log entry; the first press on a
+   *  structure arms the transient highlight (nothing applied, nothing
+   *  logged) and the confirming BS deletes the structure with its content. A
+   *  defined no-op changes nothing; a rejected decision (typed EngineError)
+   *  is a no-op, never thrown to the DOM. */
   private backspaceKey(ctrl: boolean, confirm: Path | null): void {
-    this.editCarry = true; // a Backspace can (re)open the band if the caret never left the symbol
-    this.lastAction = 'other'; // Backspace is a non-typing action — it closes the run (U1)
-    const decision = this.tryEngine(() =>
-      decideBackspace(toJSON(this.state.root), this.state.caret, {
-        ctrl,
-        highlighted: confirm,
-        units: unitSetOf(this.state),
-      }),
-    );
-    if (decision === null) return;
-    if (decision.kind === 'highlight' && decision.target !== undefined) {
-      this.highlighted = decision.target;
-      this.paintHighlight(this.highlighted, true);
-      return;
-    }
-    // U1: one key = one undo unit ({ops:[...]})
-    const next = this.tryEngine(() => applyOps(this.state, decision.ops));
-    if (next === null || next === this.state) return; // rejected or defined no-op
-    this.commitState(next);
+    this.decisionKey(decideBackspace, ctrl, confirm);
   }
 
-  /** One forward Delete key (the D1/D3 mirrors + the named no-op defaults +
-   *  the D5 forward mirror, OA-del-highlight rec-mwe0xrj1-0): at the station
-   *  immediately BEFORE a fenceless 2D structure the first Del arms the
-   *  transient highlight (nothing applied, nothing logged — U2) and the
-   *  confirming Del (the armed target passed back through opts) deletes the
-   *  structure WITH its content. At most one op = one log entry. */
+  /** One forward Delete key (the backspace mirrors, the named no-op
+   *  defaults, and the forward highlight mirror): at the station immediately
+   *  BEFORE a fenceless 2D structure the first Del arms the transient
+   *  highlight (nothing applied, nothing logged) and the confirming Del (the
+   *  armed target passed back through opts) deletes the structure WITH its
+   *  content. At most one op = one log entry. */
   private deleteKey(ctrl: boolean, confirm: Path | null): void {
-    this.editCarry = true;
-    this.lastAction = 'other'; // Delete is a non-typing action — it closes the run (U1)
+    this.decisionKey(decideDelete, ctrl, confirm);
+  }
+
+  /** One deletion key, both directions (BS and Del take the same options and
+   *  yield the same decision shape): the first press on a highlighted
+   *  structure arms the transient highlight (nothing applied, nothing
+   *  logged), the confirming press applies its at-most-one op (one key = one
+   *  undo unit). A rejected decision is a no-op, never thrown to the DOM. */
+  private decisionKey(
+    decide: typeof decideBackspace | typeof decideDelete,
+    ctrl: boolean,
+    confirm: Path | null,
+  ): void {
+    this.editCarry = true; // a deletion can (re)open the band if the caret never left the symbol
+    this.lastAction = 'other'; // a deletion is a non-typing action — it closes the run
     const decision = this.tryEngine(() =>
-      decideDelete(toJSON(this.state.root), this.state.caret, {
+      decide(toJSON(this.state.root), this.state.caret, {
         ctrl,
         highlighted: confirm,
         units: unitSetOf(this.state),
@@ -1091,17 +1142,17 @@ export class EditorController {
       this.paintHighlight(this.highlighted, true);
       return;
     }
-    // U1: one key = one undo unit ({ops:[...]})
+    // one key = one undo unit ({ops:[...]})
     const next = this.tryEngine(() => applyOps(this.state, decision.ops));
     if (next === null || next === this.state) return; // rejected or defined no-op
     this.commitState(next);
   }
   /**
    * Pure caret placement (the click path): validated against the tree, applied as
-   * state WITHOUT a log entry — movement never logs. Pending dead-^ (T8) does not
+   * state WITHOUT a log entry — movement never logs. Pending dead-^ does not
    * survive a caret placement — the click discards it and places the caret
-   * (one-shot, owner ruling 2026-11-09). Only the overlay is updated;
-   * the MathML is not rebuilt for a caret-only change.
+   * (one-shot). Only the overlay is updated; the MathML is not rebuilt for a
+   * caret-only change.
    */
   placeCaret(caret: Caret): void {
     const env = toJSON(this.state.root);
@@ -1109,8 +1160,8 @@ export class EditorController {
       throw new EngineError('caret-invalid', `placeCaret: caret does not resolve in this tree (${JSON.stringify(caret)})`);
     }
     this.pendingDeadPow = false;
-    this.takeHighlight(); // a click is not the confirming BS (D5)
-    this.lastAction = 'other'; // a click closes the open typing run (U1)
+    this.takeHighlight(); // a click is not the confirming BS
+    this.lastAction = 'other'; // a click closes the open typing run
     // clicks write no memory entries (and V2 never clears anything)
     this.setCaretState(caret);
   }
@@ -1156,14 +1207,7 @@ export class EditorController {
    */
   render(): void {
     const rendered = buildMathML(this.state.root, this.container.ownerDocument, {
-      classify: buildClassifier({
-        vocabulary: this.state.vocabulary,
-        contextual: this.effectiveContextual(),
-        washed: this.washedVariable,
-        paintNames: this.paintNames,
-        activePath: this.activePathKey(), // fixing round 4: the caret's own name stays plain
-        paintDespiteActive: this.forcePaint.size > 0 ? this.forcePaint : undefined, // fixing round 5
-      }),
+      classify: buildClassifier(this.classifyContext()),
     });
     if (this.mathEl !== null && this.mathEl.parentNode === this.container) {
       this.container.replaceChild(rendered.math, this.mathEl);
@@ -1178,14 +1222,24 @@ export class EditorController {
     this.refreshSuggestions();
   }
 
-  /** Re-anchor the caret overlay against the current rendered tree (e.g. after a
-   *  resize/scroll changed element rects). Does not rebuild the MathML. The
-   *  caret div is visible while the container is focused (OA-caret-focus,
-   *  rec-mwes87dv-3) — or ALWAYS on a static view-only state (staticCaret,
-   *  ruled 2026-12-14), painted red without the blink. */
+  /** Hold the caret visible while DOM focus sits OUTSIDE the container — for a
+   *  host whose own chrome (a comment box, a toolbar) takes focus without
+   *  leaving the editing surface. The held caret is the ordinary blinking one,
+   *  not the red static view-only paint. A container focus clears the hold. */
+  holdCaret(visible: boolean): void {
+    this.caretHeld = visible;
+    this.updateCaret();
+    this.refreshFencePaint();
+  }
+
+  /** Re-anchor the caret overlay against the current rendered tree (e.g.
+   *  after a resize/scroll changed element rects). Does not rebuild the
+   *  MathML. The caret div is visible while the container is focused, while
+   *  the host holds it (holdCaret) — or ALWAYS on a static view-only state
+   *  (staticCaret), painted red without the blink. */
   updateCaret(): void {
     if (this.rendered === null) return;
-    if (!this.focused && !this.staticCaret) {
+    if (!this.caretVisible()) {
       this.caretDiv.style.display = 'none';
       return;
     }
@@ -1197,17 +1251,17 @@ export class EditorController {
     if (this.rendered === null) return;
     const hit = hitFromMouseEvent(event, this.rendered);
     const caret = caretFromHit(toJSON(this.state.root), hit);
-    this.pendingDeadPow = false; // the click discards the pending (T8, one-shot)
-    if (this.settle(caret)) return; // S-051 click away: the mapped caret is placed
+    this.pendingDeadPow = false; // the click discards the pending (one-shot)
+    if (this.settle(caret)) return; // click away: the mapped caret is placed
     this.placeCaret(caret);
   };
 
-  // ——— Keyboard (sessions 2–3): the handler lives on the focusable root and
-  // acts only while the root is focused; handled keys are preventDefault'ed,
+  // ——— Keyboard: the handler lives on the focusable root and acts only
+  // while the root is focused; handled keys are preventDefault'ed,
   // everything else passes through untouched. ———
 
-  /** Insertion vocabulary (T9): one insert = one op = one undo step; the
-   *  caret lands per the ruled shapes (the radicand's beginning / the base
+  /** Insertion vocabulary: one insert = one op = one undo step; the caret
+   *  lands per the defined shapes (the radicand's beginning / the base
    *  label). EngineError rejections are defined no-ops. */
   insertRoot(opts: { readonly mroot?: boolean } = {}): void {
     this.applyEngineFn(() => engineInsertRoot(this.state, opts));
@@ -1223,36 +1277,39 @@ export class EditorController {
   private applyEngineFn(fn: () => EditingState): void {
     const next = this.tryEngine(fn);
     if (next === null || next === this.state) return;
-    this.lastAction = 'other'; // a vocabulary insertion is a non-typing action (U1)
+    this.lastAction = 'other'; // a vocabulary insertion is a non-typing action
     this.commitState(next);
   }
 
-  /** K2/K3 blur-commit (rework session 5): end the editing session — discard
-   *  the dead-key pending (T8 one-shot) and the D5 highlight, settle pending
-   *  unit conversions (S-051's blur-leave lands before the host takes the
-   *  envelope), close any open typing run (U1) — and return the committed
-   *  envelope (what the host persists). Idempotent; fires onStateChange only
-   *  when the settle changes the state.
+  /** Blur-commit: end the editing session — discard the dead-key pending
+   *  (one-shot) and the highlight, settle pending unit conversions (the
+   *  blur-leave lands before the host takes the envelope), close any open
+   *  typing run — and return the committed envelope (what the host
+   *  persists). Idempotent; fires onStateChange only when the settle
+   *  changes the state.
    *
-   *  The settle fires only when this session has logged edits since it was
-   *  opened/reseeded (`log` non-empty): a reseeded envelope — e.g. the host
-   *  undo walk-back landing a pre-settle pair — is committed VERBATIM.
-   *  Re-settling it would convert the pair back into a unit, log a fresh op,
-   *  and clobber the walked-back state, wedging the host walk at the unit
-   *  (offsheet regression 2026-12-11). */
+   *  The settle fires only when this session has logged edits since it
+   *  was opened/reseeded (`log` non-empty): a reseeded envelope — e.g.
+   *  the host undo walk-back landing a pre-settle pair — is committed
+   *  VERBATIM. Re-settling it would convert the pair back into a unit,
+   *  log a fresh op, and clobber the walked-back state, wedging the host
+   *  walk at the unit. */
   commit(): Envelope {
     this.pendingDeadPow = false;
-    this.takeHighlight(); // blur is not the confirming BS (D5)
-    this.setHovered(null); // fixing round 4: the hover dies with the session — a commit while the pointer still rests on the glyph must not leave a stuck wash at rest
-    this.setFenceHovered(null); // chunk 3: the fence hover wash dies with the session too
+    this.takeHighlight(); // blur is not the confirming BS
+    // the hover dies with the session — a commit while the pointer still rests
+    // on the glyph must not leave a stuck wash at rest
+    this.setHovered(null);
+    this.setFenceHovered(null); // the fence hover wash dies with the session too
     this.closeSuggest(); // the band dies with the session
-    if (this.state.log.length > 0) this.settle(); // S-051: blur leaves a TYPED run — the conversion lands first
-    this.lastAction = 'other'; // blur closes the run (U1)
+    // blur leaves a TYPED run — the conversion lands first
+    if (this.state.log.length > 0) this.settle();
+    this.lastAction = 'other'; // blur closes the run
     return envelopeOf(this.state);
   }
 
-  /** Enter/Tab/Escape (K2/K3): commit + blur — Integral ends the session and
-   *  fires the blur event; the post-blur behavior (the next-row/next-cell
+  /** Enter/Tab/Escape: commit + blur — Integral ends the session and fires
+   *  the blur event; the post-blur behavior (the next-row/next-cell
    *  handoff for Enter/Tab; none for Escape) is the HOST's convention — an
    *  unlogged boundary, no Integral-side action. */
   private commitAndBlur(): void {
@@ -1261,26 +1318,22 @@ export class EditorController {
   }
 
   private readonly handleFocus = (): void => {
-    this.focused = true; // OA-caret-focus (rec-mwes87dv-3): show the caret while focused
+    this.focused = true; // show the caret while focused
+    this.caretHeld = false; // real focus supersedes a host hold
     this.updateCaret();
     this.refreshFencePaint(); // the fence pair paints with the caret
   };
 
   private readonly handleBlur = (): void => {
-    this.focused = false; // OA-caret-focus (rec-mwes87dv-3): hide the caret on blur
+    this.focused = false; // hide the caret on blur
     this.commit();
     this.updateCaret(); // re-anchors → hidden while unfocused
     this.refreshFencePaint(); // ...and the fence pair clears with it
   };
 
-  /** Resolve a pending dead-^ with (at most) one typed character: the power
-   *  materializes first (its own op — undo parity with a live layout's `^`
-   *  followed by this key), then the character lands at the fresh exponent
-   *  caret. Ch null/'' = the empty □ exponent (the character could not be
-   *  recovered — retyped by hand); KEYMAP-unknown characters are swallowed
-   *  (never re-dispatched). */
   /** Resolve the pending dead-^ with (at most) one typed token: the power
-   *  materializes first, then the token lands at the fresh exponent caret.
+   *  materializes first (its own op — undo parity with a live layout's `^`
+   *  followed by this key), then the token lands at the fresh exponent caret.
    *  Undefined token = the empty □ exponent; a `pow` token is the swallow case. */
   private resolvePendingPowToken(token: TypedToken | undefined): void {
     if (!this.pendingDeadPow) return;
@@ -1314,19 +1367,17 @@ export class EditorController {
 
   private readonly handleKeydown = (event: KeyboardEvent): void => {
     if (this.container.ownerDocument.activeElement !== this.container) return; // only while focused
-    // Suggestion guard (T9, ruled 2026-12-12, amended fixing rounds 3–4):
-    // while the band/box is open, Tab/Escape/↑↓ belong to it — consumed
-    // BEFORE the S-051 leave-settle and the K2/K3 commit, so a confirm
-    // reaches the editor instead of converting the letter run or
-    // committing+blurring. ENTER IS CONSUMED ONLY WHILE THE BOX IS OPEN
-    // (fixing round 4 — it confirms the selected row); with just the band
-    // open it ignores the band and falls through to the ordinary commit+blur
-    // (the band dies with the commit). Space and ←/→ are NOT consumed
-    // either: they cancel the band and do their ordinary job (gap insertion
-    // / caret movement).
+    // Suggestion guard: while the band/box is open, Tab/Escape/↑↓ belong to
+    // it — consumed BEFORE the leave-settle and the commit, so a confirm
+    // reaches the editor instead of converting the letter run or committing
+    // and blurring. ENTER IS CONSUMED ONLY WHILE THE BOX IS OPEN (it
+    // confirms the selected row); with just the band open it ignores the
+    // band and falls through to the ordinary commit+blur (the band dies with
+    // the commit). Space and ←/→ are NOT consumed either: they cancel the
+    // band and do their ordinary job (gap insertion / caret movement).
     if (this.suggest !== null && this.handleSuggestKey(event)) return;
-    this.settleIfLeaving(event); // S-051: leaving fires the conversion first
-    // D5: any input that is not the confirming BS clears the armed highlight
+    this.settleIfLeaving(event); // leaving fires the conversion first
+    // Any input that is not the confirming BS clears the armed highlight
     // (behaving as if it never happened) — the BS key consumes it as the
     // confirmation. A tree-changing settle invalidates the negotiation too
     // (the armed path comparison then simply mismatches — a fresh decision).
@@ -1341,8 +1392,8 @@ export class EditorController {
     }
     let action = classifyKey(event);
     if (action.kind === 'deadPow') {
-      // T8: no live feedback (S-034) — the OS composition is suppressed; the
-      // power materializes with the NEXT key press. A re-press re-arms
+      // No live feedback — the OS composition is suppressed; the power
+      // materializes with the NEXT key press. A re-press re-arms
       // (idempotent, nothing visible, nothing logged).
       event.preventDefault();
       this.pendingDeadPow = true;
@@ -1351,9 +1402,9 @@ export class EditorController {
     if (this.pendingDeadPow) {
       const composed = deadComposedBase(event.key);
       if (event.key === '=' || composed === '=') {
-        // A5 (2026-11-11): an armed dead-^ pending + `=` DISCARDS the pending
-        // — an exponent never receives the `=` (the pre-ruling "resolve" was
-        // a settle-machinery artifact). The key then does its ordinary job
+        // An armed dead-^ pending + `=` DISCARDS the pending — an exponent
+        // never receives the `=` (the earlier "resolve" was a
+        // settle-machinery artifact). The key then does its ordinary job
         // below: the root-row assign insertion.
         this.pendingDeadPow = false;
         if (event.key !== '=') action = { kind: 'type', token: KEYMAP['='] }; // the composed emission's base is `=`
@@ -1361,19 +1412,19 @@ export class EditorController {
         // The next typing key resolves the pending: the deferred `^` op runs
         // first (its own log entry — undo parity with a non-dead layout's `^`
         // followed by this key), then the key itself lands at the fresh
-        // exponent caret — the character lands in the exponent (S-034), SPACE
-        // resolves to the empty □ exponent (S-035 B). The OS-emitted literal
-        // `^` is the swallow case: its whole job was the creation.
+        // exponent caret — the character lands in the exponent, SPACE
+        // resolves to the empty □ exponent. The OS-emitted literal `^` is the
+        // swallow case: its whole job was the creation.
         event.preventDefault();
         this.resolvePendingPowToken(action.token);
         return;
       } else if (composed !== null) {
-        // The Firefox/Windows rider (owner live reading 2026-11-09, rework
-        // session 3): with the pending armed, NO composition ever fires and
-        // the composed output rides the follow-up keydown as a two-character
-        // key value (`key === "^2"`). Consume it: the character after the
-        // dead accent resolves the pending power per S-034. (The token
-        // variant of resolvePendingPow — the pending flag is consumed inside.)
+        // The Firefox/Windows rider: with the pending armed, NO composition
+        // ever fires and the composed output rides the follow-up keydown as a
+        // two-character key value (`key === "^2"`). Consume it: the character
+        // after the dead accent resolves the pending power. (This is the
+        // token variant of resolvePendingPow — the pending flag is consumed
+        // inside.)
         event.preventDefault();
         this.resolvePendingPowToken(KEYMAP[composed]);
         return;
@@ -1387,7 +1438,7 @@ export class EditorController {
         return; // unhandled keys pass through untouched
       case 'undo':
         event.preventDefault();
-        this.undo(); // unguarded (amended U5): an empty-log undo still fires the exhaustion signal
+        this.undo(); // unguarded: an empty-log undo still fires the exhaustion signal
         return;
       case 'redo':
         event.preventDefault();
@@ -1398,13 +1449,13 @@ export class EditorController {
         this.moveKey(action.dir);
         return;
       case 'boundary':
-        // K1 (session 5): Home/End — local boundary first, then one level
-        // outward per press (S-105 A). Movement: never logged.
+        // Home/End: local boundary first, then one level outward per
+        // press. Movement: never logged.
         event.preventDefault();
         this.moveBoundary(action.side);
         return;
       case 'commit':
-        // K2/K3 (session 5): Enter/Tab/Escape commit + blur; the host takes over.
+        // Enter/Tab/Escape commit + blur; the host takes over.
         event.preventDefault();
         this.commitAndBlur();
         return;
@@ -1417,8 +1468,8 @@ export class EditorController {
         this.deleteKey(action.ctrl, confirmHighlight);
         return;
       case 'insertSubscript':
-        // T9 entry key (rec-mwesdgob-6, 2026-11-13): `_` → the subscript
-        // insertion vocabulary call; one op = one undo step.
+        // `_` → the subscript insertion vocabulary call; one op = one
+        // undo step.
         event.preventDefault();
         this.insertSubscript();
         return;
@@ -1432,11 +1483,11 @@ export class EditorController {
   };
 
   /** One arrow key (movement is never logged). Vertical keys go through the
-   *  V2 positional memory: the leaving region stores the current caret, the
-   *  arrival region's store wins when it still resolves; horizontal keys
-   *  never touch the memory. */
+   *  vertical positional memory: the leaving region stores the current
+   *  caret, the arrival region's store wins when it still resolves;
+   *  horizontal keys never touch the memory. */
   private moveKey(dir: NavDir): void {
-    this.lastAction = 'other'; // an arrow closes the open typing run (U1)
+    this.lastAction = 'other'; // an arrow closes the open typing run
     const caret = this.state.caret;
     if (dir === 'up' || dir === 'down') {
       const res = applyVerticalKey(toJSON(this.state.root), caret, dir, this.vmem);
@@ -1453,18 +1504,18 @@ export class EditorController {
     }
     const next = applyOp(this.state, { op: 'move', dir });
     if (next !== this.state) {
-      // OA-vmem-nesting (4b-1): a ←/→ press that EXITS a structure wipes
-      // that structure's layer memory — the one clearing trigger; horizontal
-      // movement never STORES anything (only vertical presses write).
+      // A ←/→ press that EXITS a structure wipes that structure's layer
+      // memory — the one clearing trigger; horizontal movement never STORES
+      // anything (only vertical presses write).
       if (dir === 'left' || dir === 'right') {
         this.vmem = wipeSideways(toJSON(this.state.root), caret, next.caret, this.vmem);
       }
       this.notePlacement(next.caret); // a move is a placement: it never opens the band
       this.state = next;
       this.updateCaret();
-      this.repaintNamesAround(caret); // fixing round 4: name paint follows the caret surgically
-      this.refreshFencePaint(); // paren redesign chunk 2: fence paint follows the caret surgically too
-      this.refreshFenceHover(); // chunk 3: the hover wash heals the same surgical wipe
+      this.repaintNamesAround(caret); // name paint follows the caret surgically
+      this.refreshFencePaint(); // fence paint follows the caret surgically too
+      this.refreshFenceHover(); // the hover wash heals the same surgical wipe
       this.onCaretChange?.(next.caret);
       this.onStateChange?.(this.state);
     } else {
@@ -1472,36 +1523,35 @@ export class EditorController {
     }
   }
 
-  /** One Home/End press (K1): resolveBoundary in the engine — the start/end
-   *  of the current row/slot first; when already at that boundary, one level
-   *  outward per press, DIRECTLY to the enclosing row's start/end (S-105 A),
-   *  iterating to the formula start/end (further presses: defined no-ops).
-   *  Movement: never logged; closes any open typing run (U1). */
+  /** One Home/End press: resolveBoundary in the engine — the start/end of
+   *  the current row/slot first; when already at that boundary, one level
+   *  outward per press, DIRECTLY to the enclosing row's start/end, iterating
+   *  to the formula start/end (further presses: defined no-ops). Movement:
+   *  never logged; closes any open typing run. */
   private moveBoundary(side: 'start' | 'end'): void {
     this.lastAction = 'other';
     const target = resolveBoundary(toJSON(this.state.root), this.state.caret, side);
     if (target === null || sameCaret(target, this.state.caret)) {
-      reportNoop('silent'); // N3-class no-op at the formula ends
+      reportNoop('silent'); // no-op at the formula ends
       return;
     }
     this.setCaretState(target);
   }
 
   /** One printable key → exactly one engine typeToken (the literal typing
-   *  surface). U1 (session 5): a typing-class key whose predecessor action
-   *  was also typing COALESCES into the open undo unit (coalesce flag — the
-   *  engine may still split on a structural conversion, S-085); every other
-   *  action kind closes the run and logs its own unit. A rejected token
-   *  (typed EngineError) is a defined no-op: no state change, no log growth,
-   *  no exception escaping to the DOM. A ValidationError from the reducer's
-   *  fromJSON gate (session-5 rider) is classified into lastRejection —
-   *  reported, still a no-op on the tree. */
+   *  surface). A typing-class key whose predecessor action was also typing
+   *  COALESCES into the open undo unit (coalesce flag — the engine may still
+   *  split on a structural conversion); every other action kind closes the
+   *  run and logs its own unit. A rejected token (typed EngineError) is a
+   *  defined no-op: no state change, no log growth, no exception escaping to
+   *  the DOM. A ValidationError from the reducer's fromJSON gate is
+   *  classified into lastRejection — reported, still a no-op on the tree. */
   private typeKey(token: TypedToken): void {
     this.editCarry = true; // typing is the band's (only) trigger channel
     const typingClass = isTypingToken(token);
-    // OA-undo-units (2026-12-05): a pair birth (a letter into a number, a
-    // digit at a symbol's start) is a run BOUNDARY — the symbol run becomes
-    // its own undo unit, so Ctrl+Z removes it wholesale and keeps the value.
+    // A pair birth (a letter into a number, a digit at a symbol's start) is
+    // a run BOUNDARY — the symbol run becomes its own undo unit, so Ctrl+Z
+    // removes it wholesale and keeps the value.
     const coalesce = typingClass && this.lastAction === 'typing' && !birthsImplicitPair(this.state, token);
     const logLen = this.state.log.length;
     this.lastRejection = null;
@@ -1515,8 +1565,8 @@ export class EditorController {
         return;
       }
       if (e instanceof ValidationError) {
-        // Session-5 rider: the fromJSON-gate rejection is classified + reported
-        // (e.g. the mroot □-index shape), not silently swallowed — no-op on the tree.
+        // The fromJSON-gate rejection is classified + reported (e.g. the
+        // mroot □-index shape), not silently swallowed — no-op on the tree.
         reportNoop('rule', 'validation');
         this.lastRejection = { kind: 'validation', name: e.name, message: e.message, token };
         this.onStateChange?.(this.state); // readouts refresh (state unchanged)
@@ -1531,15 +1581,15 @@ export class EditorController {
       return;
     }
     // coalesce requested but the log grew anyway → the engine split the unit
-    // (a structural conversion, S-085) — the run is closed.
+    // (a structural conversion) — the run is closed.
     this.lastAction = typingClass && !(coalesce && next.log.length > logLen) ? 'typing' : 'other';
     this.commitState(next);
   }
 
   /** Detach the listeners (the rendered DOM stays as-is). */
   destroy(): void {
-    this.setHovered(null); // fixing round 4: teardown never leaves a stuck hover/wash behind
-    this.setFenceHovered(null); // chunk 3: ...and no stuck fence wash either
+    this.setHovered(null); // teardown never leaves a stuck hover/wash behind
+    this.setFenceHovered(null); // ...and no stuck fence wash either
     this.container.removeEventListener('click', this.handleClick);
     this.container.removeEventListener('keydown', this.handleKeydown);
     this.container.removeEventListener('keyup', this.handleKeyup);

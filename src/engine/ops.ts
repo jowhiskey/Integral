@@ -1,8 +1,8 @@
-// Ops as values, applied by a pure reducer. The session-1 op set is mechanical:
-// Insert places a given node at an explicit position, DeleteAt removes one,
-// MoveCaret sets the caret. Placement semantics are explicit-path only —
-// deciding structure from typed input is the insertion policy (a later
-// session); the ops here are the transforms that policy will emit.
+// Ops as values, applied by a pure reducer. The op set is mechanical: Insert
+// places a given node at an explicit position, DeleteAt removes one, MoveCaret
+// sets the caret. Placement semantics are explicit-path only — deciding
+// structure from typed input is the insertion policy's job; the ops here are
+// the transforms that policy emits.
 //
 // Purity mechanics: every op serializes the current tree (`toJSON` — a fresh
 // allocation each call), clones that envelope, transforms the clone, and
@@ -16,12 +16,13 @@
 import type { Envelope, NodeJson } from '../ast/json.js';
 import type { MathNode } from '../ast/nodes.js';
 import { fromJSON, toJSON } from '../ast/serialize.js';
-import { unfencedOperandViolation } from '../ast/validation.js';
+import { powBaseViolation } from '../ast/validation.js';
 import type { StaticVocabulary } from '../ast/vocabulary.js';
 import {
   adjustRowCaret,
   caretResolvesIn,
   entryPath,
+  type Step,
   hasSlot,
   isRowNode,
   isTokenNode,
@@ -38,7 +39,7 @@ import {
 } from './caret.js';
 import { EngineError } from './errors.js';
 import { cloneEnvelope, samePath } from './internal.js';
-import { NAV_PROFILES, entryStation, rowEndStation, resolveMove, type NavDir } from './nav.js';
+import { NAV_PROFILES, entryStation, resolveMove, type NavDir } from './nav.js';
 
 /** Where an op acts — always an explicit path, never a policy decision.
  *
@@ -66,10 +67,10 @@ export type ReplacePosition =
   | { readonly at: 'replaceCell'; readonly path: Path; readonly index: number };
 
 /** Insert data: the node to place. `node` is null ONLY for the `row` position
- *  — the null-cell splice (rework session 2a): a typed glyph extends its
- *  same-op row by growing a separator slot there, the null cell being the
- *  glyph's pending operand (leading/interior/trailing all legal, rendered
- *  bare per the session-1 T7 split). Every other position requires a node. */
+ *  — the null-cell splice: a typed glyph extends its same-op row by growing a
+ *  separator slot there, the null cell being the glyph's pending operand
+ *  (leading/interior/trailing all legal, rendered bare). Every other position
+ *  requires a node. */
 export interface InsertOp {
   readonly op: 'insert';
   readonly node: NodeJson | null;
@@ -99,13 +100,12 @@ export interface MoveOp {
 }
 
 /**
- * Place a node at a position with an EXPLICIT result caret (rework session
- * 2a; the mechanical successor of the swap op). The transform is the insert/
- * insert-position semantics (root/slot/row/fill/replace*, occupancy errors
- * included); the relocation is the op's own `to` — validated like every
- * caret. The typing policy computes both the node and where the caret lands
- * ("directly after the inserted token"), so one typed token = one op = one
- * log entry with exact placement.
+ * Place a node at a position with an EXPLICIT result caret. The transform is
+ * the insert-position semantics (root/slot/row/fill/replace*, occupancy
+ * errors included); the relocation is the op's own `to` — validated like
+ * every caret. The typing policy computes both the node and where the caret
+ * lands ("directly after the inserted token"), so one typed token = one op =
+ * one log entry with exact placement.
  */
 export interface PlaceOp {
   readonly op: 'place';
@@ -121,18 +121,17 @@ export interface PlaceOp {
  *  persisted, replayed, and property-tested without a DOM). */
 export type Op = InsertOp | DeleteAtOp | MoveCaretOp | MoveOp | PlaceOp;
 
-/** One undo UNIT (rework session 5, U1): an array of ops. Single-op actions
- *  (structure keys, Backspace, …) carry one-op arrays; a consecutive typing
- *  run coalesces into one entry carrying the whole run's ops — the run
- *  boundary is controller-side (the last action kind is tracked there), NOT
- *  derivable from the log. The snapshots are taken before the unit's FIRST
- *  op, so undo restores the pre-unit tree and caret byte-exactly and redo
- *  replays the ops in order (the reducer is pure, so the post-unit state
+/** One undo UNIT: an array of ops. Single-op actions (structure keys,
+ *  Backspace, …) carry one-op arrays; a consecutive typing run coalesces
+ *  into one entry carrying the whole run's ops — the run boundary is
+ *  controller-side (the last action kind is tracked there), NOT derivable
+ *  from the log. The snapshots are taken before the unit's FIRST op, so
+ *  undo restores the pre-unit tree and caret byte-exactly and redo replays
+ *  the ops in order (the reducer is pure, so the post-unit state
  *  reproduces byte-exactly). Mechanics chosen over inverse ops: byte-exact
  *  restoration by construction, no inverse-derivation asymmetries; entries
- *  are plain data (hosts may merge them later, per the spec's op-log note).
- *  Runtime-only editor state, never serialized — an internal shape change,
- *  not a schema change. */
+ *  are plain data (hosts may merge them later). Runtime-only editor state,
+ *  never serialized — an internal shape change, not a schema change. */
 export interface LogEntry {
   readonly ops: readonly Op[];
   /** Envelope snapshot taken before the unit's first op applied. */
@@ -157,14 +156,14 @@ export interface EditingState {
   readonly vocabulary?: StaticVocabulary;
 }
 
-const EMPTY_ENVELOPE: Envelope = { v: 1, root: null };
+const EMPTY_ENVELOPE: Envelope = { v: 2, root: null };
 
 /**
  * Open an editing session. `envelope` is validated through fromJSON (typed
  * ValidationError on invalid trees); omitted = the empty formula. The initial
- * caret is the just-typed analog (rework 4a — the old root node-caret is
- * unreachable-ized per OA-visual-trumps; its documented readings normalize
- * onto the states that actually paint there):
+ * caret is the just-typed analog (a bare root node-caret is deliberately
+ * unreachable; its documented readings normalize onto the states that
+ * actually paint there):
  * - an INCOMPLETE tree pends in its first empty station — the □ slot or the
  *   pending null cell (the natural continue);
  * - a lone text token / sub / unit rests at its in-token END (the node
@@ -189,11 +188,9 @@ export function initSession(envelope?: unknown, vocabulary?: StaticVocabulary): 
   }
   const t = (env.root as NodeJson).type;
   const caret: Caret =
-    t === 'group' || t === 'fn' || t === 'frac' || t === 'pow' || t === 'root'
+    t === 'fn' || t === 'frac' || t === 'pow' || t === 'root'
       ? { kind: 'node', path: [], side: 'right' }
-      : t === 'op'
-        ? (rowEndStation(env, [], 'right', NAV_PROFILES) ?? { kind: 'node', path: [] })
-        : (entryStation(env, [], 'right', NAV_PROFILES) ?? { kind: 'node', path: [] });
+      : (entryStation(env, [], 'right', NAV_PROFILES) ?? { kind: 'node', path: [] });
   return { root, caret, log: [], redo: [], vocabulary };
 }
 
@@ -203,22 +200,22 @@ export function envelopeOf(state: EditingState): Envelope {
 }
 
 /** True iff the caret resolves to a real position in this tree (or the defined
- *  empty-formula state). Exported for hosts and later sessions (navigation,
- *  insertion policy) — the engine itself guarantees it after every op. */
+ *  empty-formula state). Exported for hosts, navigation and the insertion
+ *  policy — the engine itself guarantees it after every op. */
 export function caretResolves(root: MathNode | null, caret: Caret): boolean {
   return caretResolvesIn(toJSON(root), caret);
 }
 
 // ——— Reducer ———
 
-/** Options for applying ops (rework session 5, U1). */
+/** Options for applying ops. */
 export interface ApplyOpts {
   /** Typing-run coalescing: when true and the log is non-empty, the unit
    *  EXTENDS the last entry instead of starting a new one — the entry keeps
    *  its pre-run snapshots (`before` / `caretBefore`) and appends the ops to
    *  `ops`. The caller (the controller) tracks the last action kind and only
    *  sets this for typing-class actions; run boundaries are not derivable
-   *  from the op log. Any tree-changing op still clears the redo list (U3). */
+   *  from the op log. Any tree-changing op still clears the redo list. */
   readonly extendOpenUnit?: boolean;
 }
 
@@ -237,8 +234,8 @@ export function applyOp(state: EditingState, op: Op, opts: ApplyOpts = {}): Edit
  *  pre-unit snapshots. A unit of only `move` ops is pure movement — nothing
  *  is logged. `moveCaret` units log but keep the redo list (pinned semantics);
  *  tree-changing ops (insert/deleteAt/place) clear it. On error the state is
- *  unchanged and nothing is logged. With `extendOpenUnit` (U1) the unit merges
- *  into the last log entry instead of appending a new one. */
+ *  unchanged and nothing is logged. With `extendOpenUnit` the unit merges into
+ *  the last log entry instead of appending a new one. */
 export function applyOps(state: EditingState, ops: readonly Op[], opts: ApplyOpts = {}): EditingState {
   if (ops.length === 0) return state;
   const before = toJSON(state.root);
@@ -323,7 +320,7 @@ function applyMove(state: EditingState, op: MoveOp): EditingState {
 
 /** Walk back exactly one undo UNIT: restore the tree and caret snapshotted
  *  before the unit's first op. Undo on an empty log is a defined no-op —
- *  returns the state as-is (U4). */
+ *  returns the state as-is. */
 export function undo(state: EditingState): EditingState {
   if (state.log.length === 0) return state;
   const entry = state.log[state.log.length - 1];
@@ -370,17 +367,18 @@ function applyMutatingRaw<T extends InsertOp | DeleteAtOp | PlaceOp>(
   const before = toJSON(state.root);
   const env = cloneEnvelope(before);
   transform(env, op);
-  // Operand hard-rule backstop (2026-12-13): no op may produce an unfenced
-  // multi-node pow base / multiply operand — the same predicate the fromJSON
-  // boundary enforces on untrusted input. A violation is a typed rejection:
-  // the state is unchanged and nothing is logged (the controller treats it as
-  // a defined no-op), so no caret path can ever sneak the cheat shape in.
-  const operandViolation = unfencedOperandViolation(env.root, 'root');
-  if (operandViolation !== null) {
-    throw new EngineError('contract-rejected', `applyOps: the op would produce ${operandViolation}`);
+  // Pow-base backstop: no op may produce an unfenced multi-unit expr as a
+  // pow base or a valued unit as a base — the same predicate the fromJSON
+  // boundary enforces on untrusted input. A
+  // violation is a typed rejection: the state is unchanged and nothing is
+  // logged (the controller treats it as a defined no-op), so no caret path can
+  // ever sneak the unfenced shape in.
+  const baseViolation = powBaseViolation(env.root, 'root');
+  if (baseViolation !== null) {
+    throw new EngineError('contract-rejected', `applyOps: the op would produce ${baseViolation}`);
   }
   const root = fromJSON(env, state.vocabulary);
-  const caret = relocateCaret(state.caret, op, env, before);
+  const caret = relocateCaret(state.caret, op, before);
   if (!caretResolvesIn(env, caret)) {
     // unreachable: the relocation rules cover every removal/shift case
     throw new Error('engine invariant: caret normalization failed');
@@ -516,8 +514,8 @@ function deleteAtFrom(env: Envelope, op: DeleteAtOp): void {
       break;
     }
     default:
-      // 'fill' / 'replace*' are insert-only placements (arc session 3);
-      // untouched deleteAt semantics are pinned by the session-1 suite.
+      // 'fill' / 'replace*' are insert-only placements; deleteAt takes
+      // the root/slot/row positions only.
       throw new EngineError(
         'unknown-op',
         `deleteAt: position '${(at as { at: string }).at}' is insert-only`,
@@ -533,7 +531,7 @@ function placeInto(env: Envelope, op: PlaceOp): void {
   insertInto(env, { op: 'insert', node: op.node, at: op.at });
 }
 
-function requireSlotParent(env: Envelope, path: Path, slot: SlotName): NodeJson {
+export function requireSlotParent(env: Envelope, path: Path, slot: SlotName): NodeJson {
   const parent = nodeAt(env, path);
   if (parent === null || !hasSlot(parent, slot)) {
     throw new EngineError('unknown-position', `no node with slot '${slot}' at path [${path.join(',')}]`);
@@ -541,7 +539,7 @@ function requireSlotParent(env: Envelope, path: Path, slot: SlotName): NodeJson 
   return parent;
 }
 
-function requireRowParent(env: Envelope, path: Path): NodeJson {
+export function requireRowParent(env: Envelope, path: Path): NodeJson {
   const parent = nodeAt(env, path);
   if (parent === null || !isRowNode(parent)) {
     throw new EngineError('unknown-position', `no args row at path [${path.join(',')}]`);
@@ -553,25 +551,16 @@ function requireRowParent(env: Envelope, path: Path): NodeJson {
 
 /** True iff the caret's address enters the removed subtree through
  *  (…path, slot) — i.e. whatever it pointed at lived inside that subtree. */
-function enteredThrough(caret: Caret, path: Path, slot: SlotName): boolean {
-  const entry = entryPath(caret);
-  return (
-    entry.length >= path.length + 1 &&
-    entry.slice(0, path.length).every((step, i) => step === path[i]) &&
-    entry[path.length] === slot
-  );
-}
-
-/** The enteredThrough analog for an args cell: the caret's address passes
- *  strictly deeper than the row, entering through this index. A row caret
- *  ON the row itself does not enter any cell — seam indices are not owned
- *  by the cells they precede, so they survive replaces untouched. */
-function enteredThroughCell(caret: Caret, path: Path, index: number): boolean {
+/** Whether the caret's address passes strictly deeper than `path`, entering
+ *  through `step` — a slot name or an args-cell index. A row caret ON the row
+ *  itself enters no cell: seam indices are not owned by the cells they precede,
+ *  so they survive replaces untouched. */
+function enteredVia(caret: Caret, path: Path, step: Step): boolean {
   const entry = entryPath(caret);
   return (
     entry.length > path.length &&
-    entry.slice(0, path.length).every((step, i) => step === path[i]) &&
-    entry[path.length] === index
+    entry.slice(0, path.length).every((s, i) => s === path[i]) &&
+    entry[path.length] === step
   );
 }
 
@@ -651,7 +640,7 @@ function preservedTokenCaret(
  *                             or onto the inserted node when it has none.
  *                             Carets outside the replaced content survive
  *                             unchanged — a replace never shifts coordinates.
- * - place (rework 2a)       → the op's own explicit `to` (validated); the
+ * - place                  → the op's own explicit `to` (validated); the
  *                             typing policy computes it ("directly after
  *                             the inserted token").
  * - deleteAt at root        → the empty-formula caret.
@@ -662,13 +651,13 @@ function preservedTokenCaret(
  *                             position) for everything that lived inside the
  *                             removed arg; everything else shifts or survives.
  *
- * The final validity check happens in applyMutating — a relocation rule that
- * produced an unresolvable caret is an engine bug, not an accepted state.
+ * The final validity check happens in applyMutatingRaw — a relocation rule
+ * that produced an unresolvable caret is an engine bug, not an accepted
+ * state.
  */
 function relocateCaret(
   caretBefore: Caret,
   op: InsertOp | DeleteAtOp | PlaceOp,
-  env: Envelope,
   before: Envelope,
 ): Caret {
   if (op.op === 'place') {
@@ -687,7 +676,7 @@ function relocateCaret(
           (caretBefore.kind === 'node' && samePath(caretBefore.path, at.path));
         return wasThere ? { kind: 'node', path: [...at.path, at.slot] } : caretBefore;
       }
-      return enteredThrough(caretBefore, at.path, at.slot)
+      return enteredVia(caretBefore, at.path, at.slot)
         ? { kind: 'slot', path: at.path, slot: at.slot }
         : caretBefore;
     }
@@ -713,9 +702,9 @@ function relocateCaret(
         at.at === 'replaceRoot' ? [] : at.at === 'replaceSlot' ? [...at.path, at.slot] : [...at.path, at.index];
       const entered =
         at.at === 'replaceCell'
-          ? enteredThroughCell(caretBefore, at.path, at.index)
+          ? enteredVia(caretBefore, at.path, at.index)
           : at.at === 'replaceSlot'
-            ? enteredThrough(caretBefore, at.path, at.slot)
+            ? enteredVia(caretBefore, at.path, at.slot)
             : true; // replaceRoot always dives into the inserted subtree
       return (
         preservedTokenCaret(caretBefore, contentPath, op, before) ??

@@ -21,7 +21,7 @@
   // carry a "flagged" pill, no record/stop needed.
   // Clicking a step or a flag row loads the recorded state at that point INTO
   // THE EDITOR (per-channel walk-up via resolveAt); while an old step (seq <
-  // HEAD) or an imported flag is shown, the editor is INPUT-LOCKED (a
+  // HEAD) is shown, the editor is INPUT-LOCKED (a
   // document-capture guard swallows every key/click/composition event aimed
   // at the editor — nothing applied, nothing logged). Jump-to-HEAD (or
   // clicking the viewed step again) restores the HEAD snapshot + caret into
@@ -41,14 +41,13 @@
   import { toMathML, type Envelope } from '../src/ast/index.js';
   import { EditorController } from '../src/editor/index.js';
   import { caretResolvesIn, envelopeOf, setNoopClassifier, type Caret, type EditingState, type NoopEvent } from '../src/engine/index.js';
-  import { CATEGORIES, CASES, type CatalogCase } from './cases.js';
+  import { CATEGORIES, CASES, demoVocabulary, type CatalogCase } from './cases.js';
   import { Recorder } from './recorder.js';
   import {
     deriveMechanicalNoop,
     inputSummary,
     resolveAt,
     type Flag,
-    type StoredRecording,
     type TestEntry,
   } from './logger-core.js';
 
@@ -57,8 +56,13 @@
   let recorder: Recorder | null = null;
   let activeId: string | null = $state(null);
   /** Demo contextual vocabulary (defined names) — drives the variable pills
-   *  in the suggestion band/box and the green glyph classification. */
-  const DEMO_CONTEXTUAL = { names: ['Length', 'mmyVariable', 'x_max'] };
+   *  in the suggestion band/box and the green glyph classification. The names
+   *  are the ones the catalog's engineering formulas use. */
+  const DEMO_CONTEXTUAL = { names: ['U2', 'uC', 'tau', 'sigma', 'XL', 'XC'] };
+  /** Static vocabulary: stock units + the host compound units the engineering
+   *  cases use. The unit gate reads the vocabulary it is handed, so the host
+   *  names must be listed here. */
+  const DEMO_VOCAB = demoVocabulary();
   /** Compact live line (kept from the old readouts, now inside the logger header). */
   let caretText = $state('—');
   let rejectionText = $state('—');
@@ -81,26 +85,23 @@
    *  account for the reversed order. */
   let sesEntries: TestEntry[] = $state([]);
   let flags: Flag[] = $state([]);
-  let importedFlags: { recording: StoredRecording; flag: Flag }[] = $state([]);
   /** The recorded state currently shown IN the editor (view-only): one session
-   *  step, or one imported recording's flag. null = the editor is live at HEAD.
+   *  step. null = the editor is live at HEAD.
    *  `old` is decided AT CLICK TIME (seq < HEAD then) — the HEAD moves as new
    *  entries land, so the lock must NOT be recomputed against the moving HEAD
    *  (otherwise one input after jump-to-HEAD would re-lock the editor). */
-  type Viewing = { source: 'session'; seq: number; old: boolean } | { source: 'imported'; id: string };
-  let viewing: Viewing | null = $state(null);
+  let viewing: { seq: number; old: boolean } | null = $state(null);
   /** The step row flash-highlighted by the last flag-row click. */
   let flagTargetSeq: number | null = $state(null);
   let loggerCol: HTMLElement | undefined = $state();
-  const viewingSessionSeq = $derived(viewing !== null && viewing.source === 'session' ? viewing.seq : null);
-  const viewingImportedId = $derived(viewing !== null && viewing.source === 'imported' ? viewing.id : null);
+  const viewingSeq = $derived(viewing?.seq ?? null);
   /** Seqs of the session flags — the step list marks those rows "flagged". */
   const flagSeqs = $derived(new Set(flags.map((f) => f.seq)));
-  /** While an OLD step (old at click time) or an imported flag is shown in the
-   *  editor, the editor is input-locked — a view of a recorded state, not the
-   *  live formula. Viewing HEAD is live — no lock, and it stays unlocked as new
-   *  entries arrive. */
-  const inspectingNow = $derived(viewing !== null && (viewing.source === 'imported' || viewing.old));
+  /** While an OLD step (old at click time) is shown in the editor, the editor
+   *  is input-locked — a view of a recorded state, not the live formula.
+   *  Viewing HEAD is live — no lock, and it stays unlocked as new entries
+   *  arrive. */
+  const inspectingNow = $derived(viewing !== null && viewing.old);
   /** Cleanup for the document-level flag-chord listener (set in onMount, dev). */
   let removeFlagChord: (() => void) | null = null;
   /** Cleanup for the document-level input-lock guard (set in onMount). */
@@ -121,19 +122,18 @@
     const src = rawEntries();
     if (src.length < sesEntries.length) {
       sesEntries.length = 0; // session replaced
-      if (viewing !== null && viewing.source === 'session') viewing = null;
+      viewing = null;
     }
     // prepend the not-yet-synced tail (src[have..n-1]) newest-first: unshift
     // ASCENDING so the newest of the batch ends up at the front (descending
     // unshifts invert the batch's order when 2+ entries land at once)
     const have = sesEntries.length;
     for (let i = have; i < src.length; i += 1) sesEntries.unshift(src[i]);
-    if (viewing !== null && viewing.source === 'session') {
+    if (viewing !== null) {
       if (viewing.seq >= sesEntries.length) viewing = null; // session replaced
       else if (!viewing.old) viewing = { ...viewing, seq: sesEntries.length - 1 }; // live view follows HEAD
     }
     flags = recorder.listFlags().slice().reverse();
-    importedFlags = recorder.listImported().slice().reverse();
   }
 
   /** Citable caret readout: kind + position path (+ slot / row index / token offset). */
@@ -187,6 +187,7 @@
     caseContainer.replaceChildren();
     controller = new EditorController(caseContainer, {
       envelope,
+      vocabulary: DEMO_VOCAB,
       contextual: DEMO_CONTEXTUAL,
       onStateChange: refresh,
       staticCaret, // view-only state: static red caret even while the editor is unfocused
@@ -224,13 +225,13 @@
    *  (view-only); HEAD keeps the live editor. Clicking the viewed step again
    *  jumps back to HEAD. Nothing is logged — a view-only click appends no step. */
   function onEntryClick(seq: number): void {
-    if (viewing?.source === 'session' && viewing.seq === seq) {
+    if (viewing?.seq === seq) {
       onJumpHead();
       return;
     }
     const wasInspecting = inspectingNow;
     const old = seq < sesEntries.length - 1;
-    viewing = { source: 'session', seq, old };
+    viewing = { seq, old };
     flagTargetSeq = null;
     // restore on old steps (view-only, static caret) AND on a HEAD click while
     // inspecting — otherwise the editor stays stuck on the previously viewed
@@ -252,7 +253,7 @@
       const res = resolveAt(rawEntries(), head);
       restoreEditor(res.ast as Envelope, res.caret as Caret);
     }
-    viewing = { source: 'session', seq: head, old: false };
+    viewing = { seq: head, old: false };
     flagTargetSeq = null;
     caseContainer?.focus();
   }
@@ -262,7 +263,7 @@
   /** The manual flag button — same as the Ctrl+Alt+F chord, for mouse users:
    *  flags the step currently being viewed (HEAD when none). */
   function onFlagNow(): void {
-    recorder?.flag(undefined, viewing?.source === 'session' ? viewing.seq : undefined);
+    recorder?.flag(undefined, viewing?.seq);
     refreshPanel();
   }
 
@@ -271,7 +272,7 @@
   function onFlagClick(f: Flag): void {
     const wasInspecting = inspectingNow;
     const old = f.seq < sesEntries.length - 1;
-    viewing = { source: 'session', seq: f.seq, old };
+    viewing = { seq: f.seq, old };
     flagTargetSeq = f.seq;
     // a flag at HEAD clicked while inspecting restores live HEAD (same rule as onEntryClick)
     if (old || wasInspecting) {
@@ -283,45 +284,14 @@
     caseContainer?.focus();
   }
 
-  /** Imported-flag-row click: load the imported recording's state at the flag
-   *  into the editor (always locked — it is not the live session). */
-  function onImportedClick(imp: { recording: StoredRecording; flag: Flag }): void {
-    viewing = { source: 'imported', id: imp.flag.id };
-    flagTargetSeq = null;
-    try {
-      const res = resolveAt(imp.recording.entries, imp.flag.seq);
-      restoreEditor(res.ast as Envelope, res.caret as Caret, true);
-    } catch {
-      // unresolvable import (not a full baseline) — the editor stays as is, still locked
-    }
-    caseContainer?.focus();
-  }
-
   /** Remove a session flag (tombstone re-sent to the sink). */
   function onFlagRemove(id: string): void {
     recorder?.deleteFlag(id);
     refreshPanel();
   }
 
-  /** Remove an imported row — if it was being viewed, go back to live HEAD. */
-  function onImportedRemove(id: string): void {
-    recorder?.removeImported(id);
-    if (viewing?.source === 'imported' && viewing.id === id) onJumpHead();
-    refreshPanel();
-  }
-
   function onFlagComment(id: string, text: string): void {
     recorder?.setFlagComment(id, text);
-    refreshPanel();
-  }
-
-  /** Import an old exported bug/cluster file — it lands as pre-flagged rows. */
-  async function onImportLog(ev: Event): Promise<void> {
-    const input = ev.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    input.value = ''; // reset so the same file can be imported again
-    if (file === undefined || recorder === null) return;
-    recorder.importLogFile(await file.text());
     refreshPanel();
   }
 
@@ -331,10 +301,21 @@
     return e === undefined ? '?' : inputSummary(e.input);
   };
 
+  /** Leaving the logger chrome releases a held caret — unless focus stays
+   *  inside the panel or returns to the editor, whose own focus handler
+   *  supersedes the hold. */
+  function onLoggerFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget;
+    if (next instanceof Node && loggerCol != null && loggerCol.contains(next)) return;
+    if (next === caseContainer) return;
+    controller?.holdCaret(false);
+  }
+
   onMount(() => {
     if (!caseContainer) return;
     controller = new EditorController(caseContainer, {
-      envelope: { v: 1, root: null },
+      envelope: { v: 2, root: null },
+      vocabulary: DEMO_VOCAB,
       contextual: DEMO_CONTEXTUAL,
       onStateChange: refresh,
     });
@@ -354,16 +335,22 @@
       // View-only clicks must not append steps to the session.
       setTimeout(() => {
         if (inspectingNow) return;
-        const active = container.ownerDocument.activeElement;
-        if (active instanceof Node && loggerCol !== undefined && loggerCol.contains(active)) return;
         const ctl = controller;
         if (!ctl) return;
+        const active = container.ownerDocument.activeElement;
+        if (active instanceof Node && loggerCol != null && loggerCol.contains(active)) {
+          // Focus moved into the logger chrome: still no commit — and the caret
+          // keeps painting (ordinary blink) so the formula stays locatable while
+          // a flag comment is typed.
+          ctl.holdCaret(true);
+          return;
+        }
         const committed = ctl.commit();
         recorder?.recordCommit(); // replay anchor: full snapshot after every commit
         const caret = ctl.getState().caret; // blur must not move the caret
         ctl.destroy();
         container.replaceChildren();
-        controller = new EditorController(container, { envelope: committed, contextual: DEMO_CONTEXTUAL, onStateChange: refresh });
+        controller = new EditorController(container, { envelope: committed, vocabulary: DEMO_VOCAB, contextual: DEMO_CONTEXTUAL, onStateChange: refresh });
         if (caretResolvesIn(committed, caret)) controller.placeCaret(caret); // resume where the caret was
         refresh(controller.getState());
       }, 0);
@@ -393,7 +380,7 @@
         ev.stopImmediatePropagation();
         // flag the step currently being viewed — an old step can be flagged
         // after the fact; HEAD when nothing is viewed
-        recorder?.flag(undefined, viewing?.source === 'session' ? viewing.seq : undefined);
+        recorder?.flag(undefined, viewing?.seq);
       };
       document.addEventListener('keydown', onFlagChord, true);
       removeFlagChord = () => document.removeEventListener('keydown', onFlagChord, true);
@@ -412,8 +399,8 @@
         noopPillTimer = null;
       }, 2000);
     });
-    // Step-inspector input lock (dogfood loop v2): while an OLD step (seq <
-    // HEAD) or an imported flag is being viewed in the editor, every input
+    // Step-inspector input lock: while an OLD step (seq < HEAD) is being
+    // viewed in the editor, every input
     // event aimed at the editor is swallowed at DOCUMENT capture — ahead of
     // the recorder's container capture listener and the controller's
     // at-target handlers — so nothing is applied and nothing is logged.
@@ -464,8 +451,8 @@
         session: every key, click, and case load lands as one step in the step list — click a step (or a flag in
         the inbox above it) to load that recorded state into the editor, view-only; “jump to HEAD” returns to the
         live state with the caret in place. Ctrl+Alt+F flags the step you are viewing into the flag inbox.
-        The step list is the live browser session; the durable log is the weekly JSONL in <code>testlog/</code>
-        on the dev server (import an old file via “import log”).
+        The step list is the live browser session; what reaches the dev server is one INCIDENT per flag — the
+        flagged window in <code>testlog/</code>, never the keystroke stream.
       </p>
     </details>
   </div>
@@ -484,7 +471,7 @@
                 title={inspectingNow ? 'viewing a recorded state — jump to HEAD first' : undefined}
                 onclick={() => loadCase(c)}
               >
-                {c.id} — {c.label}
+                <span class="cid">{c.id}</span> {c.label}
               </button>
             </li>
           {/each}
@@ -496,7 +483,7 @@
 
 <div class="stage">
   <div class="editor-col">
-    <div class="label">case editor — loads the active case’s seed; re-click the active case to reset; free typing by default</div>
+    <div class="label">case editor — click a case to load it, click it again to reset, or just type</div>
     <div id="case-editor" bind:this={caseContainer} class="integral-editor" class:input-locked={inspectingNow} tabindex="0" role="textbox" aria-label="case editor"></div>
     {#if activeCase?.keys !== undefined}
       <button type="button" data-run-keys disabled={inspectingNow} onclick={() => activeCase && typeKeys(activeCase)}>
@@ -505,8 +492,8 @@
     {/if}
     {#if activeCase}
       <div class="note">
-        <strong>{activeCase.id}</strong> — {activeCase.stress}
-        <span class="rules">rules: {activeCase.rules.join(', ')}</span>
+        <strong>{activeCase.id}</strong> — {activeCase.label}
+        <span class="rules">{activeCase.stress}</span>
       </div>
     {/if}
     <div class="readouts">
@@ -520,10 +507,10 @@
       </div>
     </div>
   </div>
-  <div class="logger-col" bind:this={loggerCol}>
+  <div class="logger-col" bind:this={loggerCol} onfocusout={onLoggerFocusOut}>
     <div class="live-line">
       <span class="caret-readout" data-caret>caret {caretText}</span>
-      <span class="rejection-readout" data-rejection>rejection {rejectionText}</span>
+      <span class="rejection-readout" class:ok={rejectionText === '—'} data-rejection>rejection {rejectionText}</span>
       {#if noopPill !== null}
         <span class="noop-pill {noopPill.cls}" data-noop-pill>noop {noopPill.cls}{#if noopPill.rule} {noopPill.rule}{/if}</span>
       {/if}
@@ -531,26 +518,22 @@
     {#if sesEntries.length > 0}
       <div class="flag-inbox" data-flag-inbox>
         <div class="flag-head">
-          <span class="label rec-label">flag inbox ({flags.length + importedFlags.length}) — Ctrl+Alt+F flags the step you’re viewing</span>
+          <span class="label rec-label">flags ({flags.length}) — Ctrl+Alt+F marks the step you are viewing</span>
           <button type="button" data-flag-now onclick={onFlagNow}>flag now</button>
-          <label class="import-label">
-            import log
-            <input type="file" data-import-log accept=".json,application/json" onchange={onImportLog} />
-          </label>
         </div>
         <ul class="flags">
           {#each flags as f (f.id)}
             <li
               data-flag-id={f.id}
               data-flag-open={f.id}
-              class:viewing={viewingSessionSeq === f.seq}
+              class:viewing={viewingSeq === f.seq}
               role="button"
               tabindex="0"
               onclick={(ev) => { if ((ev.target as HTMLElement).closest('textarea, .flag-remove') !== null) return; onFlagClick(f); }}
               onkeydown={(ev) => { if ((ev.target as HTMLElement).closest('textarea, .flag-remove') !== null) return; if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onFlagClick(f); } }}
             >
               <div class="flag-left">
-                <span class="flag-label">#{f.seq} {flagInputSummary(f)}</span>
+                <span class="flag-label"><span class="seq">#{f.seq}</span>{flagInputSummary(f)}</span>
                 <button
                   type="button"
                   class="flag-remove"
@@ -568,33 +551,12 @@
               ></textarea>
             </li>
           {/each}
-          {#each importedFlags as imp (imp.flag.id)}
-            <li
-              data-imported-id={imp.flag.id}
-              data-imported-open={imp.flag.id}
-              class:viewing={viewingImportedId === imp.flag.id}
-              role="button"
-              tabindex="0"
-              onclick={(ev) => { if ((ev.target as HTMLElement).closest('.flag-remove') !== null) return; onImportedClick(imp); }}
-              onkeydown={(ev) => { if ((ev.target as HTMLElement).closest('.flag-remove') !== null) return; if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onImportedClick(imp); } }}
-            >
-              <div class="flag-left">
-                <span class="flag-label imported">imported {imp.flag.title ?? imp.recording.id} — #{imp.flag.seq} of {imp.recording.entries.length}</span>
-                <button
-                  type="button"
-                  class="flag-remove"
-                  data-imported-remove={imp.flag.id}
-                  onclick={(ev) => { ev.stopPropagation(); onImportedRemove(imp.flag.id); }}
-                >remove</button>
-              </div>
-            </li>
-          {/each}
         </ul>
       </div>
     {/if}
     {#if sesEntries.length > 0}
       <div class="label entries-label">
-        session steps ({sesEntries.length}, newest on top — click one to view its state in the editor)
+        steps ({sesEntries.length}) — newest on top, click one to view it
         {#if inspectingNow}
           <span class="lock-note" data-input-lock>viewing a recorded state — input locked</span>
           <button type="button" class="jump-head" data-jump-head onclick={onJumpHead}>jump to HEAD</button>
@@ -604,10 +566,10 @@
         {#each sesEntries as e (e.seq)}
           <li>
             <button type="button" class="entry" data-entry-seq={e.seq}
-              class:viewing={viewingSessionSeq === e.seq}
+              class:viewing={viewingSeq === e.seq}
               class:flag-target={flagTargetSeq === e.seq}
               onclick={() => onEntryClick(e.seq)}>
-              #{e.seq} {inputSummary(e.input)}
+              <span class="seq">#{e.seq}</span> {inputSummary(e.input)}
               {#if flagSeqs.has(e.seq)}<span class="flagged" data-flagged={e.seq}>flagged</span>{/if}
               {#if e.rejection}<span class="rej">rejected</span>{/if}
               {#if e.noop}<span class="noop eng">noop {e.noop.cls}{#if e.noop.rule} {e.noop.rule}{/if}</span>{/if}

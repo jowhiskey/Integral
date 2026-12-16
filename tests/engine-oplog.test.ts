@@ -2,11 +2,12 @@
 // serializeOpLog replays each undo unit op-by-op from the unit's own pre-unit
 // snapshot and pairs every op with a compact reverse step (RevOp), so
 // invert(op) restores the pre-op envelope AND caret from the log alone.
-// Pins: format v1, plain JSON data, per-op invertibility across the whole op
-// vocabulary (incl. the null-cell splice and the occupied replaces the
-// forward deleteAt cannot invert), a mixed-unit walk-back, a full walk-back
-// to the session's initial envelope, forward replay round-trip, the fromJSON
-// gate on applyRevOp, and pure movement never entering the log.
+// Pins: format v2 (2026-12-15 expr-node cutover), plain JSON data, per-op
+// invertibility across the whole op vocabulary (incl. the null-cell splice
+// and the occupied replaces the forward deleteAt cannot invert), a mixed-unit
+// walk-back, a full walk-back to the session's initial envelope, forward
+// replay round-trip, the fromJSON gate on applyRevOp, and pure movement never
+// entering the log.
 
 import { describe, expect, it } from 'vitest';
 
@@ -24,12 +25,17 @@ import {
   type Caret,
   type EditingState,
   type Envelope,
+  type ExprGlyph,
+  type NodeJson,
   type Op,
 } from '../src/engine/index.js';
 
 const j = (x: unknown): string => JSON.stringify(x);
 const num = (value: number) => ({ type: 'num', value }) as const;
 const sym = (name: string) => ({ type: 'sym', name }) as const;
+const glyph = (g: ExprGlyph): NodeJson => ({ type: 'glyph', glyph: g });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
+const fn = (name: string, args: (NodeJson | null)[]): NodeJson => ({ type: 'fn', name, args });
 
 /** Apply one op as its own undo unit and pin the inversion of exactly that
  *  op: applyRevOp on the post-op envelope with the serialized rev restores
@@ -48,10 +54,10 @@ function step(s: EditingState, op: Op): EditingState {
   return next;
 }
 
-describe('op log v1 — serialization shape and plain-data pins', () => {
-  it('a fresh session serializes to an empty v1 log', () => {
+describe('op log v2 — serialization shape and plain-data pins', () => {
+  it('a fresh session serializes to an empty v2 log', () => {
     const log = serializeOpLog(initSession());
-    expect(log.v).toBe(1);
+    expect(log.v).toBe(2);
     expect(log.entries).toEqual([]);
   });
 
@@ -60,12 +66,12 @@ describe('op log v1 — serialization shape and plain-data pins', () => {
     s = applyOp(s, { op: 'insert', node: num(5), at: { at: 'root' } });
     s = applyOp(s, {
       op: 'insert',
-      node: { type: 'op', op: 'multiply', args: [num(2), null], implicit: true },
+      node: expr(num(2), glyph('*'), num(3)),
       at: { at: 'replaceRoot' },
     });
     s = applyOp(s, { op: 'moveCaret', to: { kind: 'row', path: [], index: 1 } });
     const log = serializeOpLog(s);
-    expect(log.v).toBe(1);
+    expect(log.v).toBe(2);
     expect(JSON.parse(JSON.stringify(log))).toEqual(log);
     expect(log.entries.length).toBe(s.log.length);
     for (let i = 0; i < s.log.length; i++) {
@@ -76,7 +82,7 @@ describe('op log v1 — serialization shape and plain-data pins', () => {
   });
 
   it('pure movement never enters the log (move-only units are not serialized)', () => {
-    let s = initSession({ v: 1, root: { type: 'op', op: 'add', args: [num(5), num(3)] } });
+    let s = initSession({ v: 2, root: expr(num(5), glyph('+'), num(3)) });
     const moved = applyOp(s, { op: 'move', dir: 'left' });
     expect(moved.log).toBe(s.log);
     expect(serializeOpLog(moved)).toEqual(serializeOpLog(s));
@@ -85,7 +91,7 @@ describe('op log v1 — serialization shape and plain-data pins', () => {
 
 describe('revOfOp — the reverse step derived from the pre-op state', () => {
   it('replace carries the displaced occupant, deleteAt the removed node, movement only a caret', () => {
-    const pre: Envelope = { v: 1, root: { type: 'frac', num: num(1), den: num(2) } };
+    const pre: Envelope = { v: 2, root: { type: 'frac', num: num(1), den: num(2) } };
     const caret: Caret = { kind: 'node', path: [] };
     expect(revOfOp({ op: 'insert', node: sym('x'), at: { at: 'replaceSlot', path: [], slot: 'num' } }, pre, caret)).toEqual({
       rev: 'revReplace',
@@ -117,9 +123,9 @@ describe('per-op invertibility across the op vocabulary', () => {
     s = step(s, { op: 'insert', node: num(2), at: { at: 'slot', path: [], slot: 'den' } });
     s = step(s, { op: 'deleteAt', at: { at: 'slot', path: [], slot: 'den' } }); // deleteAt on a slot
     s = step(s, { op: 'insert', node: sym('x'), at: { at: 'replaceSlot', path: [], slot: 'num' } }); // occupied replace on a slot
-    s = step(s, { op: 'insert', node: { type: 'group', parens: 'always', child: null }, at: { at: 'replaceRoot' } }); // replaceRoot
-    s = step(s, { op: 'place', node: num(8), at: { at: 'slot', path: [], slot: 'child' }, to: { kind: 'node', path: ['child'] } }); // place
-    s = step(s, { op: 'insert', node: { type: 'op', op: 'add', args: [null] }, at: { at: 'replaceRoot' } }); // swap the root for a row with a pending cell
+    s = step(s, { op: 'insert', node: { type: 'frac', num: num(1), den: null }, at: { at: 'replaceRoot' } }); // replaceRoot
+    s = step(s, { op: 'place', node: num(8), at: { at: 'slot', path: [], slot: 'den' }, to: { kind: 'node', path: ['den'] } }); // place
+    s = step(s, { op: 'insert', node: fn('f', [null]), at: { at: 'replaceRoot' } }); // swap the root for an fn row with a pending cell
     s = step(s, { op: 'insert', node: num(5), at: { at: 'fill', path: [], index: 0 } }); // fill the null cell
     s = step(s, { op: 'insert', node: num(3), at: { at: 'row', path: [], index: 1 } }); // row splice
     s = step(s, { op: 'deleteAt', at: { at: 'row', path: [], index: 0 } }); // deleteAt on a row cell
@@ -132,7 +138,7 @@ describe('per-op invertibility across the op vocabulary', () => {
 
   it('the null-cell splice inverts via revDelete where the forward deleteAt rejects', () => {
     let s = initSession();
-    s = applyOp(s, { op: 'insert', node: { type: 'op', op: 'add', args: [num(5)] }, at: { at: 'root' } });
+    s = applyOp(s, { op: 'insert', node: fn('f', [num(5)]), at: { at: 'root' } });
     s = applyOp(s, { op: 'insert', node: null, at: { at: 'row', path: [], index: 1 } }); // args [5, null]
     const log = serializeOpLog(s);
     const entry = log.entries[log.entries.length - 1];
@@ -144,11 +150,11 @@ describe('per-op invertibility across the op vocabulary', () => {
   });
 
   it('a mixed unit (move + insert) carries a revCaret for the move; walking the unit back op-by-op restores the pre-unit state', () => {
-    const SEED: Envelope = { v: 1, root: { type: 'op', op: 'add', args: [num(5), num(3)] } };
+    const SEED: Envelope = { v: 2, root: expr(num(5), glyph('+'), num(3)) };
     const s = initSession(SEED);
     const mixed = applyOps(s, [
       { op: 'move', dir: 'left' },
-      { op: 'insert', node: sym('z'), at: { at: 'row', path: [], index: 1 } },
+      { op: 'insert', node: sym('z'), at: { at: 'row', path: [], index: 2 } },
     ]);
     expect(mixed.log.length).toBe(s.log.length + 1);
     const log = serializeOpLog(mixed);
@@ -169,7 +175,9 @@ describe('per-op invertibility across the op vocabulary', () => {
 });
 
 describe('whole-log walks', () => {
-  const SEED: Envelope = { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b')] } };
+  // an fn row: fn args are the one row kind that still carries pending null
+  // cells (expr cells are never null), so the null-cell splice below is legal
+  const SEED: Envelope = { v: 2, root: fn('sin', [sym('a'), sym('b')]) };
 
   function built(): EditingState {
     let s = initSession(SEED);
@@ -187,7 +195,7 @@ describe('whole-log walks', () => {
   it('a full walk-back over the serialized log lands on the session’s initial envelope, entry by entry', () => {
     const s = built();
     const log = serializeOpLog(s);
-    expect(log.v).toBe(1);
+    expect(log.v).toBe(2);
     expect(log.entries.length).toBe(5);
     expect(j(log.entries[0].before)).toBe(j(SEED)); // the first unit's snapshot IS the session-initial envelope
     let env = envelopeOf(s);
@@ -225,7 +233,7 @@ describe('whole-log walks', () => {
 describe('applyRevOp guards', () => {
   it('gates its result through the contract boundary (typed error on a garbage rev payload)', () => {
     expect(() =>
-      applyRevOp({ v: 1, root: null }, {
+      applyRevOp({ v: 2, root: null }, {
         rev: 'revInsert',
         at: { at: 'root' },
         node: { type: 'bogus' } as never,
@@ -235,10 +243,10 @@ describe('applyRevOp guards', () => {
   });
 
   it('revCaret touches no tree (the envelope comes back as-is); a replace position under revDelete is a typed mismatch', () => {
-    const env: Envelope = { v: 1, root: null };
+    const env: Envelope = { v: 2, root: null };
     expect(applyRevOp(env, { rev: 'revCaret', caret: { kind: 'empty' } })).toBe(env);
     expect(() =>
-      applyRevOp({ v: 1, root: num(5) }, {
+      applyRevOp({ v: 2, root: num(5) }, {
         rev: 'revDelete',
         at: { at: 'replaceRoot' } as never,
         caret: { kind: 'node', path: [] },

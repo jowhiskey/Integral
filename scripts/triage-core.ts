@@ -18,8 +18,8 @@
 // decideBackspace+applyOps / decideDelete+applyOps / undo / redo /
 // insertSubscript), carrying the small controller-transient state the key path
 // owns (pending dead-^, the D5 highlight arm, the typing-run marker, the V2
-// vertical memory). Anchor entries (session-open / record-start / commit /
-// case-load — full snapshots) re-seed the replayed state verbatim from the
+// vertical memory). Anchor entries (session-open / commit / case-load — full
+// snapshots) re-seed the replayed state verbatim from the
 // record, so controller effects outside this model (suggest box, settle on
 // click) never poison the window: the next anchor re-syncs. After every step
 // the replayed (ast, caret) is compared with the recorded resolveAt state —
@@ -54,43 +54,47 @@ import { charFromCode, classifyKey, deadComposedBase, deadCompositionBase, isTyp
 import { applyVerticalKey, wipeSideways, type VerticalMemory } from '../src/editor/vertical-memory.js';
 import {
   deriveMechanicalNoop,
+  isAnchorInput,
   resolveAt,
   sliceWindow,
   type Flag,
+  type Incident,
   type InputEvent,
   type LogBatch,
   type ResolvedState,
   type TestEntry,
 } from '../demo/logger-core.js';
 
-// ——— sessions from sink batches ———
+// ——— sessions from the sink's incidents ———
 
-/** One triage session: the entries of one continuous session (deduped by seq,
-// in seq order) plus its flags (deduped by id, last write wins — the sink is
-// append-only and flag edits/deletes are re-sent; a `deleted` tombstone wins
-// and the flag is dropped). */
+/** One triage session: the entries of one INCIDENT (dense local seqs, entry 0
+// the seed anchor's full snapshot) plus its one flag. The sink stores a
+// self-contained incident per flag, never the keystroke stream, so an incident
+// IS the unit of triage. */
 export interface TriageSession {
   readonly id: string;
   readonly entries: TestEntry[];
   readonly flags: Flag[];
 }
 
-export function sessionsFromBatches(batches: readonly LogBatch[]): TriageSession[] {
-  const byId = new Map<string, { entries: Map<number, TestEntry>; flags: Map<string, Flag> }>();
+/** Group the sink's incidents into triage sessions. Deduped by flag id, last
+ *  write wins (the store is append-only; a comment edit re-sends the incident
+ *  with its now-grown window). A flag deleted after the fact arrives as a
+ *  tombstone without an incident — its incident is dropped. */
+export function sessionsFromIncidents(batches: readonly LogBatch[]): TriageSession[] {
+  const byFlag = new Map<string, { sessionId: string; incident: Incident }>();
+  const deleted = new Set<string>();
   for (const b of batches) {
-    let s = byId.get(b.sessionId);
-    if (s === undefined) {
-      s = { entries: new Map(), flags: new Map() };
-      byId.set(b.sessionId, s);
-    }
-    for (const e of b.entries) s.entries.set(e.seq, e);
-    for (const f of b.flags) s.flags.set(f.id, f);
+    for (const incident of b.incidents) byFlag.set(incident.flag.id, { sessionId: b.sessionId, incident });
+    for (const f of b.flags) if (f.deleted === true) deleted.add(f.id);
   }
-  return [...byId.entries()].map(([id, s]) => ({
-    id,
-    entries: [...s.entries.values()].sort((a, b) => a.seq - b.seq),
-    flags: [...s.flags.values()].filter((f) => f.deleted !== true).sort((a, b) => a.seq - b.seq || (a.createdAt < b.createdAt ? -1 : 1)),
-  }));
+  return [...byFlag.entries()]
+    .filter(([flagId]) => !deleted.has(flagId))
+    .map(([flagId, { sessionId, incident }]) => ({
+      id: `${sessionId}#${flagId}`,
+      entries: incident.entries,
+      flags: [incident.flag],
+    }));
 }
 
 /** A session is honestly replayable: its entries are DENSE (entries[i].seq ===
@@ -199,10 +203,6 @@ export function signatureOf(session: TriageSession, flag: Flag): Signature {
 }
 
 // ——— mechanical replay ———
-
-/** Input kinds that carry a full snapshot and re-seed the replay (anchors). */
-const ANCHOR_KINDS: ReadonlySet<string> = new Set(['session-open', 'record-start', 'commit', 'case-load']);
-export const isAnchorInput = (input: InputEvent): boolean => ANCHOR_KINDS.has(input.kind);
 
 /** The replay carry: the engine state plus the controller-transient key-path
 // state the replayer models (pending dead-^, D5 highlight arm, typing-run
@@ -481,7 +481,7 @@ export function replaySeqs(
 /** Replay a flag's incident window; the verdict is the match at the flag seq. */
 export function replayWindow(session: TriageSession, flag: Flag): ReplayResult {
   const entries = session.entries;
-  const w = sliceWindow(entries.length, flag);
+  const w = sliceWindow(entries.length, flag.seq);
   if (w === null) {
     return { from: 0, to: entries.length - 1, seedSeq: 0, steps: [], flagMatch: false, firstMismatchSeq: null };
   }
@@ -512,7 +512,7 @@ export function replayWindow(session: TriageSession, flag: Flag): ReplayResult {
 // step) while the flagged step still reproduces. Returns the kept seqs. */
 export function ddminShrink(session: TriageSession, flag: Flag, result: ReplayResult): { kept: number[]; seedSeq: number; windowFrom: number; windowTo: number } {
   const entries = session.entries;
-  const w = sliceWindow(entries.length, flag);
+  const w = sliceWindow(entries.length, flag.seq);
   const seedSeq = result.seedSeq;
   if (w === null) return { kept: [], seedSeq, windowFrom: 0, windowTo: entries.length - 1 };
   const universe: number[] = [];
@@ -596,11 +596,11 @@ export interface TriageBucket {
 
 export interface TriageArtifact {
   readonly format: 'integral-triage';
-  readonly version: 1;
+  readonly version: 2;
   readonly generatedAt: string;
   readonly source: {
     readonly files: readonly string[];
-    readonly sessions: number;
+    readonly incidents: number;
     readonly entries: number;
     readonly flags: number;
   };
@@ -636,7 +636,7 @@ export function triageSessions(
           sessionId: session.id,
           flagId: flag.id,
           seq: flag.seq,
-          reason: sliceWindow(session.entries.length, flag) === null ? 'flag-seq-outside-log' : 'replay-mismatch',
+          reason: sliceWindow(session.entries.length, flag.seq) === null ? 'flag-seq-outside-log' : 'replay-mismatch',
           ...(result.firstMismatchSeq !== null ? { firstMismatchSeq: result.firstMismatchSeq } : {}),
         });
         continue;
@@ -695,11 +695,11 @@ export function triageSessions(
     });
   return {
     format: 'integral-triage',
-    version: 1,
+    version: 2,
     generatedAt: now().toISOString(),
     source: {
       files: opts.files ?? [],
-      sessions: sessions.length,
+      incidents: sessions.length,
       entries: entryCount,
       flags: flagCount,
     },

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 // EditorController.getOpLog(): the versioned host-facing op-log serialization
-// on the live controller — format v1, mirroring the runtime undo stack (undo
-// pops entries, redo re-logs them, reset clears the log), and walkable back
-// op-by-op from getEnvelope() plus the log alone.
+// on the live controller — format v2 (2026-12-15 cutover), mirroring the
+// runtime undo stack (undo pops entries, redo re-logs them, reset clears the
+// log), and walkable back op-by-op from getEnvelope() plus the log alone.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,8 +15,10 @@ afterEach(() => vi.restoreAllMocks());
 
 const num = (value: number) => ({ type: 'num', value }) as const;
 const sym = (name: string) => ({ type: 'sym', name }) as const;
+const glyph = (g: string) => ({ type: 'glyph', glyph: g }) as const;
+const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
 const j = (x: unknown): string => JSON.stringify(x);
-const SEED: Envelope = { v: 1, root: { type: 'op', op: 'add', args: [sym('a'), sym('b')] } };
+const SEED: Envelope = { v: 2, root: expr(sym('a'), glyph('+'), sym('b')) };
 
 /** One insert at a root-row index — one undo unit per controller.apply. */
 const rowAt = (node: NodeJson | null, index: number): Op => ({ op: 'insert', node, at: { at: 'row', path: [], index } });
@@ -31,15 +33,15 @@ function make(): { controller: EditorController; container: HTMLDivElement } {
 }
 
 describe('EditorController.getOpLog()', () => {
-  it('returns a v1 log mirroring the runtime undo stack, with a reverse step attached to every op', () => {
+  it('returns a v2 log mirroring the runtime undo stack, with a reverse step attached to every op', () => {
     const { controller } = make();
-    expect(controller.getOpLog()).toEqual({ v: 1, entries: [] });
-    const op1 = rowAt(num(5), 2);
+    expect(controller.getOpLog()).toEqual({ v: 2, entries: [] });
+    const op1 = rowAt(num(5), 2); // splices between the + glyph and b
     controller.apply(op1);
     const op2 = rowAt(sym('c'), 3);
     controller.apply(op2);
     const log = controller.getOpLog();
-    expect(log.v).toBe(1);
+    expect(log.v).toBe(2);
     expect(log.entries.length).toBe(2);
     expect(log.entries.length).toBe(controller.getState().log.length);
     expect(log.entries[0].ops[0].op).toEqual(op1);
@@ -59,15 +61,15 @@ describe('EditorController.getOpLog()', () => {
     expect(controller.getOpLog().entries.length).toBe(1);
     controller.redo();
     expect(controller.getOpLog().entries.length).toBe(2);
-    controller.reset({ v: 1, root: null });
-    expect(controller.getOpLog()).toEqual({ v: 1, entries: [] });
-    expect(j(controller.getEnvelope())).toBe(j({ v: 1, root: null }));
+    controller.reset({ v: 2, root: null });
+    expect(controller.getOpLog()).toEqual({ v: 2, entries: [] });
+    expect(j(controller.getEnvelope())).toBe(j({ v: 2, root: null }));
   });
 
   it('walks the session back op-by-op from getEnvelope() + the log alone to the initial envelope', () => {
     const { controller } = make();
     controller.apply(rowAt(num(5), 2));
-    controller.apply(rowAt(null, 3)); // null-cell splice
+    controller.apply(rowAt(num(7), 3));
     controller.apply(rowAt(sym('c'), 4));
     const log = controller.getOpLog();
     let env = controller.getEnvelope();

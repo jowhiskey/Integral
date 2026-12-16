@@ -13,27 +13,23 @@
 
 import {
   AssignNode,
+  ExprNode,
   FractionNode,
   FunctionNode,
-  GroupNode,
   MathNode,
-  OperatorNode,
-  OPERATOR_SYMBOLS,
   PowerNode,
   RootNode,
   SubscriptNode,
   SymbolNode,
-  UNARY_OPS,
   UnitNode,
   assignLhsName,
-  implicitPairLegal,
-  projectsUnaryRow,
+  exprGatePasses,
 } from './nodes.js';
 
 /**
  * The evaluation gate. `atRoot` marks the envelope's root call: assignment-ness
  * is an eval state that lives only at the ROOT (an assign nested in a slot —
- * seedable via fromJSON — refuses per this structural gate, A5/A6).
+ * seedable via fromJSON — refuses per this structural gate).
  */
 export function isEvaluable(node: MathNode | null): boolean {
   return isEvaluableAt(node, true);
@@ -48,49 +44,12 @@ function isEvaluableAt(node: MathNode | null, atRoot: boolean): boolean {
       return true;
     case 'sym':
       return (node as SymbolNode).name !== '';
-    case 'op': {
-      const op = node as OperatorNode;
-      if (!(op.op in OPERATOR_SYMBOLS)) return false;
-      if (UNARY_OPS.has(op.op)) {
-        return op.args.length === 1 && isEvaluableAt(op.args[0], false);
-      }
-      if (op.implicit) {
-        // Glyph-less adjacency (Owner amendment): every cell must be filled
-        // and every adjacent pair legal — a number before a non-number is
-        // implicit multiplication; a symbol (any non-number) before anything
-        // refuses; number next to number stays forbidden (S-098).
-        return (
-          op.args.length >= 2 &&
-          op.op === 'multiply' &&
-          op.args.every((arg) => isEvaluableAt(arg, false)) &&
-          op.args.slice(1).every((arg, i) => arg !== null && op.args[i] !== null && implicitPairLegal(op.args[i]!, arg))
-        );
-      }
-      if (op.op === 'add' || op.op === 'subtract') {
-        // Math-style projection of empty-slot operator rows (Owner amendment):
-        // leading `−` negates, leading `+` is identity, a doubled operator
-        // acts on what follows. Trailing null, all-null, and two consecutive
-        // null cells refuse (the projection pattern is exhaustive for the rest).
-        return (
-          projectsUnaryRow(op.args) &&
-          op.args.every((arg) => arg === null || isEvaluableAt(arg, false))
-        );
-      }
-      return op.args.length >= 2 && op.args.every((arg) => isEvaluableAt(arg, false));
-    }
     case 'fn': {
       const fn = node as FunctionNode;
       // close === false: the movable closing fence is absent — unbalanced
       // states stand structurally refused (the existing gate, no new rule).
       return fn.close !== false && fn.name !== '' && fn.args.every((arg) => isEvaluableAt(arg, false));
     }
-    case 'group':
-      // close === false: see the fn case.
-      return (node as GroupNode).close !== false && isEvaluableAt((node as GroupNode).child, false);
-    case 'fence':
-      // A close-fence glyph is never a value — dangling or paired, every
-      // state that contains one is structurally incomplete for evaluation.
-      return false;
     case 'frac':
       return isEvaluableAt((node as FractionNode).num, false) && isEvaluableAt((node as FractionNode).den, false);
     case 'pow':
@@ -109,17 +68,36 @@ function isEvaluableAt(node: MathNode | null, atRoot: boolean): boolean {
     case 'unit':
       return (node as UnitNode).unit !== '' && isEvaluableAt((node as UnitNode).value, false);
     case 'assign': {
-      // A5/A6 (amended OA-sub-lhs): assignment-ness is an EVAL STATE at the
-      // ROOT only — an assign nested in a slot (seedable via fromJSON)
-      // refuses here. At the root: the lhs one bare SymbolNode with a
-      // non-empty name OR one label-legal SubscriptNode (assignLhsName), +
-      // the rhs evaluable. Every other lhs shape (empty, number, multi-node
-      // row, group, structure, unit) is DECLINED evaluation — storable,
-      // renders, the node persists (no structural dissolve); the state flips
-      // live with the lhs content, like unit-ness flips with the letter run.
+      // Assignment-ness is an EVAL STATE at the ROOT only — an assign
+      // nested in a slot (seedable via fromJSON) refuses here. At the root:
+      // the lhs one bare SymbolNode with a non-empty name OR one label-legal
+      // SubscriptNode (assignLhsName), + the rhs evaluable. Every other lhs
+      // shape (empty, number, multi-node row, group, structure, unit) is
+      // DECLINED evaluation — storable, renders, the node persists (no
+      // structural dissolve); the state flips live with the lhs content,
+      // like unit-ness flips with the letter run.
       if (!atRoot) return false;
       const assign = node as AssignNode;
       return assignLhsName(assign.lhs) !== null && isEvaluableAt(assign.rhs, false);
+    }
+    case 'glyph':
+      // A flat glyph cell is never a value by itself — the enclosing expr
+      // parses the row (see the expr case).
+      return false;
+    case 'expr': {
+      // isEvaluable(expr) = the pairwise gate passes + every non-glyph cell
+      // is evaluable + a try-toMathNode succeeds (a mathjs parse throw —
+      // dangling fence, trailing glyph, … — means incomplete, never a
+      // value).
+      const expr = node as ExprNode;
+      if (expr.cells.length === 0 || !exprGatePasses(expr.cells)) return false;
+      if (!expr.cells.every((cell) => cell.type === 'glyph' || isEvaluableAt(cell, false))) return false;
+      try {
+        expr.toMathNode();
+        return true;
+      } catch {
+        return false;
+      }
     }
   }
 }

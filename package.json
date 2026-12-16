@@ -24,7 +24,9 @@
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.editor.json && cp src/editor/*.svelte dist/editor/",
     "test": "vitest run",
     "dev": "vite demo",
-    "triage": "node scripts/triage.mjs"
+    "triage": "node scripts/triage.mjs",
+    "promote": "node scripts/promote.mjs",
+    "test:drafts": "DRAFTS=1 vitest run tests/scenario-drafts.test.ts"
   },
   "packageManager": "pnpm@10.34.5",
   "dependencies": {

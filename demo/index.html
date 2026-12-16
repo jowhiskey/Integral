@@ -5,25 +5,53 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Integral — editor demo (visual-test case browser)</title>
     <style>
-      /* Page layout (demo refinement): the whole page is exactly one viewport —
-         header + case grid + testing area never scroll at page level; the
-         case grid and the readout panels scroll internally. */
+      /* Page layout: the whole page is exactly one viewport — header + case
+         grid + testing area never scroll at page level; the case grid and the
+         readout panels scroll internally. One accent colour, borrowed from the
+         editor's own paren paint, ties the page to the product. */
+      :root {
+        --ink: #1f2933;
+        --muted: #6b7280;
+        --line: #e2e5ea;
+        --line-soft: #eef1f4;
+        --surface: #ffffff;
+        --page: #f5f7f8;
+        --accent: #2d6247;
+        --accent-soft: #eaf3ef;
+        --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
       html {
         height: 100%;
       }
       body {
-        font-family: system-ui, sans-serif;
+        font-family: ui-sans-serif, system-ui, sans-serif;
+        color: var(--ink);
+        background: var(--page);
         margin: 0;
-        padding: 0.4em 0.9em;
+        padding: 0.6em 1.1em;
         height: 100vh;
         box-sizing: border-box;
         display: flex;
         flex-direction: column;
         overflow: hidden;
+        -webkit-font-smoothing: antialiased;
       }
       h1 {
-        font-size: 1.05em;
-        margin: 0 0 0.15em;
+        font-size: 1.15em;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+        margin: 0 0 0.3em;
+      }
+      h1 .sub {
+        font-weight: 400;
+        font-size: 0.82em;
+        color: var(--muted);
+        letter-spacing: 0;
+        margin-left: 0.35em;
+      }
+      :focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 1px;
       }
       #app {
         flex: 1 1 0;
@@ -34,10 +62,17 @@
       }
       details.about {
         font-size: 0.82em;
-        color: #555;
+        color: var(--muted);
+        margin-bottom: 0.5em;
       }
-      details.about summary {
+      details.about summary,
+      details.hint summary {
         cursor: pointer;
+        color: var(--muted);
+      }
+      details.about summary:hover,
+      details.hint summary:hover {
+        color: var(--accent);
       }
       details.about p {
         margin: 0.25em 0;
@@ -46,14 +81,16 @@
 
       /* ——— case browser: compact header row + internally scrolling grid ——— */
       .browser {
-        flex: 0 1 auto;
+        flex: 0 1 auto; /* sized by the (static) catalog; the grid scrolls past the cap */
         min-height: 8em;
-        max-height:50vh;
+        max-height: 50vh;
         display: flex;
         flex-direction: column;
-        border: 1px solid #ccc;
-        border-radius: 6px;
-        padding: 0.3em 0.7em;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--surface);
+        box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+        padding: 0.45em 0.8em 0.6em;
       }
       .browser-head {
         display: flex;
@@ -62,15 +99,14 @@
         flex-wrap: wrap;
       }
       .browser h2 {
-        font-size: 0.95em;
-        margin: 0.15em 0;
+        font-size: 0.9em;
+        font-weight: 600;
+        color: var(--muted);
+        margin: 0.15em 0 0.35em;
       }
       details.hint {
         font-size: 0.8em;
-        color: #555;
-      }
-      details.hint summary {
-        cursor: pointer;
+        color: var(--muted);
       }
       details.hint p {
         margin: 0.2em 0;
@@ -82,8 +118,17 @@
         overflow-y: auto;
       }
       .browser .cat h3 {
-        margin: 0.5em 0 0.2em;
-        font-size: 0.9em;
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        margin: 0.55em 0 0.25em;
+        padding: 0.15em 0;
+        font-size: 0.72em;
+        font-weight: 650;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--muted);
+        background: linear-gradient(var(--surface) 85%, rgba(255, 255, 255, 0));
       }
       .browser ul {
         list-style: none;
@@ -104,18 +149,34 @@
       .browser button[data-case-id] {
         font: inherit;
         font-size: 0.78em;
+        line-height: 1.35;
         text-align: left;
         width: 100%;
-        border: 1px solid #ccc;
-        border-radius: 4px;
-        background: #fafafa;
-        padding: 0.1em 0.35em;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        background: var(--surface);
+        padding: 0.3em 0.5em;
         cursor: pointer;
+        transition: border-color 120ms ease, background 120ms ease;
+      }
+      .browser button[data-case-id]:hover:not(:disabled) {
+        border-color: #bcd3c6;
+        background: var(--accent-soft);
       }
       .browser button[data-case-id].active {
-        border-color: #357;
-        background: #e8f0fa;
+        border-color: var(--accent);
+        background: var(--accent-soft);
+        box-shadow: inset 2px 0 0 var(--accent);
         font-weight: 600;
+      }
+      .browser button[data-case-id] .cid {
+        font-family: var(--mono);
+        font-size: 0.92em;
+        color: var(--muted);
+        margin-right: 0.15em;
+      }
+      .browser button[data-case-id].active .cid {
+        color: var(--accent);
       }
       /* inert while the step inspector shows a recorded state (locked editor):
          visible feedback instead of silently dead buttons */
@@ -127,16 +188,18 @@
 
       /* ——— testing area: editor column + test-logger panel ——— */
       .stage {
-        flex: 1 1 0;
+        flex: 1 1 0; /* zero basis: the panel claims the leftover height and holds it — the step list scrolls, never the panel grows */
         min-height: 0;
         display: flex;
-        gap: 0.7em;
-        border: 1px solid #ccc;
-        border-radius: 6px;
-        padding: 0.35em 0.7em;
+        gap: 0.9em;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--surface);
+        box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+        padding: 0.55em 0.8em;
       }
       .editor-col {
-        flex: 0 0 21em;
+        flex: 0 0 24em;
         min-width: 0;
         display: flex;
         flex-direction: column;
@@ -152,15 +215,17 @@
       /* Live readouts below the editor: the two panes split the remaining
          height of the column 50/50, each scrolling internally. */
       .readouts {
-        flex: 1 1 0;
-        min-height: 5em;
+        flex: 1 1 auto;
+        min-height: 14em;
+        max-height: 32em;
         display: flex;
         flex-direction: column;
-        gap: 0.3em;
+        gap: 0.35em;
       }
       .readout {
         flex: 1 1 0;
-        min-height: 0;
+        min-height: 6.5em;
+        max-height: 15em;
         display: flex;
         flex-direction: column;
         gap: 0.15em;
@@ -170,50 +235,69 @@
         flex: 1 1 0;
         min-height: 0;
         overflow: auto;
-        border: 1px solid #e4e4e4;
-        border-radius: 4px;
-        background: #fafafa;
-        padding: 0.25em 0.4em;
-        font-family: ui-monospace, monospace;
+        border: 1px solid var(--line-soft);
+        border-radius: 5px;
+        background: #fbfcfd;
+        color: #33404d;
+        padding: 0.3em 0.45em;
+        font-family: var(--mono);
         font-size: 0.68em;
-        line-height: 1.35;
+        line-height: 1.4;
         white-space: pre-wrap;
         word-break: break-all;
       }
       .label {
-        font-size: 0.75em;
-        color: #666;
+        font-size: 0.74em;
+        color: var(--muted);
       }
       #case-editor {
-        border: 1px solid #ddd;
-        border-radius: 4px;
-        background: #fff;
-        padding: 0.25em 0.5em;
-        font-size: 1.25em;
-        min-height: 2.1em;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--surface);
+        padding: 0.35em 0.6em;
+        font-size: 1.45em;
+        min-height: 2.6em;
         outline: none;
+        transition: border-color 120ms ease, box-shadow 120ms ease;
       }
       #case-editor:focus {
-        border-color: #357;
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px rgba(45, 98, 71, 0.12);
       }
       button[data-run-keys] {
         font: inherit;
-        font-size: 0.8em;
+        font-size: 0.78em;
         align-self: flex-start;
-        border: 1px solid #ccc;
-        border-radius: 4px;
-        background: #fafafa;
-        padding: 0.15em 0.5em;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        background: var(--surface);
+        color: var(--ink);
+        padding: 0.25em 0.6em;
         cursor: pointer;
+        transition: border-color 120ms ease, background 120ms ease;
+      }
+      button[data-run-keys]:hover:not(:disabled) {
+        border-color: #bcd3c6;
+        background: var(--accent-soft);
       }
       .note {
-        font-size: 0.8em;
-        color: #444;
+        font-size: 0.78em;
+        line-height: 1.5;
+        color: var(--ink);
+        background: #f8faf9;
+        border: 1px solid var(--line-soft);
+        border-radius: 5px;
+        padding: 0.4em 0.55em;
+      }
+      .note strong {
+        font-family: var(--mono);
+        font-size: 0.95em;
+        color: var(--accent);
       }
       .note .rules {
         display: block;
-        color: #357;
-        font-family: ui-monospace, monospace;
+        margin-top: 0.2em;
+        color: var(--muted);
       }
       /* ——— the test-logger panel (replaces the old AST/MathML readout strips) ——— */
       .logger-col {
@@ -234,34 +318,39 @@
         flex-wrap: wrap;
       }
       .caret-readout {
-        font-family: ui-monospace, monospace;
+        font-family: var(--mono);
         font-size: 0.72em;
-        color: #357;
-        background: #eef3fb;
-        border: 1px solid #d5e0f0;
-        border-radius: 4px;
-        padding: 0.1em 0.4em;
+        color: var(--accent);
+        background: var(--accent-soft);
+        border: 1px solid #cfe3d8;
+        border-radius: 999px;
+        padding: 0.12em 0.6em;
         white-space: nowrap;
         overflow-x: auto;
       }
       .rejection-readout {
-        font-family: ui-monospace, monospace;
+        font-family: var(--mono);
         font-size: 0.72em;
         color: #a33;
         background: #fdeeee;
         border: 1px solid #f0d5d5;
-        border-radius: 4px;
-        padding: 0.1em 0.4em;
+        border-radius: 999px;
+        padding: 0.12em 0.6em;
         white-space: nowrap;
         overflow-x: auto;
+      }
+      .rejection-readout.ok {
+        color: var(--muted);
+        background: #f6f7f9;
+        border-color: var(--line);
       }
       /* Live engine no-op pill (dogfood loop v2, chunk F): 'rule' amber with the
          rule id, 'gate' a distinct red-orange — the contract-gate class. */
       .noop-pill {
-        font-family: ui-monospace, monospace;
+        font-family: var(--mono);
         font-size: 0.72em;
-        border-radius: 4px;
-        padding: 0.1em 0.4em;
+        border-radius: 999px;
+        padding: 0.12em 0.6em;
         white-space: nowrap;
         overflow-x: auto;
       }
@@ -291,147 +380,179 @@
       }
       .flag-inbox .flag-head button {
         font: inherit;
-        font-size: 0.8em;
-        border: 1px solid #ccc;
-        border-radius: 4px;
-        background: #fafafa;
-        padding: 0.15em 0.5em;
+        font-size: 0.78em;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        background: var(--surface);
+        color: var(--ink);
+        padding: 0.25em 0.6em;
         cursor: pointer;
+        transition: border-color 120ms ease, background 120ms ease;
       }
-      .flag-inbox .import-label {
-        font: inherit;
-        font-size: 0.8em;
-        border: 1px solid #ccc;
-        border-radius: 4px;
-        background: #fafafa;
-        padding: 0.15em 0.5em;
-        cursor: pointer;
-      }
-      .flag-inbox .import-label input[type='file'] {
-        display: none;
+      .flag-inbox .flag-head button:hover {
+        border-color: #bcd3c6;
+        background: var(--accent-soft);
       }
       ul.flags {
         list-style: none;
         margin: 0;
-        padding: 0.3em;
+        padding: 0.35em;
         font-size: 0.78em;
         max-height: 18vh;
         overflow-y: auto;
         display: flex;
         flex-direction: column;
         gap: 0.35em;
-        border: 1px solid #f0e2c8;
-        border-radius: 4px;
-        background: #fffaf0;
+        border: 1px solid #eadfc8;
+        border-radius: 6px;
+        background: #fffdf7;
+      }
+      ul.flags:empty {
+        display: none;
       }
       /* one flag = one clickable row: the left side carries #seq + key event
          with a small remove button below it, the right side the comment box
          (kept wide); no expandable window (the step list below is the log;
          clicking the row loads the flagged state into the editor) */
       ul.flags li {
-        border-bottom: 1px solid #f3e9d4;
-        padding-bottom: 0.3em;
+        border-bottom: 1px solid #f4ecdc;
+        padding: 0.3em 0 0.35em;
         display: flex;
         flex-direction: row;
-        align-items: flex-start;
-        gap: 0.4em;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 0.2em 0.5em;
         cursor: pointer;
       }
+      ul.flags li:last-child {
+        border-bottom: none;
+      }
       ul.flags li.viewing {
-        background: #fdf0d8;
+        background: #fdf3e2;
+        box-shadow: inset 2px 0 0 #b26a00;
       }
       ul.flags .flag-left {
-        flex: 0 0 auto;
-        width: 200px;
+        flex: 1 1 100%;
         display: flex;
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 0.15em;
+        flex-direction: row;
+        align-items: baseline;
+        gap: 0.5em;
         min-width: 0;
       }
       ul.flags .flag-label {
-        font-family: ui-monospace, monospace;
+        flex: 1 1 auto;
+        font-family: var(--mono);
         text-align: left;
-        word-break: break-all;
+        overflow-wrap: anywhere;
       }
-      ul.flags .flag-label.imported {
-        color: #666;
+      ul.flags .flag-label .seq {
+        color: #9a7b3f;
+        margin-right: 0.15em;
       }
       ul.flags .flag-remove {
+        flex: 0 0 auto;
         font: inherit;
-        border: 1px solid #e0c8a0;
+        font-size: 0.92em;
+        border: 1px solid transparent;
         border-radius: 3px;
-        background: #fafafa;
-        color: #a33;
+        background: transparent;
+        color: var(--muted);
         padding: 0 0.35em;
         cursor: pointer;
       }
+      ul.flags .flag-remove:hover {
+        border-color: #e6b0b0;
+        background: #fdeeee;
+        color: #a33;
+      }
       ul.flags textarea {
         font: inherit;
-        flex: 1 1 auto;
+        font-size: 0.95em;
+        flex: 1 1 100%;
         min-width: 0;
-        border: 1px solid #e0d5b8;
+        min-height: 2.4em;
+        border: 1px solid #ece2cc;
         border-radius: 4px;
-        padding: 0.15em 0.45em;
+        background: var(--surface);
+        padding: 0.2em 0.45em;
         resize: vertical;
+      }
+      ul.flags textarea:focus {
+        border-color: #cbb98c;
+        outline: none;
       }
       ol.entries {
         list-style: none;
         margin: 0;
         padding: 0;
-        flex: 1 1 auto; /* grows with the entries up to the available height… */
+        flex: 1 1 auto; /* fills the panel's fixed height… */
         min-height: 4em;
-        overflow-y: auto; /* …and scrolls */
-        border: 1px solid #e4e4e4;
-        border-radius: 4px;
-        background: #fafafa;
+        overflow-y: auto; /* …and scrolls past it */
+        border: 1px solid var(--line-soft);
+        border-radius: 6px;
+        background: var(--surface);
       }
       ol.entries li {
-        border-bottom: 1px solid #eee;
+        border-bottom: 1px solid var(--line-soft);
+      }
+      ol.entries li:last-child {
+        border-bottom: none;
       }
       button.entry {
-        font-family: ui-monospace, monospace;
+        font-family: var(--mono);
         font-size: 0.72em;
         text-align: left;
         width: 100%;
         border: none;
         background: transparent;
-        padding: 0.2em 0.5em;
+        color: #33404d;
+        padding: 0.3em 0.6em;
         cursor: pointer;
         display: flex;
         gap: 0.5em;
         align-items: baseline;
         flex-wrap: wrap;
       }
-      button.entry.viewing {
-        background: #e8f0fa;
+      button.entry:hover {
+        background: #f5f8f7;
       }
-      /* the step a flag row points at — scrolled into view + highlighted */
+      button.entry.viewing {
+        background: var(--accent-soft);
+        box-shadow: inset 2px 0 0 var(--accent);
+      }
+      button.entry .seq {
+        color: #9aa4b2;
+      }
+      /* the step a flag row points at — scrolled into view + tinted; the accent
+         bar still comes from `.viewing` when this is also the row being shown */
       button.entry.flag-target {
-        outline: 2px solid #b26a00;
-        outline-offset: -2px;
         background: #fdf3e0;
+      }
+      button.entry.flag-target .seq {
+        color: #9a7b3f;
       }
       button.entry .flagged {
         color: #7a5b00;
         background: #fff6d5;
         border: 1px solid #ecd9a0;
-        border-radius: 3px;
-        padding: 0 0.3em;
+        border-radius: 999px;
+        padding: 0 0.45em;
         font-size: 0.9em;
       }
       button.entry .noop {
-        color: #a60;
-        border: 1px solid #e0b060;
-        border-radius: 3px;
-        padding: 0 0.3em;
+        color: #4a5872;
+        background: #eef1f6;
+        border: 1px solid #dbe1ea;
+        border-radius: 999px;
+        padding: 0 0.45em;
         font-size: 0.9em;
       }
       button.entry .rej {
         color: #a33;
-        border: 1px solid #e0a0a0;
-        border-radius: 3px;
-        padding: 0 0.3em;
+        background: #fdeeee;
+        border: 1px solid #f0d0d0;
+        border-radius: 999px;
+        padding: 0 0.45em;
         font-size: 0.9em;
       }
       /* ——— the case editor ——— */
@@ -474,7 +595,7 @@
     </style>
   </head>
   <body>
-    <h1>Integral editor demo — visual-test case browser + usability-test logger</h1>
+    <h1>Integral editor demo <span class="sub">case browser + usability-test logger</span></h1>
     <details class="about">
       <summary>about this page (dev-only demo, not part of the published package)</summary>
       <p>

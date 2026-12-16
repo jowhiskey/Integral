@@ -1,4 +1,4 @@
-// Envelope-level serialization: toJSON(root) wraps a node in { v: 1, root };
+// Envelope-level serialization: toJSON(root) wraps a node in { v: 2, root };
 // fromJSON validates the structural invariants and rejects invalid trees.
 // Missing/omitted empty slots are accepted on read; toJSON always emits null
 // (except root index, which the spec omits when null).
@@ -8,31 +8,36 @@
 // walk is preceded by an iterative budget pre-pass so no envelope can crash
 // the process with a stack overflow, and the emitted tree is guaranteed to
 // stay inside budgets its own evaluation engine can handle.
+//
+// v2 is non-additive: the op/group/fence tags are gone — fromJSON accepts v2
+// envelopes only, with flat content in expr cells. There is no v1 reader and
+// no migration.
 
-import type { Envelope, FencePath, NodeJson } from './json.js';
+import { EXPR_GLYPHS, type Envelope, type ExprGlyph, type NodeJson } from './json.js';
 import {
   AssignNode,
-  FenceNode,
+  ExprNode,
+  NODE_TAGS,
   FractionNode,
   FunctionNode,
-  GroupNode,
+  GlyphNode,
   MathNode,
   NumberNode,
-  OperatorNode,
+  PLACEHOLDER_NAME_PATTERN,
   PowerNode,
   RootNode,
   SUB_BASE_PATTERN,
   SUB_LABEL_PATTERN,
   SubscriptNode,
   SymbolNode,
-  UNARY_OPS,
+  SYM_NAME_PATTERN,
   UnitNode,
 } from './nodes.js';
 import { defaultStaticVocabulary, isParserShadowed, isUnitSymbolShape, type StaticVocabulary } from './vocabulary.js';
-import { AST_LIMITS, unfencedOperandViolation, ValidationError, ValidationLimitError } from './validation.js';
+import { AST_LIMITS, powBaseViolation, ValidationError, ValidationLimitError } from './validation.js';
 
 export function toJSON(root: MathNode | null): Envelope {
-  return { v: 1, root: root === null ? null : root.toJSON() };
+  return { v: 2, root: root === null ? null : root.toJSON() };
 }
 
 /**
@@ -84,9 +89,9 @@ export function fromJSON(envelope: unknown, vocabulary?: StaticVocabulary): Math
     throw new ValidationError('fromJSON: envelope must be an object');
   }
   const { v, root } = envelope as { v?: unknown; root?: unknown };
-  if (v !== 1) {
+  if (v !== 2) {
     throw new ValidationError(
-      `fromJSON: unsupported envelope version ${JSON.stringify(v) ?? 'undefined'} (expected 1)`,
+      `fromJSON: unsupported envelope version ${JSON.stringify(v) ?? 'undefined'} (expected 2)`,
     );
   }
   if (root === null || root === undefined) {
@@ -94,14 +99,14 @@ export function fromJSON(envelope: unknown, vocabulary?: StaticVocabulary): Math
   }
   const allowedUnits = allowedUnitsFor(vocabulary);
   validateBudgets(root);
-  validateFencePairs(root);
-  // Operand hard rules (2026-12-13): a pow base and a multiply operand must be
-  // single nodes — no unfenced multi-cell rows, no valued units as a pow base.
-  // The editing reducer applies the same predicate as a no-op backstop on
-  // every op result, so a stored/reseeded tree can never carry the cheat shape.
-  const operandViolation = unfencedOperandViolation(root, 'root');
-  if (operandViolation !== null) {
-    throw new ValidationError(`fromJSON: ${operandViolation}`);
+  // Pow-base rule: a pow base must be a single operand — a multi-unit expr
+  // base must be fully paren-wrapped, and a valued unit is not a base. The
+  // editing reducer applies the same predicate as a no-op backstop on
+  // every op result, so a stored/reseeded tree can never carry the
+  // unfenced shape.
+  const baseViolation = powBaseViolation(root, 'root');
+  if (baseViolation !== null) {
+    throw new ValidationError(`fromJSON: ${baseViolation}`);
   }
   return parseNode(root, 'root', allowedUnits) as MathNode;
 }
@@ -173,26 +178,22 @@ function validateBudgets(root: unknown): void {
       stack.push({ value: child, depth: depth + 1 });
     };
     switch (node.type) {
-      case 'op':
+      case 'expr': {
+        const cells = node.cells;
+        if (Array.isArray(cells)) {
+          assertListBudget(cells, 'cells');
+          for (const cell of cells) push(cell);
+        }
+        break;
+      }
       case 'fn': {
         const args = node.args;
         if (Array.isArray(args)) {
-          // A single args list longer than the whole budget is over budget
-          // no matter what it contains — reject before allocating frames.
-          if (args.length > AST_LIMITS.maxNodes) {
-            throw new ValidationLimitError(
-              'maxNodes',
-              AST_LIMITS.maxNodes,
-              `fromJSON: an args list of ${args.length} entries alone exceeds the node budget of ${AST_LIMITS.maxNodes}`,
-            );
-          }
+          assertListBudget(args, 'args');
           for (const arg of args) push(arg);
         }
         break;
       }
-      case 'group':
-        push(node.child);
-        break;
       case 'frac':
         push(node.num);
         push(node.den);
@@ -203,7 +204,7 @@ function validateBudgets(root: unknown): void {
         break;
       case 'root':
         push(node.radicand);
-        if (node.index !== undefined) push(node.index);
+        push(node.index);
         break;
       case 'unit':
         push(node.value);
@@ -218,11 +219,37 @@ function validateBudgets(root: unknown): void {
   }
 }
 
-const NODE_TAGS = new Set<NodeJson['type']>([
-  'num', 'sym', 'op', 'fn', 'group', 'frac', 'pow', 'root', 'sub', 'unit', 'fence', 'assign',
-]);
+/** The node tags, derived from the closed alphabet nodes.ts declares. */
+/** A single cells/args list longer than the whole budget is over budget no
+ *  matter what it contains — reject before allocating frames or children. */
+function assertListBudget(list: readonly unknown[], label: 'cells' | 'args'): void {
+  if (list.length <= AST_LIMITS.maxNodes) return;
+  const article = label === 'args' ? 'an' : 'a';
+  throw new ValidationLimitError(
+    'maxNodes',
+    AST_LIMITS.maxNodes,
+    `fromJSON: ${article} ${label} list of ${list.length} entries alone exceeds the node budget of ${AST_LIMITS.maxNodes}`,
+  );
+}
 
-function parseNode(value: unknown, path: string, allowedUnits: ReadonlySet<string>): MathNode | null {
+const TAG_SET = new Set<string>(NODE_TAGS);
+
+/** The flat glyph cells an expr may carry, derived from the json.ts alphabet. */
+const GLYPH_SET = new Set<string>(EXPR_GLYPHS);
+
+/** Tags that are never legal as a DIRECT cell of an expr: nested exprs and
+ *  assign dissolve into the flat row; only leaves, glyphs and structure cells
+ *  are cells. */
+const EXPR_CELL_FORBIDDEN_TAGS = new Set<string>(['expr', 'assign']);
+
+/**
+ * Parse a node. `inExpr` marks "inside an expr node (at any depth)": glyph
+ * cells are legal only there, and sym names carry the flat identifier pattern
+ * + the `_i<n>` reservation. Cell-tag restrictions (expr/assign as direct
+ * cells, null cells) are enforced by parseExprCells, which calls
+ * this with inExpr = true.
+ */
+function parseNode(value: unknown, path: string, allowedUnits: ReadonlySet<string>, inExpr = false): MathNode | null {
   if (value === null || value === undefined) {
     return null;
   }
@@ -233,83 +260,66 @@ function parseNode(value: unknown, path: string, allowedUnits: ReadonlySet<strin
     throw new ValidationError(`fromJSON: ${path} must be a node object`);
   }
   const tag = (value as { type?: unknown }).type;
-  if (typeof tag !== 'string' || !NODE_TAGS.has(tag as NodeJson['type'])) {
+  if (typeof tag !== 'string' || !TAG_SET.has(tag)) {
     throw new ValidationError(`fromJSON: ${path} has unknown type tag ${JSON.stringify(tag)}`);
   }
   const node = value as Record<string, unknown> & { type: NodeJson['type'] };
   switch (node.type) {
     case 'num':
-      // dot: the in-progress trailing decimal point (T4/S-012, additive) —
+      // dot: the in-progress trailing decimal point (additive) —
       // boolean-validated; a dotted number evaluates as its value.
       return new NumberNode(requireNumber(node.value, `${path}.value`), optBoolean(node.dot, `${path}.dot`, false));
-    case 'sym':
-      return new SymbolNode(optString(node.name, `${path}.name`));
-    case 'op': {
-      const op = optString(node.op, `${path}.op`);
-      const args = parseArgs(node.args, `${path}.args`, allowedUnits);
-      // The implicit marker (glyph-less juxtaposition) is a multiply-row-only
-      // representation: rendering/storability only, never evaluation semantics.
-      const implicit = optBoolean(node.implicit, `${path}.implicit`, false);
-      if (implicit && op !== 'multiply') {
+    case 'sym': {
+      const name = optString(node.name, `${path}.name`);
+      // Flat sym names inside an expr: the identifier pattern plus the
+      // reserved `_i<n>` placeholder prefix. Outside exprs the sym gate is
+      // unchanged (any string; empty = incomplete state).
+      if (inExpr && name !== '' && (!SYM_NAME_PATTERN.test(name) || PLACEHOLDER_NAME_PATTERN.test(name))) {
         throw new ValidationError(
-          `fromJSON: ${path}.implicit is legal only on multiply rows (got '${op}')`,
+          `fromJSON: ${path}.name ${JSON.stringify(name)} is not a legal expr symbol name (identifier pattern; _i<n> reserved)`,
         );
       }
-      // Unary operators take exactly one arg — no user-typed state produces
-      // any other arity, and the evaluation fold would throw.
-      if (UNARY_OPS.has(op) && args.length !== 1) {
-        throw new ValidationError(
-          `fromJSON: ${path} unary operator '${op}' takes exactly one arg (got ${args.length})`,
-        );
-      }
-      // A >2-arg pow chain has no unambiguous association: the fold is
-      // left-associative but every mathjs user types right-associative
-      // (`2^3^4` = 2^(3^4)) — a 21-orders-of-magnitude divergence. No editor
-      // path produces this shape, so the boundary rejects it.
-      if (op === 'pow' && args.length > 2) {
-        throw new ValidationError(
-          `fromJSON: ${path} pow chains longer than two args have no unambiguous association (got ${args.length})`,
-        );
-      }
-      return new OperatorNode(op, args, implicit);
+      return new SymbolNode(name);
     }
+    case 'glyph':
+      // A flat glyph cell is legal only as a DIRECT cell of an expr — the
+      // only path that builds one is parseExprCells; anywhere else (a structure
+      // slot, the root, …) the tag rejects.
+      throw new ValidationError(`fromJSON: ${path} a glyph cell is legal only inside expr cells`);
+    case 'expr':
+      // Exprs nest through structure slots (layers alternate: expr →
+      // structure cell → expr in its slot); only a DIRECT expr cell is
+      // rejected (parseExprCells' forbidden-tag check).
+      return new ExprNode(parseExprCells(node.cells, `${path}.cells`, allowedUnits));
     case 'fn': {
       const close = optBoolean(node.close, `${path}.close`, true);
       // A false close is only meaningful while the closing fence could be
       // absent; `true` normalizes away (balanced states stay byte-unchanged).
       return new FunctionNode(
         optString(node.name, `${path}.name`),
-        parseArgs(node.args, `${path}.args`, allowedUnits),
+        parseArgs(node.args, `${path}.args`, allowedUnits, inExpr),
         close,
       );
     }
-    case 'group': {
-      if (node.parens !== 'always') {
-        throw new ValidationError(`fromJSON: ${path}.parens must be 'always' in v1 (got ${JSON.stringify(node.parens)})`);
-      }
-      const close = optBoolean(node.close, `${path}.close`, true);
-      return new GroupNode(parseNode(node.child, `${path}.child`, allowedUnits), close);
-    }
-    case 'fence': {
-      if (node.side !== 'close') {
-        throw new ValidationError(`fromJSON: ${path}.side must be 'close' in v1 (got ${JSON.stringify(node.side)})`);
-      }
-      const open = parseFencePath(node.open, `${path}.open`);
-      return new FenceNode(open);
-    }
     case 'frac':
-      return new FractionNode(parseNode(node.num, `${path}.num`, allowedUnits), parseNode(node.den, `${path}.den`, allowedUnits));
+      return new FractionNode(
+        parseNode(node.num, `${path}.num`, allowedUnits, inExpr),
+        parseNode(node.den, `${path}.den`, allowedUnits, inExpr),
+      );
     case 'pow':
-      return new PowerNode(parseNode(node.base, `${path}.base`, allowedUnits), parseNode(node.exp, `${path}.exp`, allowedUnits));
+      return new PowerNode(
+        parseNode(node.base, `${path}.base`, allowedUnits, inExpr),
+        parseNode(node.exp, `${path}.exp`, allowedUnits, inExpr),
+      );
     case 'root': {
       const mroot = optBoolean(node.mroot, `${path}.mroot`, false);
-      const index = parseNode(node.index, `${path}.index`, allowedUnits);
+      const index = parseNode(node.index, `${path}.index`, allowedUnits, inExpr);
       if (mroot && index !== null) {
         throw new ValidationError(
           `fromJSON: ${path}.mroot marks an EMPTY index slot — it cannot combine with a filled index (drop mroot)`,
         );
       }
-      return new RootNode(parseNode(node.radicand, `${path}.radicand`, allowedUnits), index, mroot);
+      return new RootNode(parseNode(node.radicand, `${path}.radicand`, allowedUnits, inExpr), index, mroot);
     }
     case 'sub': {
       const base = optString(node.base, `${path}.base`);
@@ -323,88 +333,55 @@ function parseNode(value: unknown, path: string, allowedUnits: ReadonlySet<strin
       if (unit !== '' && !allowedUnits.has(unit)) {
         throw new ValidationError(`fromJSON: ${path}.unit is not a unit in the vocabulary (got ${JSON.stringify(unit)})`);
       }
-      return new UnitNode(parseNode(node.value, `${path}.value`, allowedUnits), unit);
+      return new UnitNode(parseNode(node.value, `${path}.value`, allowedUnits, inExpr), unit);
     }
     case 'assign':
-      // Shape only (added 2026-11-11, the `=` key): each slot is any single
-      // node or null (missing = null, the empty-slot rule). Identifier
-      // validity is NOT validated — assignment-ness lives in isEvaluable.
+      // Shape only (the `=` key): each slot is any single node or null
+      // (missing = null, the empty-slot rule). Identifier validity is NOT
+      // validated — assignment-ness lives in isEvaluable.
       return new AssignNode(
-        parseNode(node.lhs, `${path}.lhs`, allowedUnits),
-        parseNode(node.rhs, `${path}.rhs`, allowedUnits),
+        parseNode(node.lhs, `${path}.lhs`, allowedUnits, inExpr),
+        parseNode(node.rhs, `${path}.rhs`, allowedUnits, inExpr),
       );
   }
 }
 
-// ——— Movable-fence pairing (session 1, additive) ———
-//
-// A close-fence token's `open` field is a path from the root to the group/fn
-// it pairs with. The boundary validates every pairing: the path must resolve
-// and must land on an unbalanced container (a group/fn carrying consent via
-// close === false). Dangling closes (no open field) stand as-is — storable and
-// rendering, refused by the structural gate.
-
-const isFenceRecord = (value: unknown): value is { type: 'fence'; side: 'close'; open?: unknown } =>
-  typeof value === 'object' && value !== null && (value as Record<string, unknown>).type === 'fence';
-
-/** Resolve a fence path against a raw envelope node (same step grammar as the
- * engine's caret paths; implemented locally — src/ast never imports src/engine). */
-function fenceTarget(root: unknown, path: FencePath): Record<string, unknown> | null {
-  let current: unknown = root;
-  for (const step of path) {
-    if (current === null || typeof current !== 'object') return null;
-    const rec = current as Record<string, unknown>;
-    if (typeof step === 'number') {
-      if (rec.type !== 'op' && rec.type !== 'fn') return null;
-      const args = rec.args;
-      if (!Array.isArray(args) || step < 0 || step >= args.length) return null;
-      current = args[step];
-    } else {
-      const slots: Record<string, boolean> = { child: true, num: true, den: true, base: true, exp: true, radicand: true, index: true, value: true, lhs: true, rhs: true };
-      if (!slots[step]) return null;
-      current = rec[step];
-    }
+/**
+ * Parse the cells of an expr node: an array of nodes — never null and never
+ * an expr/assign (those are not flat cells). Glyph cells are
+ * built here (the only legal position); every other cell parses with
+ * inExpr = true, so sym names carry the flat pattern + reservation (nested
+ * slots included, at any depth).
+ */
+function parseExprCells(value: unknown, path: string, allowedUnits: ReadonlySet<string>): MathNode[] {
+  if (!Array.isArray(value)) {
+    throw new ValidationError(`fromJSON: ${path} must be an array of cells`);
   }
-  return current === null || typeof current !== 'object' ? null : (current as Record<string, unknown>);
-}
-
-function validateFencePairs(root: unknown): void {
-  const stack: unknown[] = [root];
-  while (stack.length > 0) {
-    const value = stack.pop();
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) continue;
-    const rec = value as Record<string, unknown>;
-    if (isFenceRecord(value)) {
-      const open = rec.open;
-      if (open === undefined || open === null) continue; // dangling close
-      if (!Array.isArray(open)) {
-        throw new ValidationError(
-          `fromJSON: fence.open must be an array of path steps (got ${JSON.stringify(open)})`,
-        );
-      }
-      const target = fenceTarget(root, open as unknown as FencePath);
-      const balanced = target === null || target.close !== false;
-      if (balanced || (target?.type !== 'group' && target?.type !== 'fn')) {
-        throw new ValidationError(
-          `fromJSON: fence.open must address a group/fn missing its own closing fence (got ${JSON.stringify(open)})`,
-        );
-      }
-      continue;
+  assertListBudget(value, 'cells');
+  return value.map((cell, i) => {
+    const cellPath = `${path}[${i}]`;
+    if (cell === null || cell === undefined) {
+      throw new ValidationError(`fromJSON: ${cellPath} must not be null — expr cells are never empty slots`);
     }
-    const tag = rec.type;
-    if (typeof tag !== 'string') continue; // parseNode rejects with the exact shape error
-    switch (tag) {
-      case 'op':
-      case 'fn':
-        if (Array.isArray(rec.args)) stack.push(...rec.args);
-        break;
-      default:
-        for (const key of ['child', 'num', 'den', 'base', 'exp', 'radicand', 'index', 'value', 'lhs', 'rhs']) {
-          if (rec[key] !== undefined) stack.push(rec[key]);
+    if (typeof cell === 'object' && !Array.isArray(cell)) {
+      const tag = (cell as { type?: unknown }).type;
+      if (typeof tag === 'string') {
+        if (tag === 'glyph') {
+          const glyph = (cell as { glyph?: unknown }).glyph;
+          if (typeof glyph !== 'string' || !GLYPH_SET.has(glyph)) {
+            throw new ValidationError(
+              `fromJSON: ${cellPath}.glyph is not a flat glyph (got ${JSON.stringify(glyph)})`,
+            );
+          }
+          return new GlyphNode(glyph as ExprGlyph);
         }
-        break;
+        if (EXPR_CELL_FORBIDDEN_TAGS.has(tag)) {
+          throw new ValidationError(`fromJSON: ${cellPath} a '${tag}' node is not legal as an expr cell`);
+        }
+      }
     }
-  }
+    return parseNode(cell, cellPath, allowedUnits, true) as MathNode;
+  });
 }
 
 // The label-shape guards live in nodes.ts (SUB_BASE_PATTERN/SUB_LABEL_PATTERN,
@@ -416,14 +393,14 @@ function requireSubLabel(value: string, path: string, pattern: RegExp): void {
   }
 }
 
-function parseArgs(value: unknown, path: string, allowedUnits: ReadonlySet<string>): (MathNode | null)[] {
+function parseArgs(value: unknown, path: string, allowedUnits: ReadonlySet<string>, inExpr = false): (MathNode | null)[] {
   if (value === undefined) {
     return [];
   }
   if (!Array.isArray(value)) {
     throw new ValidationError(`fromJSON: ${path} must be an array`);
   }
-  return value.map((arg, i) => parseNode(arg, `${path}[${i}]`, allowedUnits));
+  return value.map((arg, i) => parseNode(arg, `${path}[${i}]`, allowedUnits, inExpr));
 }
 
 function requireNumber(value: unknown, path: string): number {
@@ -458,19 +435,4 @@ function optBoolean(value: unknown, path: string, defaultValue: boolean): boolea
   return value;
 }
 
-/** A fence pairing path: an array of args-row indices (numbers) and slot
- * names (strings) from the root; the target validation is validateFencePairs'. */
-function parseFencePath(value: unknown, path: string): FencePath | null {
-  if (value === undefined || value === null) {
-    return null;
-  }
-  if (!Array.isArray(value)) {
-    throw new ValidationError(`fromJSON: ${path} must be an array of path steps (got ${JSON.stringify(value)})`);
-  }
-  for (const step of value) {
-    if (typeof step !== 'number' && typeof step !== 'string') {
-      throw new ValidationError(`fromJSON: ${path} contains a non-step entry ${JSON.stringify(step)}`);
-    }
-  }
-  return value as FencePath;
-}
+

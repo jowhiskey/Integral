@@ -1,4 +1,4 @@
-// Host-facing op-log serialization (op-log format v1) — a versioned,
+// Host-facing op-log serialization (op-log format v2) — a versioned,
 // additive layer over the runtime LogEntry: every logged op paired with a
 // compact REVERSE step, so the log alone (plus the current envelope) is
 // enough to walk a session back op by op, with no state outside the log.
@@ -26,22 +26,21 @@
 import type { Envelope, NodeJson } from '../ast/json.js';
 import { fromJSON, toJSON } from '../ast/serialize.js';
 import type { StaticVocabulary } from '../ast/vocabulary.js';
-import {
-  hasSlot,
-  isRowNode,
-  nodeAt,
-  rowArgs,
-  setSlot,
-  slotValue,
-  type Caret,
-  type Path,
-  type SlotName,
-} from './caret.js';
+import { rowArgs, setSlot, slotValue, type Caret } from './caret.js';
 import { EngineError } from './errors.js';
 import { cloneEnvelope } from './internal.js';
-import { applyOp, envelopeOf, type EditingState, type Op, type Position, type ReplacePosition } from './ops.js';
+import {
+  applyOp,
+  envelopeOf,
+  requireRowParent,
+  requireSlotParent,
+  type EditingState,
+  type Op,
+  type Position,
+  type ReplacePosition,
+} from './ops.js';
 
-/** The reverse-step vocabulary (format v1, additive) — see the module header. */
+/** The reverse-step vocabulary (additive) — see the module header. */
 export type RevOp =
   | {
       readonly rev: 'revDelete';
@@ -82,13 +81,14 @@ export interface OpLogEntry {
   readonly caretBefore: Caret;
 }
 
-/** The session's op log, format-versioned from day one (`v: 1`). Additive-only:
- *  later versions may add fields and rev kinds, never rename or reshape these.
- *  `entries[0].before` is the session's pre-first-edit envelope, so a full
- *  walk-back lands on a value the log itself carries. The LIVE undo stack is
- *  serialized — an entry popped by undo leaves the log until a redo re-logs it. */
+/** The session's op log, format-versioned (`v: 2`; there is no v1 reader).
+ *  Additive-only: later versions may add fields and rev kinds, never rename or
+ *  reshape these. `entries[0].before` is the session's pre-first-edit
+ *  envelope, so a full walk-back lands on a value the log itself carries. The
+ *  LIVE undo stack is serialized — an entry popped by undo leaves the log
+ *  until a redo re-logs it. */
 export interface OpLog {
-  readonly v: 1;
+  readonly v: 2;
   readonly entries: readonly OpLogEntry[];
 }
 
@@ -210,7 +210,7 @@ export function applyRevOp(env: Envelope, rev: RevOp, vocabulary?: StaticVocabul
   return toJSON(fromJSON(next, vocabulary));
 }
 
-/** Serialize the session's live undo log into the versioned OpLog (v1): each
+/** Serialize the session's live undo log into the versioned OpLog (v2): each
  *  unit's ops replayed op-by-op from the unit's own pre-unit snapshot — the
  *  reducer is pure and deterministic (the same walk redo() performs), so
  *  every op gets the exact pre-op envelope/caret its rev is derived from. */
@@ -231,21 +231,5 @@ export function serializeOpLog(state: EditingState): OpLog {
     }
     entries.push({ ops, before: entry.before, caretBefore: entry.caretBefore });
   }
-  return { v: 1, entries };
-}
-
-function requireSlotParent(env: Envelope, path: Path, slot: SlotName): NodeJson {
-  const parent = nodeAt(env, path);
-  if (parent === null || !hasSlot(parent, slot)) {
-    throw new EngineError('unknown-position', `oplog: no node with slot '${slot}' at path [${path.join(',')}]`);
-  }
-  return parent;
-}
-
-function requireRowParent(env: Envelope, path: Path): NodeJson {
-  const parent = nodeAt(env, path);
-  if (parent === null || !isRowNode(parent)) {
-    throw new EngineError('unknown-position', `oplog: no args row at path [${path.join(',')}]`);
-  }
-  return parent;
+  return { v: 2, entries };
 }

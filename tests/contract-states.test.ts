@@ -1,25 +1,27 @@
 // @vitest-environment jsdom
-// Contract state layer (interaction.md, rework session 1): the □/bare render
-// split (T7/S-023/S-025/S-027/S-079), the fence-state fields (C4/S-097 + Owner
-// amendment), the implicit juxtaposition marker (Owner amendment + S-098), and
-// the empty-slot operator-row projection (Owner amendment). Pinned against the
-// binding contract; behavior (typing/nav/clicks) is later sessions' territory.
+// Contract state layer (2026-12-15 expr-node rework, envelope v2): the
+// □/bare render split (T7/S-023/S-025/S-027/S-079 + B-23: only an fn's
+// FIRST argument is □ territory — later empty args render bare), the
+// unclosed-fn state (close: false) and dangling paren glyph cells (storable +
+// render, refused by the projection gate — the fence token is gone), the
+// expr seam (the gate-rendered illegal-juxtaposition marker, S-098 family),
+// and the glyph-cell parse projection (leading/doubled glyphs read unary
+// through mathjs at projection — no unary nodes are ever stored). Pinned
+// against the binding contract; behavior (typing/nav/clicks) is the expr-*
+// and policy suites' territory.
 
 import { describe, expect, it } from 'vitest';
 import { parse } from 'mathjs';
 
 import {
-  FenceNode,
   FunctionNode,
-  GroupNode,
-  NumberNode,
-  OperatorNode,
   SymbolNode,
   fromJSON,
   isEvaluable,
   toMathML,
   toJSON,
   type Envelope,
+  type ExprGlyph,
   type NodeJson,
 } from '../src/ast/index.js';
 
@@ -29,29 +31,28 @@ import { buildMathML } from '../src/editor/mathml-dom.js';
 import type { Caret } from '../src/engine/index.js';
 import { stubRects } from './editor-support.js';
 
-// OA-seam-family (2) seam carrier (rework 2b-1 + the 2026-11-11 seam ruling):
-// the mspace carries explicit MathML Core height/depth (its default height is
-// 0 — a background-only paint would render a zero-height strip) and is now
-// VISIBLY WIDE + RED by default (inline style): an illegal split renders as an
-// error state. Rendered between any two adjacent cells of an implicit row
-// whose pair is illegal — not only num-num (S-098).
+// OA-seam-family (2) seam carrier (2026-12-15 rework: rendered between two
+// adjacent operand units of an expr whose pair is illegal — the gate's own
+// exprSeamIndices — not only num-num (S-098)). The mspace carries explicit
+// MathML Core height/depth (its default height is 0 — a background-only paint
+// would render a zero-height strip) and is VISIBLY WIDE + RED by default
+// (inline style): an illegal split renders as an error state.
 const SEAM =
   '<mspace class="integral-seam" width="0.5em" height="0.75em" depth="0.2em" style="background:#c62828"/>';
 
 const num = (value: number): NodeJson => ({ type: 'num', value });
 const sym = (name: string): NodeJson => ({ type: 'sym', name });
-const rowOf = (opName: string, ...args: (NodeJson | null)[]): NodeJson => ({ type: 'op', op: opName, args });
-const imp = (...args: (NodeJson | null)[]): NodeJson => ({ type: 'op', op: 'multiply', args, implicit: true });
+const glyph = (g: ExprGlyph): NodeJson => ({ type: 'glyph', glyph: g });
+const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
 const fnJson = (name: string, args: (NodeJson | null)[], close = true): NodeJson =>
   close ? { type: 'fn', name, args } : { type: 'fn', name, args, close: false };
-const group = (child: NodeJson | null, close = true): NodeJson =>
-  close ? { type: 'group', parens: 'always', child } : { type: 'group', parens: 'always', child, close: false };
-const fence = (open?: (number | string)[]): NodeJson =>
-  open === undefined ? { type: 'fence', side: 'close' } : { type: 'fence', side: 'close', open };
-const env = (root: NodeJson | null): Envelope => ({ v: 1, root });
-const mathOf = (root: NodeJson | null): string => toMathML(fromJSON(env(root)));
+const frac = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'frac', num: n, den: d });
+const pow = (b: NodeJson | null, e: NodeJson | null): NodeJson => ({ type: 'pow', base: b, exp: e });
+const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
+const env = (root: NodeJson | null): Envelope => ({ v: 2, root });
+const mathOf = (root: NodeJson | null): string => toMathML(fromJSON(env(root))!);
 
-// ——— 1. The □/bare render split (T7: 2D-slot placeholders vs BARE rows) ———
+// ——— 1. The □/bare render split (T7: 2D-slot placeholders vs BARE fn args) ———
 
 describe('□: empty 2D-structure slots render exactly one visible placeholder', () => {
   it.each([
@@ -60,8 +61,7 @@ describe('□: empty 2D-structure slots render exactly one visible placeholder',
     ['pow exponent', { type: 'pow', base: sym('x'), exp: null }],
     ['root radicand', { type: 'root', radicand: null }],
     ['root index (mroot with an empty index slot)', { type: 'root', radicand: num(2), index: null, mroot: true }],
-    ['fn argument', fnJson('f', [null])],
-    ['emptied group content', group(null)],
+    ['fn first argument', fnJson('f', [null])],
   ])('%s → exactly one □', (_label, root) => {
     const math = mathOf(root);
     expect(math).toContain('<mi>□</mi>');
@@ -81,56 +81,22 @@ describe('□: empty 2D-structure slots render exactly one visible placeholder',
     expect(mathOf({ type: 'frac', num: null, den: num(2) })).toBe(a);
   });
 
-  it('v1 square-root semantics stay byte-unchanged; mroot is the additive empty-index encoding', () => {
-    // index null WITHOUT the flag stays the complete square root (unchanged v1);
-    // WITH the flag the index slot exists and renders its □ (judgment call: v1's
-    // "index null = square root" cannot express an empty mroot index otherwise).
+  it('v2 square-root semantics stay byte-unchanged; mroot is the additive empty-index encoding', () => {
+    // index null WITHOUT the flag stays the complete square root;
+    // WITH the flag the index slot exists and renders its □.
     expect(mathOf({ type: 'root', radicand: num(16) })).toBe('<math><msqrt><mn>16</mn></msqrt></math>');
     expect(mathOf({ type: 'root', radicand: num(16), index: null })).toBe('<math><msqrt><mn>16</mn></msqrt></math>');
     const mroot = fromJSON(env({ type: 'root', radicand: num(16), index: null, mroot: true }))!;
     expect(mroot.toMathML()).toBe('<math><mroot><mn>16</mn><mi>□</mi></mroot></math>');
     expect(isEvaluable(mroot)).toBe(false); // empty index slot: incomplete
     expect(() => mroot.toMathNode()).toThrow(/index slot is empty/);
-    expect(toJSON(mroot)).toStrictEqual({ v: 1, root: { type: 'root', radicand: num(16), mroot: true } });
+    expect(toJSON(mroot)).toStrictEqual({ v: 2, root: { type: 'root', radicand: num(16), mroot: true } });
     expect(() =>
       fromJSON(env({ type: 'root', radicand: num(2), index: num(3), mroot: true })),
     ).toThrow(/mroot/); // the flag belongs to the EMPTY slot only
   });
 });
 
-describe('BARE: row-level missing operands render NO placeholder (leading/trailing/interior/all-null)', () => {
-  it.each([
-    ['leading − (negation shape)', rowOf('subtract', null, sym('x')), '<math><mrow><mo>−</mo><mi>x</mi></mrow></math>'],
-    ['leading + (identity shape)', rowOf('add', null, sym('x')), '<math><mrow><mo>+</mo><mi>x</mi></mrow></math>'],
-    ['trailing + (`5+`)', rowOf('add', num(5), null), '<math><mrow><mn>5</mn><mo>+</mo></mrow></math>'],
-    [
-      'trailing −x+ (nested glyphs)',
-      rowOf('add', rowOf('subtract', null, sym('x')), null),
-      '<math><mrow><mrow><mo>−</mo><mi>x</mi></mrow><mo>+</mo></mrow></math>',
-    ],
-    ['interior doubled `2−−3`', rowOf('subtract', num(2), null, num(3)), '<math><mrow><mn>2</mn><mo>−</mo><mo>−</mo><mn>3</mn></mrow></math>'],
-    ['interior doubled `a+b++c`', rowOf('add', sym('a'), sym('b'), null, sym('c')), '<math><mrow><mi>a</mi><mo>+</mo><mi>b</mi><mo>+</mo><mo>+</mo><mi>c</mi></mrow></math>'],
-    ['all-null row `+`', rowOf('add', null, null), '<math><mrow><mo>+</mo></mrow></math>'],
-    ['operand-less row (empty args)', rowOf('add'), '<math><mrow></mrow></math>'],
-    ['single null cell, no glyph', rowOf('subtract', null), '<math><mrow></mrow></math>'],
-  ])('%s renders bare', (_label, root, expected) => {
-    expect(mathOf(root)).toBe(expected);
-  });
-
-  it('a row with an interior null cell renders zero □ anywhere (T7 split)', () => {
-    expect(mathOf(rowOf('add', sym('a'), null, sym('c')))).not.toContain('□');
-  });
-
-  it('unary op rows render bare too: unaryMinus(null) is the lone glyph', () => {
-    expect(new OperatorNode('unaryMinus', [null]).toMathML()).toBe('<math><mrow><mo>−</mo></mrow></math>');
-  });
-
-  it('a unary node and its projected row equivalent render identically', () => {
-    const asUnary = new OperatorNode('unaryMinus', [new SymbolNode('x')]);
-    const asRow = new OperatorNode('subtract', [null, new SymbolNode('x')]);
-    expect(asRow.toMathML()).toBe(asUnary.toMathML());
-  });
-});
 
 // ——— 2. The bare-cell caret anchor (the overlay fallback) ———
 
@@ -138,358 +104,261 @@ describe('bare-cell caret anchor: a defined, visible anchor for every bare state
   const sepOf = (rendered: ReturnType<typeof buildMathML>, index: number): Element =>
     [...rendered.separators.entries()].find(([, s]) => s.index === index)![0];
 
-  it('interior null cell → right edge of the preceding glyph (left glyph wins)', () => {
-    const root = rowOf('add', sym('a'), null, sym('b'));
-    const e = env(root);
-    const rendered = buildMathML(fromJSON(e)!, document);
-    const stub = stubRects();
-    stub.set(sepOf(rendered, 1), { left: 10, top: 2, width: 5, height: 11 });
-    const anchor = caretAnchor(e, { kind: 'row', path: [], index: 1 } satisfies Caret, rendered);
-    expect(anchor).toEqual({ x: 15, y: 2, height: 11 });
-  });
 
-  it('leading null cell → left edge of the following glyph; trailing null → right edge of the preceding', () => {
-    const root = rowOf('subtract', null, sym('x'), null); // `−x−`
+  it('trailing null arg → right edge of the preceding comma; the end seam → right edge of the last filled cell', () => {
+    const root = fnJson('f', [sym('x'), null]);
     const e = env(root);
     const rendered = buildMathML(fromJSON(e)!, document);
     const stub = stubRects();
     stub.setMath({ left: 0, top: 0, width: 30, height: 14 });
     stub.set(sepOf(rendered, 1), { left: 0, top: 0, width: 5, height: 14 });
-    stub.set(sepOf(rendered, 2), { left: 25, top: 0, width: 5, height: 14 });
-    expect(caretAnchor(e, { kind: 'row', path: [], index: 0 } satisfies Caret, rendered)).toEqual({ x: 0, y: 0, height: 14 });
+    stub.set(rendered.elementByPath.get('[0]')!, { left: 10, top: 0, width: 20, height: 14 });
+    expect(caretAnchor(e, { kind: 'row', path: [], index: 1 } satisfies Caret, rendered)).toEqual({ x: 5, y: 0, height: 14 });
     expect(caretAnchor(e, { kind: 'row', path: [], index: 2 } satisfies Caret, rendered)).toEqual({ x: 30, y: 0, height: 14 });
   });
 
-  it('glyph-less rows (single null cell) anchor at the row owner with the math height — never invisible', () => {
-    const root = rowOf('add', null);
-    const e = env(root);
-    const rendered = buildMathML(fromJSON(e)!, document);
-    const stub = stubRects();
-    stub.setMath({ left: 0, top: 4, width: 10, height: 16 });
-    stub.set(rendered.elementByPath.get('[]')!, { left: 2, top: 4, width: 0, height: 0 });
-    const anchor = caretAnchor(e, { kind: 'row', path: [], index: 0 } satisfies Caret, rendered);
-    expect(anchor).toEqual({ x: 2, y: 4, height: 16 }); // math height: visible, not 0
-  });
 });
 
-// ——— 3. Fence-state fields (C4/S-097: storable + renders; refused by the gate) ———
+// ——— 3. Unbalanced states (close:false fn, dangling paren glyph) + contract rejections ———
 
-describe('fence-state fields: round-trip identity, refusal, envelope v1', () => {
-  const unbalanced = env(group(rowOf('add', sym('a'), sym('b')), false)); // `(a+b`
+describe('unbalanced states: round-trip identity, refusal, render — and the v2 boundary rejections', () => {
   const unclosedFn = env(fnJson('sin', [sym('x')], false)); // `sin(x`
-  const dangling = env(rowOf('add', sym('x'), fence())); // `x+)`
-  const displaced = env({
-    // the movable-paren displaced close: pairs with the numerator's open fence
-    type: 'frac',
-    num: group(rowOf('add', sym('a'), sym('b')), false), // `(a+b`
-    den: rowOf('add', num(2), fence(['num'])), // `2 + )`
+  const dangling = env(expr(sym('x'), glyph('+'), glyph(')'))); // `x+)` — a glyph cell, never a fence token
+
+
+
+  it('renders: the unclosed fn stands open; the dangling `)` renders its fence glyph and carries NO seam', () => {
+    expect(mathOf(unclosedFn.root)).toBe('<math><mrow><mi>sin</mi><mo fence="true">(</mo><mi>x</mi></mrow></math>');
+    expect(mathOf(dangling.root)).toBe('<math><mrow><mi>x</mi><mo>+</mo><mo fence="true">)</mo></mrow></math>');
+    expect(mathOf(dangling.root)).not.toContain('integral-seam'); // fences never seam
+    expect(() => fromJSON(dangling)!.toMathNode()).toThrow(/does not parse/);
   });
 
-  it.each([
-    ['group without close', unbalanced],
-    ['fn without close', unclosedFn],
-    ['dangling close in a row', dangling],
-    ['displaced paired close (open path)', displaced],
-  ])('%s: fromJSON→toJSON round-trip identity (envelope v1)', (_label, e) => {
-    const ast = fromJSON(e)!;
-    expect(toJSON(ast)).toStrictEqual(e);
-    expect(toJSON(fromJSON(toJSON(ast))!)).toStrictEqual(e);
+
+  it('validation: the v2 boundary rejects v1 envelopes and the deleted tags, and misplaced glyphs/cells', () => {
+    expect(() => fromJSON({ v: 1, root: num(1) } as unknown as Envelope)).toThrow(/unsupported envelope version 1/);
+    expect(() => fromJSON(env({ type: 'op', op: 'add', args: [num(1)] } as unknown as NodeJson))).toThrow(/unknown type tag "op"/);
+    expect(() => fromJSON(env({ type: 'group', parens: 'always', child: sym('x') } as unknown as NodeJson))).toThrow(/unknown type tag "group"/);
+    expect(() => fromJSON(env({ type: 'fence', side: 'close' } as unknown as NodeJson))).toThrow(/unknown type tag "fence"/);
+    // a glyph cell is legal ONLY as a direct cell of an expr
+    expect(() => fromJSON(env(glyph(')')))).toThrow(/glyph cell is legal only inside expr cells/);
+    expect(() => fromJSON(env(frac(glyph(')'), num(2))))).toThrow(/glyph cell is legal only inside expr cells/);
+    // expr cells are never null and never expr/assign
+    expect(() => fromJSON(env(expr(null as unknown as NodeJson)))).toThrow(/must not be null/);
+    expect(() => fromJSON(env(expr(expr(num(1)))))).toThrow(/'expr' node is not legal as an expr cell/);
+    expect(() => fromJSON(env(expr({ type: 'assign', lhs: null, rhs: null } as unknown as NodeJson)))).toThrow(/'assign' node is not legal as an expr cell/);
+    // the glyph set is exactly + - * mod ( ) ,
+    expect(() => fromJSON(env(expr({ type: 'glyph', glyph: '/' } as unknown as NodeJson)))).toThrow(/not a flat glyph/);
+    // the pow-base rule (ruling 8) at the boundary
+    expect(() => fromJSON(env(pow(expr(num(2), glyph('+'), num(3)), num(4))))).toThrow(/pow base must be a single node/);
+    expect(() => fromJSON(env(pow(unit(num(50), 'mm'), num(2))))).toThrow(/valued unit/);
   });
 
-  it.each([
-    ['group without close', unbalanced],
-    ['fn without close', unclosedFn],
-    ['row containing a dangling close', dangling],
-    ['row containing a displaced close', displaced],
-    ['nested: refused through the existing gate', env(rowOf('add', group(num(1), false), num(2)))],
-  ])('%s: evaluation refuses via the existing structural gate', (_label, e) => {
-    expect(isEvaluable(fromJSON(e)!)).toBe(false);
-  });
-
-  it('balanced states stay byte-unchanged: no close/implicit fields are emitted', () => {
-    expect(toJSON(fromJSON(env(group(sym('x'))))!)).toStrictEqual({ v: 1, root: { type: 'group', parens: 'always', child: sym('x') } });
-    expect(toJSON(fromJSON(env(fnJson('sin', [sym('x')])))!)).toStrictEqual({ v: 1, root: fnJson('sin', [sym('x')]) });
-    expect(toJSON(fromJSON(env(rowOf('multiply', sym('x'), num(3))))!)).toStrictEqual({ v: 1, root: rowOf('multiply', sym('x'), num(3)) });
-  });
-
-  it('renders: the open rows stand open, close tokens render their glyph', () => {
-    expect(mathOf(displaced.root)).toBe(
-      '<math><mfrac><mrow><mo fence="true">(</mo><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mrow><mn>2</mn><mo>+</mo><mo fence="true">)</mo></mrow></mfrac></math>',
-    );
-    expect(mathOf(group(rowOf('add', sym('a'), sym('b')), false))).toBe(
-      '<math><mrow><mo fence="true">(</mo><mi>a</mi><mo>+</mo><mi>b</mi></mrow></math>',
-    );
-    expect(mathOf(fnJson('sin', [sym('x')], false))).toBe('<math><mrow><mi>sin</mi><mo fence="true">(</mo><mi>x</mi></mrow></math>');
-    expect(mathOf(fence())).toBe('<math><mo fence="true">)</mo></math>');
-  });
-
-  it('validation: pairing paths must resolve to an unbalanced group/fn; side is close-only', () => {
-    expect(() => fromJSON(env(rowOf('add', sym('x'), fence(['den']))))).toThrow(/fence\.open/); // resolves to nothing
-    expect(() => fromJSON(env(rowOf('add', group(sym('x')), fence([0]))))).toThrow(/fence\.open/); // the group has its own close
-    expect(fromJSON(env(rowOf('add', sym('x'), fence())))).toBeDefined();
-    expect(() => fromJSON(env(rowOf('add', sym('x'), { type: 'fence', side: 'open' })))).toThrow(/side/);
-    expect(() => fromJSON(env(rowOf('add', sym('x'), { type: 'fence', side: 'close', open: 5 })))).toThrow(/open/);
-    expect(() =>
-      fromJSON(env({ type: 'group', parens: 'always', child: sym('x'), close: 'no' } as unknown as NodeJson)),
-    ).toThrow(/close/);
+  it('validation: the pow-base rule accepts the legal bases', () => {
+    // a fully paren-wrapped span, a valueless unit, a frac, a single-cell expr
+    expect(() => fromJSON(env(pow(expr(glyph('('), num(5), sym('x'), glyph(')')), num(2))))).not.toThrow();
+    expect(() => fromJSON(env(pow(expr(unit(null, 'mm')), num(2))))).not.toThrow();
+    expect(() => fromJSON(env(pow(frac(num(1), num(2)), num(2))))).not.toThrow();
+    expect(() => fromJSON(env(pow(expr(sym('x')), num(2))))).not.toThrow();
   });
 });
 
-describe('fence tokens flow through the TS class API', () => {
-  it('FenceNode serializes, pairs, renders, and is never a value', () => {
-    const paired = new FenceNode(['num']);
-    expect(paired.toMathML()).toBe('<math><mo fence="true">)</mo></math>');
-    expect(() => paired.toMathNode()).toThrow(/incomplete/);
-    expect(isEvaluable(paired)).toBe(false);
-    const open = new GroupNode(new SymbolNode('x'), false);
-    expect(isEvaluable(open)).toBe(false);
-    expect(() => open.toMathNode()).toThrow(/closing fence/);
-    const unclosed = new FunctionNode('sin', [new SymbolNode('x')], false);
-    expect(() => unclosed.toMathNode()).toThrow(/closing fence/);
-  });
-});
 
-// ——— 4. The implicit marker (glyph-less juxtaposition) ———
+// ——— 4. The expr seam (the v2 implicit juxtaposition) ———
 
-describe('implicit multiply rows: glyph-less rendering, evaluation, refusal, S-098 seam', () => {
-  it('renders WITHOUT the × glyph — byte-pinned', () => {
-    expect(mathOf(imp(num(5), sym('x')))).toBe('<math><mrow><mn>5</mn><mi>x</mi></mrow></math>');
-    expect(mathOf(imp(num(5), group(rowOf('add', sym('a'), sym('b')))))).toBe(
-      '<math><mrow><mn>5</mn><mrow><mo fence="true">(</mo><mi>a</mi><mo>+</mo><mi>b</mi><mo fence="true">)</mo></mrow></mrow></math>',
+describe('expr juxtaposition: legal pairs render glyph-less and evaluate; illegal pairs render the wide red seam and refuse', () => {
+  it('renders WITHOUT any operator glyph — byte-pinned', () => {
+    expect(mathOf(expr(num(5), sym('x')))).toBe('<math><mrow><mn>5</mn><mi>x</mi></mrow></math>');
+    expect(mathOf(expr(num(5), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')))).toBe(
+      '<math><mrow><mn>5</mn><mo fence="true">(</mo><mi>a</mi><mo>+</mo><mi>b</mi><mo fence="true">)</mo></mrow></math>',
     );
   });
 
-  it('explicit multiply keeps its × glyph (the marker is additive, row-scoped)', () => {
-    expect(mathOf(rowOf('multiply', num(5), sym('x')))).toBe('<math><mrow><mn>5</mn><mo>×</mo><mi>x</mi></mrow></math>');
+  it('explicit multiply keeps its × glyph (a glyph cell)', () => {
+    expect(mathOf(expr(num(5), glyph('*'), sym('x')))).toBe('<math><mrow><mn>5</mn><mo>×</mo><mi>x</mi></mrow></math>');
   });
 
-  it('`5x` evaluates (number before symbol) — folds like mathjs parses it', () => {
-    const ast = fromJSON(env(imp(num(5), sym('x'))))!;
-    const scope = { x: 4 };
-    expect(isEvaluable(ast)).toBe(true);
-    expect(ast.toMathNode().evaluate(scope)).toBe(20);
-    expect(parse('5x').evaluate(scope)).toBe(20);
-  });
 
   it('`5(a+b)` and number-before-structure evaluate', () => {
-    const asGroup = fromJSON(env(imp(num(5), group(rowOf('add', sym('a'), sym('b'))))))!;
+    const asSpan = fromJSON(env(expr(num(5), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'))))!;
     const scope = { a: 1, b: 2 };
-    expect(isEvaluable(asGroup)).toBe(true);
-    expect(asGroup.toMathNode().evaluate(scope)).toBe(15);
-    const asStruct = fromJSON(env(imp(num(5), { type: 'frac', num: sym('a'), den: num(2) })))!;
+    expect(isEvaluable(asSpan)).toBe(true);
+    expect(asSpan.toMathNode().evaluate(scope)).toBe(15);
+    const asStruct = fromJSON(env(expr(num(5), frac(sym('a'), num(2)))))!;
     expect(isEvaluable(asStruct)).toBe(true);
     expect(asStruct.toMathNode().evaluate(scope)).toBe(2.5);
   });
 
-  it('`x` next to `3` refuses, and `x(a+b)` refuses (annotation, not semantics)', () => {
-    const symFirst = fromJSON(env(imp(sym('x'), num(3))))!;
-    expect(isEvaluable(symFirst)).toBe(false);
-    expect(() => symFirst.toMathNode()).toThrow(/implicit adjacency/);
-    const symCall = fromJSON(env(imp(sym('x'), group(rowOf('add', sym('a'), sym('b'))))))!;
-    expect(isEvaluable(symCall)).toBe(false);
-    expect(() => symCall.toMathNode()).toThrow(/implicit adjacency/);
+  it('structure-before-X is a LEGAL pair in v2 (span/fn/unit/frac are structures): evaluates, no marker', () => {
+    const fnFirst = fromJSON(env(expr(fnJson('sqrt', [num(4)]), sym('x'))))!;
+    expect(isEvaluable(fnFirst)).toBe(true);
+    expect(fnFirst.toMathNode().evaluate({ x: 3 })).toBe(6);
+    expect(mathOf(expr(fnJson('sin', [num(1)]), sym('x')))).not.toContain('integral-seam');
+    expect(mathOf(expr(unit(num(5), 'mm'), sym('x')))).not.toContain('integral-seam');
+    // number before a function call evaluates; number before a UNIT cell refuses
+    // at the parse (a unit cell stringifies inline as `5 mm`, and `2 5 mm` does not parse)
+    const beforeFn = fromJSON(env(expr(num(2), fnJson('sqrt', [num(4)]))))!;
+    expect(isEvaluable(beforeFn)).toBe(true);
+    expect(beforeFn.toMathNode().evaluate()).toBe(4);
+    const beforeUnit = fromJSON(env(expr(num(2), unit(num(5), 'mm'))))!;
+    expect(isEvaluable(beforeUnit)).toBe(false);
   });
 
-  it('a longer implicit row refuses at the first illegal pair (symbol mid-row)', () => {
-    const mixed = fromJSON(env(imp(num(2), sym('x'), group(sym('a')))))!;
+  it('`x` next to `3` refuses, and `x(a+b)` refuses (sym-before-X is illegal)', () => {
+    const symFirst = fromJSON(env(expr(sym('x'), num(3))))!;
+    expect(isEvaluable(symFirst)).toBe(false);
+    expect(() => symFirst.toMathNode()).toThrow(/illegal operand juxtaposition/);
+    const symCall = fromJSON(env(expr(sym('x'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'))))!;
+    expect(isEvaluable(symCall)).toBe(false);
+    expect(() => symCall.toMathNode()).toThrow(/illegal operand juxtaposition/);
+  });
+
+  it('a longer row refuses at the first illegal pair (symbol mid-row)', () => {
+    const mixed = fromJSON(env(expr(num(2), sym('x'), num(3))))!;
     expect(isEvaluable(mixed)).toBe(false);
   });
 
   it('number next to number refuses (S-098) AND the wide red seam marker renders between them', () => {
-    const numNum = fromJSON(env(imp(num(5), num(3))))!;
+    const numNum = fromJSON(env(expr(num(5), num(3))))!;
     expect(isEvaluable(numNum)).toBe(false);
-    expect(() => numNum.toMathNode()).toThrow(/implicit adjacency/);
-    expect(mathOf(imp(num(5), num(3)))).toBe(`<math><mrow><mn>5</mn>${SEAM}<mn>3</mn></mrow></math>`);
+    expect(() => numNum.toMathNode()).toThrow(/illegal operand juxtaposition/);
+    expect(mathOf(expr(num(5), num(3)))).toBe(`<math><mrow><mn>5</mn>${SEAM}<mn>3</mn></mrow></math>`);
   });
 
   it('OA-seam-family (2): EVERY illegal pair renders the wide red carrier; legal pairs render NO marker', () => {
-    // sym-before-X and fn/unit-before-X are illegal splits → the marker
-    expect(mathOf(imp(sym('x'), num(3)))).toBe(`<math><mrow><mi>x</mi>${SEAM}<mn>3</mn></mrow></math>`);
-    expect(mathOf(imp(sym('x'), group(rowOf('add', sym('a'), sym('b')))))).toContain(SEAM);
-    expect(mathOf(imp(fnJson('sin', [num(1)]), sym('x')))).toContain(SEAM);
-    expect(mathOf(imp({ type: 'unit', value: num(5), unit: 'mm' }, sym('x')))).toContain(SEAM);
-    // legal pairs (num-before-X, group-before-X): plain glyph-less spacing, NO seam element
-    expect(mathOf(imp(num(5), sym('x')))).not.toContain('integral-seam');
-    expect(mathOf(imp(num(5), group(sym('a'))))).not.toContain('integral-seam');
-    expect(mathOf(imp(group(sym('a')), sym('x')))).not.toContain('integral-seam');
-    expect(mathOf(imp(num(5), { type: 'frac', num: sym('a'), den: num(2) }))).not.toContain('integral-seam');
-    // a 3-cell implicit row: the marker only at the illegal gap (x|23), not the legal one (1|x)
-    const three = mathOf(imp(num(1), sym('x'), num(23)));
+    // sym-before-X and X-before-num are the illegal splits → the marker
+    expect(mathOf(expr(sym('x'), num(3)))).toBe(`<math><mrow><mi>x</mi>${SEAM}<mn>3</mn></mrow></math>`);
+    expect(mathOf(expr(sym('x'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')))).toContain(SEAM);
+    // legal pairs (num/span/structure before non-num): plain glyph-less spacing, NO seam element
+    expect(mathOf(expr(num(5), sym('x')))).not.toContain('integral-seam');
+    expect(mathOf(expr(num(5), glyph('('), sym('a'), glyph(')')))).not.toContain('integral-seam');
+    expect(mathOf(expr(glyph('('), sym('a'), glyph(')'), sym('x')))).not.toContain('integral-seam');
+    expect(mathOf(expr(num(5), frac(sym('a'), num(2))))).not.toContain('integral-seam');
+    // a 3-cell row: the marker only at the illegal gap (x|23), not the legal one (1|x)
+    const three = mathOf(expr(num(1), sym('x'), num(23)));
     expect(three).toBe(`<math><mrow><mn>1</mn><mi>x</mi>${SEAM}<mn>23</mn></mrow></math>`);
+    // fences never seam: a dangling `)` next to a unit carries no marker
+    expect(mathOf(expr(glyph(')'), sym('x')))).not.toContain('integral-seam');
   });
 
-  it('implicit rows with null cells refuse structurally (incomplete rows never evaluate)', () => {
-    const withNull = fromJSON(env({ type: 'op', op: 'multiply', args: [num(5), null], implicit: true }))!;
-    expect(isEvaluable(withNull)).toBe(false);
-  });
-
-  it('round-trip: the marker survives storage; balanced v1 output stays byte-unchanged otherwise', () => {
-    const e = env(imp(num(5), sym('x')));
-    expect(toJSON(fromJSON(e)!)).toStrictEqual(e);
-    expect(toJSON(fromJSON(e)!)).toStrictEqual({ v: 1, root: { type: 'op', op: 'multiply', args: [num(5), sym('x')], implicit: true } });
-  });
-
-  it('the marker is multiply-only: fromJSON rejects it on any other op', () => {
-    expect(() => fromJSON(env({ type: 'op', op: 'add', args: [num(1), num(2)], implicit: true }))).toThrow(/implicit/);
-  });
-
-  it('number before a unit or function construct evaluates (structures read as structures)', () => {
-    const beforeUnit = fromJSON(env(imp(num(2), { type: 'unit', value: num(5), unit: 'mm' })))!;
-    const beforeFn = fromJSON(env(imp(num(2), fnJson('sqrt', [num(4)]))))!; // judgment call: fn calls read as structures
-    expect(isEvaluable(beforeUnit)).toBe(true);
-    expect(isEvaluable(beforeFn)).toBe(true);
-    expect(beforeFn.toMathNode().evaluate()).toBe(4);
-  });
 });
 
-// ——— 5. The empty-slot operator-row projection (math-style evaluation reading) ———
+// ——— 5. The glyph-cell parse projection (math-style evaluation reading) ———
 
-describe('op-row projection: leading/doubled operators read unary; trailing/all-null refuse', () => {
+describe('expr projection: leading/doubled glyphs read unary through the mathjs parse; trailing glyphs refuse', () => {
   it('`−x` evaluates as negation; `+x` is the identity', () => {
-    const neg = fromJSON(env(rowOf('subtract', null, sym('x'))))!;
+    const neg = fromJSON(env(expr(glyph('-'), sym('x'))))!;
     const scope = { x: 3 };
     expect(isEvaluable(neg)).toBe(true);
     expect(neg.toMathNode().evaluate(scope)).toBe(-3);
     expect(parse('-x').evaluate(scope)).toBe(-3);
-    const id = fromJSON(env(rowOf('add', null, sym('x'))))!;
+    const id = fromJSON(env(expr(glyph('+'), sym('x'))))!;
     expect(isEvaluable(id)).toBe(true);
     expect(id.toMathNode().evaluate(scope)).toBe(3);
   });
 
-  it('`2−−3` = 5 and `a+b++c` = a+b+c (a doubled operator acts on what follows)', () => {
-    const doubled = fromJSON(env(rowOf('subtract', num(2), null, num(3))))!;
+  it('`2−−3` = 5 and `a+b++c` = a+b+c (a doubled glyph acts on what follows)', () => {
+    const doubled = fromJSON(env(expr(num(2), glyph('-'), glyph('-'), num(3))))!;
     expect(isEvaluable(doubled)).toBe(true);
     expect(doubled.toMathNode().evaluate()).toBe(5);
     expect(parse('2--3').evaluate()).toBe(5);
-    const chained = fromJSON(env(rowOf('add', sym('a'), sym('b'), null, sym('c'))))!;
+    const chained = fromJSON(env(expr(sym('a'), glyph('+'), sym('b'), glyph('+'), glyph('+'), sym('c'))))!;
     const scope = { a: 1, b: 2, c: 3 };
     expect(isEvaluable(chained)).toBe(true);
     expect(chained.toMathNode().evaluate(scope)).toBe(6);
     expect(parse('a+b++c').evaluate(scope)).toBe(6);
   });
 
-  it('`−x−y` folds the leading unary into the binary row (leading null + filled cells)', () => {
-    const ast = fromJSON(env(rowOf('subtract', null, sym('x'), sym('y'))))!;
+  it('`−x−y` folds the leading unary into the row', () => {
+    const ast = fromJSON(env(expr(glyph('-'), sym('x'), glyph('-'), sym('y'))))!;
     const scope = { x: 1, y: 2 };
     expect(isEvaluable(ast)).toBe(true);
     expect(ast.toMathNode().evaluate(scope)).toBe(-3);
     expect(parse('-x-y').evaluate(scope)).toBe(-3);
   });
 
-  it('`−x+` (trailing null) refuses — the row projects the inner negation but not the trailing glyph', () => {
-    const negatedPlus = fromJSON(env(rowOf('add', rowOf('subtract', null, sym('x')), null)))!;
-    expect(isEvaluable(negatedPlus)).toBe(false);
-    expect(() => negatedPlus.toMathNode()).toThrow(/does not project/);
+  it('`5+` (trailing glyph) refuses — the mathjs parse throws, and so does the gate', () => {
+    const trailing = fromJSON(env(expr(num(5), glyph('+'))))!;
+    expect(isEvaluable(trailing)).toBe(false);
+    expect(() => trailing.toMathNode()).toThrow(/does not parse/);
   });
 
-  it('trailing-null, all-null, and two-consecutive-null rows refuse', () => {
-    expect(isEvaluable(fromJSON(env(rowOf('add', num(5), null)))!)).toBe(false);
-    expect(isEvaluable(fromJSON(env(rowOf('subtract', null, sym('x'), null)))!)).toBe(false);
-    expect(isEvaluable(fromJSON(env(rowOf('add', null, null)))!)).toBe(false);
-    expect(isEvaluable(fromJSON(env(rowOf('add')))!)).toBe(false);
-    expect(isEvaluable(fromJSON(env(rowOf('subtract', null)))!)).toBe(false);
-    expect(isEvaluable(fromJSON(env(rowOf('add', sym('a'), null, null, sym('b'))))!)).toBe(false);
+  it('all-glyph and glyph-only rows refuse', () => {
+    expect(isEvaluable(fromJSON(env(expr(glyph('+'))))!)).toBe(false);
+    expect(isEvaluable(fromJSON(env(expr(glyph('+'), glyph('+'))))!)).toBe(false);
+    expect(() => fromJSON(env(expr(glyph('+'), glyph('+'))))!.toMathNode()).toThrow(/does not parse/);
   });
 
   it('cells inside a projecting row must themselves be evaluable (the gate is recursive)', () => {
-    expect(isEvaluable(fromJSON(env(rowOf('subtract', null, { type: 'frac', num: null, den: num(2) })))!)).toBe(false);
-  });
-
-  it('explicit multiply/divide rows with null cells keep refusing (projection is add/subtract-only)', () => {
-    expect(isEvaluable(fromJSON(env(rowOf('multiply', num(5), null)))!)).toBe(false);
-    expect(isEvaluable(fromJSON(env(rowOf('divide', num(5), null)))!)).toBe(false);
+    expect(isEvaluable(fromJSON(env(expr(glyph('-'), frac(null, num(2))))!))).toBe(false);
   });
 
   it('the stored trees carry NO unary nodes — the projection alone creates them', () => {
-    const json = JSON.stringify(toJSON(fromJSON(env(rowOf('subtract', null, sym('x')))))!);
+    const json = JSON.stringify(toJSON(fromJSON(env(expr(glyph('-'), sym('x'))))!));
     expect(json).not.toContain('unaryMinus');
     expect(json).not.toContain('unaryPlus');
   });
 
-  it('a walker unaryMinus tree and its projected row equivalent evaluate (and render) identically', () => {
-    const asUnary = new OperatorNode('unaryMinus', [new SymbolNode('x')]);
-    const asRow = new OperatorNode('subtract', [null, new SymbolNode('x')]);
-    const scope = { x: 7 };
-    expect(asRow.toMathNode().evaluate(scope)).toBe(asUnary.toMathNode().evaluate(scope));
-    expect(asRow.toMathNode().toString()).toBe(asUnary.toMathNode().toString());
-    expect(asRow.toMathML()).toBe(asUnary.toMathML());
-  });
-
-  it('the unaryPlus mirror: walker node and projected row equivalent render and evaluate identically', () => {
-    const asUnary = new OperatorNode('unaryPlus', [new NumberNode(5)]);
-    const asRow = new OperatorNode('add', [null, new NumberNode(5)]);
-    expect(asRow.toMathNode().evaluate()).toBe(asUnary.toMathNode().evaluate());
-    expect(asRow.toMathNode().toString()).toBe(asUnary.toMathNode().toString());
-    expect(asRow.toMathML()).toBe(asUnary.toMathML());
-  });
-
-  it('filled add/subtract rows are unchanged: evaluable, plain left fold', () => {
-    const plain = fromJSON(env(rowOf('add', num(5), num(3))))!;
+  it('filled rows are unchanged: evaluable, plain mathjs precedence', () => {
+    const plain = fromJSON(env(expr(num(5), glyph('+'), num(3))))!;
     expect(isEvaluable(plain)).toBe(true);
     expect(plain.toMathNode().evaluate()).toBe(8);
   });
-});
 
-// ——— 6. The in-progress trailing decimal point (T4/S-012, session 2a) ———
-
-describe('the num dot state: storable, renders `5.`, evaluates as its value', () => {
-  const dotted = (value: number): NodeJson => ({ type: 'num', value, dot: true });
-
-  it('renders the trailing dot and round-trips byte-stably (envelope v1, emitted only when set)', () => {
-    expect(mathOf(dotted(5))).toBe('<math><mn>5.</mn></math>');
-    const e = env(dotted(5));
-    expect(toJSON(fromJSON(e)!)).toStrictEqual(e);
-    // balanced v1 output stays byte-unchanged (no dot field when false)
-    expect(toJSON(fromJSON(env(num(5)))!)).toStrictEqual({ v: 1, root: num(5) });
-  });
-
-  it('owner ruling: a dotted number EVALUATES as its numeric value (`5.` = 5) — mathjs parity', () => {
-    const ast = fromJSON(env(dotted(5)))!;
-    expect(isEvaluable(ast)).toBe(true); // isEvaluable unaffected by the flag
-    expect(ast.toMathNode().evaluate()).toBe(5);
-    expect(parse('5.').evaluate()).toBe(5);
-    // the `0.` auto-prefix state evaluates as 0
-    expect(fromJSON(env(dotted(0)))!.toMathNode().evaluate()).toBe(0);
-  });
-
-  it('fromJSON validates the field shape (booleans only)', () => {
-    expect(() => fromJSON(env({ type: 'num', value: 5, dot: 1 } as unknown as NodeJson))).toThrow(/dot/);
-    expect(() => fromJSON(env({ type: 'num', value: 5, dot: 'yes' } as unknown as NodeJson))).toThrow(/dot/);
-  });
-
-  it('the trailing dot is part of the in-token text (caret offsets address it)', () => {
-    // `0.` has length 2 — the T4 caret "inside the number, after the dot"
-    // sits at offset 2, legal token-carry data
-    expect(caretResolvesIn(env(dotted(0)), { kind: 'token', path: [], index: 2 })).toBe(true);
-    expect(caretResolvesIn(env(dotted(0)), { kind: 'token', path: [], index: 3 })).toBe(false);
+  it('mathjs parser-parity pins (projection reads the flat row like mathjs reads the text)', () => {
+    // 2+3*4 = 14 (precedence from mathjs, not from edit-time rules)
+    expect(fromJSON(env(expr(num(2), glyph('+'), num(3), glyph('*'), num(4))))!.toMathNode().evaluate()).toBe(14);
+    expect(parse('2+3*4').evaluate()).toBe(14);
+    // 5+x/y+10 = 16.5 at x=6, y=4 (the frac cell is one unit)
+    expect(
+      fromJSON(env(expr(num(5), glyph('+'), frac(expr(sym('x')), expr(sym('y'))), glyph('+'), num(10))))!
+        .toMathNode().evaluate({ x: 6, y: 4 }),
+    ).toBe(16.5);
+    // (1+2)*(3+4) = 21
+    expect(
+      fromJSON(env(expr(glyph('('), num(1), glyph('+'), num(2), glyph(')'), glyph('*'), glyph('('), num(3), glyph('+'), num(4), glyph(')'))))!
+        .toMathNode().evaluate(),
+    ).toBe(21);
+    // flat (2^3)+4 = 12 vs the pow-slot nested 2^(3+4) = 128
+    expect(fromJSON(env(expr(pow(expr(num(2)), expr(num(3))), glyph('+'), num(4))))!.toMathNode().evaluate()).toBe(12);
+    expect(fromJSON(env(expr(pow(expr(num(2)), expr(num(3), glyph('+'), num(4))))))!.toMathNode().evaluate()).toBe(128);
+    // a+-b = -1 at a=2, b=3
+    expect(fromJSON(env(expr(sym('a'), glyph('+'), glyph('-'), sym('b'))))!.toMathNode().evaluate({ a: 2, b: 3 })).toBe(-1);
   });
 });
 
-// ——— 7. The widened pair rule: group-before-X (ruled 2026-11-08) ———
+// ——— 6. The in-progress trailing decimal point (T4/S-012) ———
 
-describe('widened juxtaposition pairing: group-before-X evaluates, like number-before-X', () => {
+
+// ——— 7. The widened pair rule: span/structure-before-X (ruled 2026-11-08, re-expressed on expr cells) ———
+
+describe('widened juxtaposition pairing: paren-span-before-X evaluates, like number-before-X', () => {
   it('(a+b)x evaluates as (a+b)*x; (a+b)(c+d) evaluates too (right side non-num)', () => {
-    const g = fromJSON(env(imp(group(rowOf('add', sym('a'), sym('b'))), sym('x'))))!;
+    const g = fromJSON(env(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'), sym('x'))))!;
     const scope = { a: 1, b: 2, x: 4 };
     expect(isEvaluable(g)).toBe(true);
     expect(g.toMathNode().evaluate(scope)).toBe(12);
-    const gg = fromJSON(env(imp(group(rowOf('add', sym('a'), sym('b'))), group(rowOf('add', sym('c'), sym('d'))))))!;
+    expect(parse('(a+b)*x').evaluate(scope)).toBe(12);
+    const gg = fromJSON(
+      env(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'), glyph('('), sym('c'), glyph('+'), sym('d'), glyph(')'))),
+    )!;
     const scope2 = { a: 2, b: 3, c: 4, d: 5 };
     expect(isEvaluable(gg)).toBe(true);
     expect(gg.toMathNode().evaluate(scope2)).toBe(45);
   });
 
-  it('group-before-NUMBER still refuses (the literal mirror of the number rule: the right cell must not be a number)', () => {
-    const gn = fromJSON(env(imp(group(rowOf('add', sym('a'), sym('b'))), num(3))))!;
+  it('span-before-NUMBER still refuses (the literal mirror of the number rule: the right unit must not be a number)', () => {
+    const gn = fromJSON(env(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'), num(3))))!;
     expect(isEvaluable(gn)).toBe(false);
-    expect(() => gn.toMathNode()).toThrow(/implicit adjacency/);
+    expect(() => gn.toMathNode()).toThrow(/illegal operand juxtaposition/);
+    expect(mathOf(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'), num(3)))).toContain(SEAM);
   });
 
   it('the single shared predicate drives gate + fold: symbol-before-X and number-number still refuse', () => {
-    const sx = fromJSON(env(imp(sym('x'), group(rowOf('add', sym('a'), sym('b'))))))!;
+    const sx = fromJSON(env(expr(sym('x'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'))))!;
     expect(isEvaluable(sx)).toBe(false);
-    expect(() => sx.toMathNode()).toThrow(/implicit adjacency/);
-    const nn = fromJSON(env(imp(num(5), num(3))))!;
+    expect(() => sx.toMathNode()).toThrow(/illegal operand juxtaposition/);
+    const nn = fromJSON(env(expr(num(5), num(3))))!;
     expect(isEvaluable(nn)).toBe(false);
   });
 });

@@ -2,19 +2,18 @@
 // absolutely-positioned blinking div over the editor container, anchored from
 // getBoundingClientRect() of the UID-mapped elements. In-token positions paint
 // at the per-CHARACTER boundary (a collapsed Range over the token's text node)
-// when the platform measures ranges (OA-token-glyph-paint, rec-mwes18zj-1);
-// with no range layout (jsdom) they fall back to linear interpolation over the
-// token's extent rect.
+// when the platform measures ranges; with no range layout (jsdom) they fall
+// back to linear interpolation over the token's extent rect.
 //
 // Anchor per caret kind (all coordinates in the same space as the rects, i.e.
 // page/client coordinates; updateCaretOverlay re-bases them onto the container):
 // - empty          → left edge of the <math> element (the empty formula's caret).
-// - node           → left edge of the node's rendered extent (first..last fragment);
-//                    a `side: 'right'` border station (4a) anchors at the extent's
-//                    RIGHT edge (the whole-structure after-station, shifted by
-//                    AFTER_STRUCTURE_SHIFT_PX); a `side: 'left'` flank whose left
-//                    edge is an open fence glyph pads BEFORE_FENCE_SHIFT_PX left
-//                    of the paren (OA-before-fence-shift, 2026-12-14).
+// - node           → left edge of the node's rendered extent (first..last
+//                    fragment); a `side: 'right'` border station anchors at the
+//                    extent's RIGHT edge (the whole-structure after-station,
+//                    shifted by AFTER_STRUCTURE_SHIFT_PX); a `side: 'left'`
+//                    flank whose left edge is an open fence glyph pads
+//                    BEFORE_FENCE_SHIFT_PX left of the paren.
 // - slot           → left edge of the <mi>□</mi> placeholder element (a valueless
 //                    unit renders no placeholder — its value slot anchors at
 //                    the label element instead).
@@ -26,21 +25,20 @@
 // - row, index = n → right edge of the last cell's extent (row owner's left edge
 //                    when the row is empty).
 // - token, index  → the character boundary inside the token's rect (left
-//                    edge + index/len of the width): a sub label (T9) within
-//                    its own label element, a unit label (S-104) within the
-//                    unit's own element — the upright label mi; numbers and
-//                    symbols interpolate over their own extent (rework 4a —
-//                    typed syms rest in-token, OA-token-end). The UNIT SEAM
-//                    (the label's offset 0 and the value's end, the seam's
-//                    twin states) paints MID-WAY between value and label
-//                    (OA-unit-seam-paint, I-22).
+//                    edge + index/len of the width): a sub label within its
+//                    own label element, a unit label within the unit's own
+//                    element — the upright label mi; numbers and symbols
+//                    interpolate over their own extent (typed syms rest
+//                    in-token). The UNIT SEAM (the label's offset 0 and the
+//                    value's end, the seam's twin states) paints MID-WAY
+//                    between value and label.
 
 import type { Envelope, NodeJson } from '../ast/json.js';
+import { exprSeamIndicesJson } from '../ast/validation.js';
 
 import { isRowNode, nodeAt, rowArgs, tokenText, type Caret, type Path } from '../engine/caret.js';
-import { isImplicitRow, pairLegalJson } from '../engine/internal.js';
 
-import { caretKey, pathKey, type RenderedMath } from './mathml-dom.js';
+import { fenceRefKey, caretKey, pathKey, type RenderedMath } from './mathml-dom.js';
 
 /** A pixel anchor for the caret div: left edge, top, height. */
 export interface CaretAnchor {
@@ -49,21 +47,20 @@ export interface CaretAnchor {
   readonly height: number;
 }
 
-/** OA-after-structure-shift (ruled live 2026-11-10, the M-18 case): the
- *  after-structure station's overlay anchor shifts a small distance to the
- *  right, so it stays visually distinguishable from the structure's inner
- *  content end sharing the same horizontal space. Overlay anchor rule only —
- *  no engine state change. */
+/** The after-structure station's overlay anchor shifts a small distance to
+ *  the right, so it stays visually distinguishable from the structure's
+ *  inner content end sharing the same horizontal space. Overlay anchor
+ *  rule only — no engine state change. */
 export const AFTER_STRUCTURE_SHIFT_PX = 2;
 
-/** OA-before-fence-shift (2026-12-14 testlog flag seq 260): the LEFT flank
- *  station of a fenced container whose left edge IS the open paren glyph (a
- *  group) pads a small distance to the LEFT of the glyph — the caret never
- *  paints view-blocked under the paren. Overlay anchor rule only — no engine
- *  state change. The mirror of OA-after-structure-shift on the right side. */
+/** The LEFT flank station of a fenced container whose left edge IS the
+ *  open paren glyph (a group) pads a small distance to the LEFT of the
+ *  glyph — the caret never paints view-blocked under the paren. Overlay
+ *  anchor rule only — no engine state change. The mirror of the
+ *  after-structure shift on the right side. */
 export const BEFORE_FENCE_SHIFT_PX = 2;
 
-// ——— OA-seam-caret-height (rework 4b-1) ———
+// ——— The seam-station caret height rule ———
 //
 // The seam-station anchor rule, as a PURE selection from (state + tree):
 // a seam station's caret paints at the HEIGHT of its LEFT-ADJACENT
@@ -72,10 +69,9 @@ export const BEFORE_FENCE_SHIFT_PX = 2;
 // as tall as the fraction while standing LEFT of it), the last cell for
 // the end-of-row seam (`1+1/2|` → the fraction's full height). Fallback
 // with no left neighbor (the row start, a bare root): the CURRENT
-// element's height (the prototype's offset-0-of-current exception — a
-// row starting with a fraction paints the caret at fraction height).
+// element's height (the offset-0-of-current exception — a row
+// starting with a fraction paints the caret at fraction height).
 
-import { NAV_PROFILES, type NavRegistry } from '../engine/index.js';
 import { refOfPath } from '../engine/caret.js';
 
 /** The element a seam station's caret takes its height from (the pure
@@ -85,17 +81,17 @@ export type SeamAnchorSpec =
   | { readonly kind: 'element'; readonly path: Path };
 
 /** True iff the node's own left/right edge is a station state (`side`). */
-const hasSide = (env: Envelope, caret: Caret): caret is Extract<Caret, { kind: 'node' }> & { side: 'left' | 'right' } =>
+const hasSide = (caret: Caret): caret is Extract<Caret, { kind: 'node' }> & { side: 'left' | 'right' } =>
   caret.kind === 'node' && caret.side !== undefined;
 
 /** The seam-anchor selection (seam state + tree → anchor element path):
  *  the left-adjacent separator when the station's boundary carries one,
- *  else the current element (the 4b-1 fallback rule). Row seams anchor
- *  per the 4a collapse rules: the end seam rides the last cell's extent,
- *  the start seam and bare cells ride the current element. */
-export function seamAnchorSpec(env: Envelope, caret: Caret, registry: NavRegistry = NAV_PROFILES): SeamAnchorSpec | null {
+ *  else the current element (the no-left-neighbor fallback). Row seams
+ *  anchor per the row collapse rules: the end seam rides the last cell's
+ *  extent, the start seam and bare cells ride the current element. */
+export function seamAnchorSpec(env: Envelope, caret: Caret): SeamAnchorSpec | null {
   if (caret.kind === 'empty') return null;
-  if (hasSide(env, caret)) {
+  if (hasSide(caret)) {
     if (caret.side === 'right') return { kind: 'element', path: caret.path };
     const ref = refOfPath(caret.path);
     if (ref.at === 'cell') return { kind: 'separator', rowPath: ref.path, index: ref.index };
@@ -113,13 +109,11 @@ export function seamAnchorSpec(env: Envelope, caret: Caret, registry: NavRegistr
     if (args[caret.index] === null) {
       return { kind: 'separator', rowPath: caret.path, index: caret.index }; // the bare anchor: the left glyph first
     }
-    // 4b-2 amendment to OA-seam-caret-height (K-07, ruled live 2026-11-10) +
-    // M-15 #5: an INTERIOR row seam with a separator glyph on its left
-    // anchors at that glyph (its height; the overlay puts x at its right
-    // edge) — never the following cell's full extent (a caret as tall as the
-    // fraction while standing LEFT of it at the flank's x is the ruled-out
-    // shape).
-    if (caret.index > 0 && ((row.type === 'op' && (row as { implicit?: boolean }).implicit !== true) || row.type === 'fn')) {
+    // An INTERIOR row seam with a separator glyph on its left anchors at
+    // that glyph (its height; the overlay puts x at its right edge) — never
+    // the following cell's full extent (a caret as tall as the fraction
+    // while standing LEFT of it at the flank's x is the excluded shape).
+    if (caret.index > 0 && row.type === 'fn') {
       return { kind: 'separator', rowPath: caret.path, index: caret.index };
     }
     return { kind: 'element', path: [...caret.path, caret.index] }; // the row start: the current element (the offset-0-of-current exception)
@@ -140,13 +134,8 @@ function seamAnchorElement(caret: Caret, spec: SeamAnchorSpec | null, rendered: 
 
 /** The open fence glyph rendered for the container at `path` (a group/fn),
  *  null when the node renders no open fence. */
-function openFenceAt(rendered: RenderedMath, path: Path): Element | null {
-  const key = pathKey(path);
-  for (const [el, f] of rendered.fenceGlyphs) {
-    if (f.side === 'open' && pathKey(f.path) === key) return el;
-  }
-  return null;
-}
+const openFenceAt = (rendered: RenderedMath, path: Path): Element | null =>
+  rendered.fenceByRef.get(fenceRefKey({ path, side: 'open' })) ?? null;
 
 interface RectLike {
   readonly left: number;
@@ -158,24 +147,26 @@ interface RectLike {
 
 const rectOf = (e: Element): RectLike => e.getBoundingClientRect();
 
+/** The union of two rects: the horizontal/vertical envelope of both. */
+export const unionRect = (a: RectLike, b: RectLike): RectLike => {
+  const top = Math.min(a.top, b.top);
+  const bottom = Math.max(a.bottom, b.bottom);
+  return { left: Math.min(a.left, b.left), top, right: Math.max(a.right, b.right), bottom, height: bottom - top };
+};
+
 /** The extent rect of a node path: union of its first/last fragment element rects. */
 const extentRect = (rendered: RenderedMath, path: Path): RectLike | null => {
   const ext = rendered.extents.get(pathKey(path));
   if (!ext) return null;
-  const a = rectOf(ext.first);
-  const b = rectOf(ext.last);
-  const top = Math.min(a.top, b.top);
-  const bottom = Math.max(a.bottom, b.bottom);
-  return { left: a.left, top, right: b.right, bottom, height: bottom - top };
+  return unionRect(rectOf(ext.first), rectOf(ext.last));
 };
 
-/** OA-unit-seam-paint (I-22, ruled live 2026-11-10, cleanup-session live
- *  check): the unit-seam caret paints MID-WAY between the value's right edge
- *  and the label's left edge (equal spacing) — the owner's preferred
- *  position, applied consistently to BOTH seam states (the label's offset 0
- *  and the value's end, the seam's twin). Overlay anchor choice only — no
- *  engine state change. Null when either side has no rendered element (a
- *  valueless unit keeps the plain label anchor). */
+/** The unit-seam caret paints MID-WAY between the value's right edge and
+ *  the label's left edge (equal spacing) — the preferred position, applied
+ *  consistently to BOTH seam states (the label's offset 0 and the value's
+ *  end, the seam's twin). Overlay anchor choice only — no engine state
+ *  change. Null when either side has no rendered element (a valueless unit
+ *  keeps the plain label anchor). */
 function unitSeamMidX(rendered: RenderedMath, unitPath: Path): number | null {
   const valueRect = extentRect(rendered, [...unitPath, 'value']);
   const labelEl = rendered.elementByPath.get(pathKey(unitPath));
@@ -184,30 +175,37 @@ function unitSeamMidX(rendered: RenderedMath, unitPath: Path): number | null {
   return (valueRect.right + labelRect.left) / 2;
 }
 
-/** OA-seam-family (1): the gap a caret stands at when it is a legal implicit
- *  pair's seam or one of its edge twins — the right cell's offset 0, the
- *  left cell's in-token end, or the row gap of a container right cell.
- *  Null otherwise (illegal splits keep both edge stations — no midway
- *  paint there; the wide red gap separates them). */
+/** A legal juxtaposition pair of expr cells: no illegal seam between the
+ *  two — the gate's own pairwise check (exprSeamIndicesJson) run on the
+ *  two-cell row. */
+function pairLegal(l: NodeJson, r: NodeJson): boolean {
+  return exprSeamIndicesJson([l, r]).length === 0;
+}
+
+/** The gap a caret stands at when it is a legal expr juxtaposition's
+ *  seam or one of its edge twins — the right cell's offset 0, the left
+ *  cell's in-token end, or the row gap between the two cells. Null
+ *  otherwise (illegal splits keep both edge stations — no midway paint
+ *  there; the wide red gap separates them). */
 function pairSeamGap(env: Envelope, caret: Caret): { readonly rowPath: Path; readonly i: number } | null {
   if (caret.kind === 'token') {
     const ref = refOfPath(caret.path);
     if (ref.at !== 'cell') return null;
     const row = nodeAt(env, ref.path);
-    if (row === null || !isImplicitRow(row)) return null;
+    if (row === null || row.type !== 'expr') return null;
     const args = rowArgs(row);
     const node = nodeAt(env, caret.path);
     if (node === null) return null;
     const len = tokenText(node).length;
     if (
       caret.index === 0 && ref.index > 0 && args[ref.index - 1] !== null &&
-      pairLegalJson(args[ref.index - 1] as NodeJson, node)
+      pairLegal(args[ref.index - 1] as NodeJson, node)
     ) {
       return { rowPath: ref.path, i: ref.index };
     }
     if (
       caret.index === len && ref.index + 1 < args.length && args[ref.index + 1] !== null &&
-      pairLegalJson(node, args[ref.index + 1] as NodeJson)
+      pairLegal(node, args[ref.index + 1] as NodeJson)
     ) {
       return { rowPath: ref.path, i: ref.index + 1 };
     }
@@ -215,12 +213,12 @@ function pairSeamGap(env: Envelope, caret: Caret): { readonly rowPath: Path; rea
   }
   if (caret.kind === 'row') {
     const row = nodeAt(env, caret.path);
-    if (row === null || !isImplicitRow(row)) return null;
+    if (row === null || row.type !== 'expr') return null;
     const args = rowArgs(row);
     if (
       caret.index > 0 && caret.index < args.length &&
       args[caret.index - 1] !== null && args[caret.index] !== null &&
-      pairLegalJson(args[caret.index - 1] as NodeJson, args[caret.index] as NodeJson)
+      pairLegal(args[caret.index - 1] as NodeJson, args[caret.index] as NodeJson)
     ) {
       return { rowPath: caret.path, i: caret.index };
     }
@@ -228,7 +226,24 @@ function pairSeamGap(env: Envelope, caret: Caret): { readonly rowPath: Path; rea
   return null;
 }
 
-/** The midway x between a pair gap's two cells (OA-unit-seam-paint
+/** The caret anchor of a LEGAL pair seam — the row gap between two cells
+ *  and both of its edge twins (the right cell's offset 0, the left cell's
+ *  in-token end): midway between the two cells (the unit-seam rule
+ *  generalized), at the left cell's height (the seam-height rule). Null when
+ *  the caret is not on a legal pair seam or either cell has no rendered
+ *  element. */
+function pairSeamAnchor(
+  env: Envelope,
+  caret: Caret,
+  rendered: RenderedMath,
+): { x: number; y: number; height: number } | null {
+  const gap = pairSeamGap(env, caret);
+  if (gap === null) return null;
+  const mid = pairSeamMidX(rendered, gap.rowPath, gap.i);
+  return mid === null ? null : { x: mid.x, y: mid.top, height: mid.height };
+}
+
+/** The midway x between a pair gap's two cells (the unit-seam rule
  *  generalized: the legal seam paints midway between the left cell's right
  *  edge and the right cell's left edge). */
 function pairSeamMidX(rendered: RenderedMath, rowPath: Path, i: number): { x: number; top: number; height: number } | null {
@@ -260,8 +275,8 @@ function tokenRect(
   }
   if (node.type === 'num' || node.type === 'sym') {
     if (caret.label !== undefined) return null;
-    // Rework 4a: symbols interpolate over their own extent like numbers
-    // (typed syms rest in-token per OA-token-end).
+    // Symbols interpolate over their own extent like numbers
+    // (typed syms rest in-token).
     const rect = extentRect(rendered, caret.path);
     if (rect === null) return null;
     return { rect, len: tokenText(node).length };
@@ -304,12 +319,11 @@ function firstTextNode(el: Element): Text | null {
   return null;
 }
 
-/** OA-token-glyph-paint (rec-mwes18zj-1, 2026-11-13): the x of an in-token
- *  caret is the CHARACTER boundary — a collapsed Range at the offset over the
- *  token's own text node — whenever the platform measures range rects (a
- *  real layout: height > 0). Null when no per-glyph measurement is available
- *  (jsdom: Range.getBoundingClientRect is absent; the caller then interpolates
- *  linearly over the extent, the pre-fix behavior). */
+/** The x of an in-token caret is the CHARACTER boundary — a collapsed Range
+ *  at the offset over the token's own text node — whenever the platform
+ *  measures range rects (a real layout: height > 0). Null when no per-glyph
+ *  measurement is available (jsdom: Range.getBoundingClientRect is absent;
+ *  the caller then interpolates linearly over the extent). */
 function glyphBoundaryX(
   rendered: RenderedMath,
   caret: Extract<Caret, { kind: 'token' }>,
@@ -345,10 +359,10 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
     case 'empty': {
       const r = rectOf(rendered.math);
       if (r.height > 0) return { x: r.left, y: r.top, height: r.height };
-      // OA-empty-caret (rec-mwes87dv-3, 2026-11-13): the empty <math> carries
-      // no layout height (a 0-height rect) — paint a full caret line from the
-      // computed font metrics instead (the em box centered in the line box),
-      // anchored at the math element's left edge where the first glyph lands.
+      // The empty <math> carries no layout height (a 0-height rect) — paint a
+      // full caret line from the computed font metrics instead (the em box
+      // centered in the line box), anchored at the math element's left edge
+      // where the first glyph lands.
       const view = rendered.math.ownerDocument.defaultView;
       const style = view !== null ? view.getComputedStyle(rendered.math) : null;
       const fsRaw = style !== null ? parseFloat(style.fontSize) : NaN;
@@ -360,22 +374,23 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
     case 'node': {
       const r = extentRect(rendered, caret.path);
       if (r === null) return null;
-      // The 4a border stations: side 'right' is the whole-structure
-      // after-station (the extent's right edge — the spot D5 fires from),
-      // painted with OA-after-structure-shift's small right shift.
+      // The border stations: side 'right' is the whole-structure
+      // after-station (the extent's right edge — the spot that
+      // highlight-then-delete fires from), painted with the
+      // after-structure small right shift.
       if (caret.side === 'right') return { x: r.right + AFTER_STRUCTURE_SHIFT_PX, y: r.top, height: r.height };
-      // 4b-1 OA-seam-caret-height: the LEFT flank paints at its
-      // LEFT-ADJACENT element's height (the separator glyph in a glyph
-      // zone, e.g. normal text height behind the `+`); without one (the
-      // row start, a bare root) the current element's full height (the
-      // offset-0-of-current exception).
+      // The LEFT flank paints at its LEFT-ADJACENT element's height
+      // (the separator glyph in a glyph zone, e.g. normal text height
+      // behind the `+`); without one (the row start, a bare root) the
+      // current element's full height (the offset-0-of-current
+      // exception).
       if (caret.side === 'left') {
         const anchorEl = seamAnchorElement(caret, seamAnchorSpec(env, caret), rendered);
-        // OA-before-fence-shift (2026-12-14 testlog flag seq 260): when the
-        // container's left edge IS the open fence glyph (a group), the flank
-        // caret pads LEFT of the paren instead of painting under it. A fence
-        // past the left edge (a fn's head leads) and fenceless containers
-        // keep the plain extent-left anchor.
+        // When the container's left edge IS the open fence glyph (a
+        // group), the flank caret pads LEFT of the paren instead of
+        // painting under it. A fence past the left edge (a fn's head
+        // leads) and fenceless containers keep the plain extent-left
+        // anchor.
         let x = r.left;
         const fence = openFenceAt(rendered, caret.path);
         if (fence !== null) {
@@ -396,9 +411,9 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
         const r = rectOf(ph);
         return { x: r.left, y: r.top, height: r.height };
       }
-      // Fix 1 (owner ruling 2026-12-12): a valueless unit renders no □
-      // placeholder, so its value slot caret anchors at the unit's own label
-      // element (left edge) — the plain label anchor, never invisible.
+      // A valueless unit renders no □ placeholder, so its value slot
+      // caret anchors at the unit's own label element (left edge) — the
+      // plain label anchor, never invisible.
       const owner = nodeAt(env, caret.path);
       if (owner !== null && owner.type === 'unit' && caret.slot === 'value') {
         const labelEl = rendered.elementByPath.get(pathKey(caret.path));
@@ -417,7 +432,7 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
         if (args[caret.index] === null) {
           // Placeholder cells (fn args, power-op slots) anchor at the □;
           // BARE op-row cells have no element — anchor at the flanking
-          // separator glyph's edge (the anchor fallback, S-023/T7 split).
+          // separator glyph's edge (the anchor fallback).
           const ph = rendered.placeholderByCaret.get(caretKey({ kind: 'row', path: caret.path, index: caret.index }));
           if (ph) {
             const r = rectOf(ph);
@@ -429,12 +444,12 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
               const r = rectOf(bare.glyphEl);
               return { x: bare.side === 'right' ? r.right : r.left, y: r.top, height: r.height };
             }
-            // No flanking separator glyph (an implicit row, or the row's
-            // border): anchor at the nearest FILLED cell's facing edge —
-            // 2026-12-13 (rec-mxls1ktq-3) a bare gap cell paints at the
-            // previous cell's right edge, not the row owner's left edge.
-            // Only an all-null (glyph-less) row keeps that fallback; the
-            // <math> rect supplies a visible height there.
+            // No flanking separator glyph (an implicit row, or the
+            // row's border): anchor at the nearest FILLED cell's facing
+            // edge — a bare gap cell paints at the previous cell's right
+            // edge, not the row owner's left edge. Only an all-null
+            // (glyph-less) row keeps that fallback; the <math> rect
+            // supplies a visible height there.
             let k = caret.index - 1;
             while (k >= 0 && args[k] === null) k--;
             if (k >= 0) {
@@ -455,19 +470,11 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
         }
         const r = extentRect(rendered, [...caret.path, caret.index]);
         if (r === null) return null;
-        // OA-seam-family (1): a legal pair's row gap paints MID-WAY between
-        // the two cells (OA-unit-seam-paint generalized), at the left cell's
-        // height (OA-seam-caret-height).
-        {
-          const gap = pairSeamGap(env, caret);
-          if (gap !== null) {
-            const mid = pairSeamMidX(rendered, gap.rowPath, gap.i);
-            if (mid !== null) return { x: mid.x, y: mid.top, height: mid.height };
-          }
-        }
-        // K-07 / M-15 #5: an interior seam with a separator glyph on its left
-        // anchors at the glyph — x at its RIGHT edge (the after-glyph spot,
-        // not touching the right neighbor), y/height at the glyph's rect —
+        const pairMid = pairSeamAnchor(env, caret, rendered);
+        if (pairMid !== null) return pairMid;
+        // An interior seam with a separator glyph on its left anchors at
+        // the glyph — x at its RIGHT edge (the after-glyph spot, not
+        // touching the right neighbor), y/height at the glyph's rect —
         // never the following cell's full extent.
         const spec = seamAnchorSpec(env, caret);
         if (spec !== null && spec.kind === 'separator') {
@@ -479,9 +486,9 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
         }
         return { x: r.left, y: r.top, height: r.height };
       }
-      // the seam after the last cell — behind TRAILING nulls too
-      // (2026-12-13, rec-mxls1ktq-3: a trailing pending cell renders nothing,
-      // so the end seam anchors at the last FILLED cell's right edge)
+      // the seam after the last cell — behind TRAILING nulls too (a
+      // trailing pending cell renders nothing, so the end seam anchors
+      // at the last FILLED cell's right edge)
       let last = args.length - 1;
       while (last >= 0 && args[last] === null) last--;
       if (last < 0) {
@@ -492,9 +499,9 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
       }
       const r = extentRect(rendered, [...caret.path, last]);
       if (r === null) return null;
-      // 2026-12-13 (rec-mxlslofl-8): a trailing pending cell renders the gap
-      // marker — the end seam paints at the marker's RIGHT edge (the gap's
-      // end), not the last filled cell's own edge.
+      // A trailing pending cell renders the gap marker — the end seam
+      // paints at the marker's RIGHT edge (the gap's end), not the last
+      // filled cell's own edge.
       const gapEl = rendered.gapBySeam.get(`${pathKey(caret.path)}/${last + 1}`);
       if (gapEl !== undefined) {
         const g = rectOf(gapEl);
@@ -504,18 +511,17 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
     }
     case 'token': {
       // in-token: the character boundary within the token's rect — measured
-      // per glyph via a collapsed Range (OA-token-glyph-paint,
-      // rec-mwes18zj-1); the linear interpolation over the extent is the
-      // no-layout fallback (stubbed-rect tests).
+      // per glyph via a collapsed Range; the linear interpolation over the
+      // extent is the no-layout fallback (stubbed-rect tests).
       const node = nodeAt(env, caret.path);
       if (node === null) return null;
       const tr = tokenRect(rendered, caret, node);
       if (tr === null) return null;
       const { rect, len } = tr;
       if (!Number.isInteger(caret.index) || caret.index < 0 || caret.index > len) return null;
-      // OA-unit-seam-paint (I-22): the unit seam's two states — the label's
-      // offset 0 and the value's end (a token caret on the unit's 'value'
-      // slot) — both anchor at the midway x between value and label.
+      // The unit seam's two states — the label's offset 0 and the
+      // value's end (a token caret on the unit's 'value' slot) — both
+      // anchor at the midway x between value and label.
       {
         const lastStep = caret.path[caret.path.length - 1];
         const unitPath: Path | null =
@@ -529,18 +535,10 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
           if (mid !== null) return { x: mid, y: rect.top, height: rect.height };
         }
       }
-      // OA-seam-family (1): a legal pair seam's edge states (the right cell's
-      // offset 0, the left cell's in-token end — the twins) paint MID-WAY
-      // between the two cells, at the left cell's height.
-      {
-        const gap = pairSeamGap(env, caret);
-        if (gap !== null) {
-          const mid = pairSeamMidX(rendered, gap.rowPath, gap.i);
-          if (mid !== null) return { x: mid.x, y: mid.top, height: mid.height };
-        }
-      }
-      // OA-token-glyph-paint (rec-mwes18zj-1): per-glyph x when the platform
-      // measures ranges; linear interpolation over the extent otherwise.
+      const pairMid = pairSeamAnchor(env, caret, rendered);
+      if (pairMid !== null) return pairMid;
+      // Per-glyph x when the platform measures ranges; linear
+      // interpolation over the extent otherwise.
       const gx = glyphBoundaryX(rendered, caret, node, caret.index);
       const x = gx ?? (len === 0 ? rect.left : rect.left + (caret.index / len) * (rect.right - rect.left));
       return { x, y: rect.top, height: rect.height };
