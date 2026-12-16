@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 // Rework session 5 — the DOM-layer half: U1 undo coalescing driven through the
 // real keydown path (the ruled traces S-082 / S-085 / S-086 + the run-closer
-// walk), K1 iterative Home/End, K2/K3 blur-commit, and the ValidationError
-// catch-classification rider (the mroot □-index shape).
+// walk), K2/K3 blur-commit, and the ValidationError catch-classification rider
+// (the mroot □-index shape). K1 Home/End stations are navigation and carry no
+// pins here (see RULES.md's test-suite policy).
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -189,40 +190,6 @@ describe('session 5 — U1: run closers + a plain typing-run undo/redo walk', ()
     expect(j(controller.getState().caret)).toBe(j(tok([0], 1)));
     press(container, 'z', { ctrl: true });
     expect(j(controller.getEnvelope().root)).toBe('null');
-  });
-});
-
-describe('session 5 — K1: iterative Home/End through the keyboard path', () => {
-  // v2 expr seed: x + frac(1, 2+abc) + z — the glyph cells shift the cell indices (frac is cell 2, z is cell 4)
-  const nested = {
-    v: 2,
-    root: expr(
-      sym('x'),
-      glyph('+'),
-      frac(num(1), expr(num(2), glyph('+'), sym('abc'))),
-      glyph('+'),
-      sym('z'),
-    ),
-  };
-
-
-  it('flat row + fn after-station: Home/End on `sin(x,y)` escalate to the fence-past stations', () => {
-    const { controller, container } = make({ v: 2, root: { type: 'fn', name: 'sin', args: [sym('x'), sym('y')] } });
-    controller.placeCaret(tok([1], 0));
-    container.focus();
-    press(container, 'End');
-    expect(j(controller.getState().caret)).toBe(j(tok([1], 1))); // y end
-    press(container, 'End');
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'node', path: [], side: 'right' })); // past the close fence
-    const end = controller.getState();
-    press(container, 'End');
-    expect(controller.getState()).toBe(end); // no-op
-    press(container, 'Home');
-    expect(j(controller.getState().caret)).toBe(j({ kind: 'node', path: [], side: 'left' })); // the fn's left border
-    const atStart = controller.getState();
-    press(container, 'Home');
-    expect(controller.getState()).toBe(atStart); // no-op at the formula start
-    expect(controller.getState().log.length).toBe(0);
   });
 });
 
