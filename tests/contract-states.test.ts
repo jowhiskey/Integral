@@ -119,8 +119,24 @@ describe('bare-cell caret anchor: a defined, visible anchor for every bare state
 
 });
 
-// ——— 3. Unbalanced states (close:false fn, dangling paren glyph) + contract rejections ———
+describe('a bare head owns no interior station (T5)', () => {
+  const bare = { type: 'fn', name: 'sin', args: [], close: false } as NodeJson;
 
+  it('refuses a row caret inside the empty args row', () => {
+    expect(caretResolvesIn(env(expr(bare)), { kind: 'row', path: [0], index: 0 })).toBe(false);
+    expect(caretResolvesIn(env(bare), { kind: 'row', path: [], index: 0 })).toBe(false);
+  });
+
+  it('accepts the single station it does own: the parent row gap directly after it', () => {
+    expect(caretResolvesIn(env(expr(bare)), { kind: 'row', path: [], index: 1 })).toBe(true);
+  });
+
+  it('a CLOSED call keeps its args row — the □ lives there', () => {
+    expect(caretResolvesIn(env(expr({ type: 'fn', name: 'sin', args: [null] })), { kind: 'row', path: [0], index: 0 })).toBe(true);
+  });
+});
+
+// ——— 3. Unbalanced states (close:false fn, dangling paren glyph) + contract rejections ———
 describe('unbalanced states: round-trip identity, refusal, render — and the v2 boundary rejections', () => {
   const unclosedFn = env(fnJson('sin', [sym('x')], false)); // `sin(x`
   const dangling = env(expr(sym('x'), glyph('+'), glyph(')'))); // `x+)` — a glyph cell, never a fence token

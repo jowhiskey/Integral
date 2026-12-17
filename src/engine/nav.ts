@@ -515,7 +515,12 @@ function bench(env: Envelope, path: Path, side: Side, registry: NavRegistry): Ca
         if (seam !== null) return seam;
       }
       const args = rowArgs(node);
-      if (args.length === 0) return { kind: 'row', path, index: 0 };
+      // A bare head that no row holds (a root, a fixed slot) has no interior
+      // station to enter either: its own node is the station, never index 0 of
+      // the empty args row (which the resolver refuses).
+      if (args.length === 0) {
+        return isBareHead(node) ? { kind: 'node', path } : { kind: 'row', path, index: 0 };
+      }
       const i = side === 'left' ? 0 : args.length - 1;
       if (args[i] === null) return { kind: 'row', path, index: i };
       // Entering a NON-ROOT row from its BORDER rests at the border cell's
@@ -615,8 +620,9 @@ function contentEnd(env: Envelope, path: Path, registry: NavRegistry): Caret | n
     case 'expr': {
       const args = rowArgs(node);
       if (args.length === 0) {
-        // A bare head holds no content: its end is its own seam.
-        const bare = isBareHead(node) ? bareHeadSeam(path) : null;
+        // A bare head holds no content: its end is its own seam — the parent
+        // row's gap when a row holds it, the node itself when none does.
+        const bare = isBareHead(node) ? (bareHeadSeam(path) ?? { kind: 'node', path }) : null;
         return bare ?? { kind: 'row', path, index: 0 };
       }
       const last = args[args.length - 1];
@@ -911,12 +917,14 @@ function rowStep(
   // mirror of the climb's exit-side rests; the → direction keeps the dive
   // (the seam is the RIGHT cell's entry twin, so → from a seam never rests
   // on the entered cell's flank).
-  const flankR = cellFlank(env, [...caret.path, prev], 'right');
-  if (flankR !== null) return flankR;
   // ← out of a bare head's seam crosses the cell to the gap before it (the
   // entry from the right rests ON that seam, so it cannot be the target); the
-  // head's flank would paint on that same pixel, so it is not a station here.
+  // head's flank would paint on that same pixel, so it is not a station here —
+  // the bare-head crossing is checked BEFORE the flank, which in an args row
+  // would otherwise claim that pixel.
   if (isBareHead(args[prev] as NodeJson)) return { kind: 'row', path: caret.path, index: prev };
+  const flankR = cellFlank(env, [...caret.path, prev], 'right');
+  if (flankR !== null) return flankR;
   if (caret.path.length > 0 && caret.index >= args.length && isFlankable(args[prev] as NodeJson)) {
     return { kind: 'node', path: [...caret.path, prev], side: 'right' };
   }

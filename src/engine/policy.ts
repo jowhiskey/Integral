@@ -919,7 +919,11 @@ function fenceCall(ctx: Ctx, rowPath: Path, headIndex: number, fenceIndex: numbe
 /** Close an unclosed fn whose owner is not a row cell (root or a fixed slot):
  *  nothing stands beside it to fence, so only its own close fence flips. */
 function fenceInPlace(ctx: Ctx, target: Ancestor): EditingState {
-  const rebuilt = fnJson((target.node as { name: string }).name, rowArgs(target.node), true);
+  const args = rowArgs(target.node);
+  // A bare head closes on ONE □ argument, never on an EMPTY args row: `sin()` is
+  // the one shape the projection gate calls evaluable while the evaluator throws
+  // on it, and it is no state T5 admits. Every other closer writes the same □.
+  const rebuilt = fnJson((target.node as { name: string }).name, args.length === 0 ? [null] : args, true);
   const ref = refOfPath(target.path);
   const after = withRefSet(ctx.env, ref, rebuilt);
   // The retyped close paren lands the caret immediately after the completed
@@ -1104,6 +1108,10 @@ function commaKey(ctx: Ctx): EditingState {
   const fn = nearestFnOf(ctx.env, ctx.caret);
   if (fn === null) return ctx.state; // outside any call: silent no-op
   const args = rowArgs(fn.node);
+  // A bare head owns no arguments and no interior station (T5, T10): a comma
+  // separates nothing there, and splicing a □ in would mint the very shape the
+  // bare head replaced. Nothing to split — the key does nothing.
+  if (args.length === 0) return ctx.state;
   return place(ctx, rowClone(fn.node, [...args, null]), replacePosOfRef(refOfPath(fn.path)), {
     kind: 'row', path: fn.path, index: args.length,
   });

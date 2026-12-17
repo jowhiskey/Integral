@@ -28,6 +28,10 @@ import { scenario as functionConvertHeadAuthored } from './scn-function-convert-
 import { scenario as functionRefenceNestedArg } from './scn-function-refence-nested-arg.js';
 import { scenario as functionTypedArgument } from './scn-function-typed-argument.js';
 import { scenario as functionUnfenceArgCell } from './scn-function-unfence-arg-cell.js';
+import { scenario as functionCloseBareRoot } from './scn-function-close-bare-root.js';
+import { scenario as functionOpenCommaSilent } from './scn-function-open-comma-silent.js';
+import { scenario as functionUnfenceArgsSeam } from './scn-function-unfence-args-seam.js';
+import { scenario as functionUnfenceRootClose } from './scn-function-unfence-root-close.js';
 import { scenario as functionUnfenceAppendRefence } from './scn-function-unfence-append-refence.js';
 import { scenario as functionUnfenceAdoptsClose } from './scn-function-unfence-adopts-close.js';
 import { scenario as functionUnfenceBackspace } from './scn-function-unfence-backspace.js';
@@ -70,6 +74,10 @@ export const SCENARIOS: readonly Scenario[] = [
   functionTypedArgument,
   functionUnfenceAppendRefence,
   functionUnfenceArgCell,
+  functionCloseBareRoot,
+  functionOpenCommaSilent,
+  functionUnfenceArgsSeam,
+  functionUnfenceRootClose,
   functionUnfenceAdoptsClose,
   functionUnfenceBackspace,
   functionUnfenceCommas,

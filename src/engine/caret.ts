@@ -259,6 +259,13 @@ export function caretResolvesIn(env: Envelope, caret: Caret): boolean {
     case 'row': {
       const parent = nodeAt(env, caret.path);
       if (parent === null || !isRowNode(parent)) return false;
+      // A bare head owns no interior station (T5): its single station is the
+      // parent row's gap AFTER the head, so its own empty args row is no caret
+      // target at all. Parking there is what let a single keystroke splice
+      // content into an open call — refused here, never silently repaired.
+      if (parent.type === 'fn' && (parent as { close?: boolean }).close === false && rowArgs(parent).length === 0) {
+        return false;
+      }
       const args = rowArgs(parent);
       return caret.index >= 0 && caret.index <= args.length;
     }

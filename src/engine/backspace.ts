@@ -116,7 +116,7 @@ import {
   unitOf,
   withRefSet,
 } from './internal.js';
-import { entryStation, NAV_PROFILES, rowEndStation } from './nav.js';
+import { edgeStation, entryStation, exitStation, NAV_PROFILES, rowEndStation } from './nav.js';
 
 import { applyOps, envelopeOf, type EditingState, type Op, type Position } from './ops.js';
 
@@ -590,7 +590,15 @@ function unfence(env: Envelope, path: Path, node: NodeJson): { ops: readonly Op[
   // alone).
   const at = pathOfRef(ref);
   const rebuilt = spilled.length === 0 ? open : ({ type: 'expr', cells: [open, ...spilled] } as NodeJson);
-  const to: Caret = { kind: 'row', path: at, index: spilled.length === 0 ? 0 : 1 + spilled.length };
+  // A bare head's single station is the gap after it in its own row — or its
+  // right flank where no row holds it (T5). Never the void station inside the
+  // empty args row: standing there is what lets a later `)` mint `sin()`.
+  const to: Caret =
+    spilled.length === 0
+      ? ref.at === 'cell'
+        ? { kind: 'row', path: ref.path, index: ref.index + 1 }
+        : (edgeStation(env, at, 'right') ?? exitStation(env, at, 'right') ?? { kind: 'node', path: at })
+      : { kind: 'row', path: at, index: 1 + spilled.length };
   return { ops: [{ op: 'place', node: rebuilt, at: replacePosOfRef(ref), to }], caret: to };
 }
 

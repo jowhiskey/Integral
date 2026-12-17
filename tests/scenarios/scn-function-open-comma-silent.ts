@@ -1,0 +1,22 @@
+// A bare head holds no arguments and no interior station (T5, T10), so there is
+// nothing in it for a comma to separate: the key does nothing rather than splice
+// a □ into the open head — the exact shape the bare head replaced. The caret
+// stands ON the head, which is a legal station; the head's own args row is not.
+import { env, expr, fn, num } from '../../demo/builders.js';
+import type { Scenario } from '../scenario.js';
+
+export const scenario: Scenario = {
+  id: 'scn-function-open-comma-silent',
+  rules: ['T5', 'T10'],
+  note: '`max(sin(<seam>|,5)` with the caret on the bare head + `,` — nothing to separate inside an open head: a classified no-op, never `sin(□,5)`.',
+  seed: {
+    envelope: env(expr(fn('max', { type: 'fn', name: 'sin', args: [], close: false }, num(5)))),
+    caret: { kind: 'node', path: [0, 0] },
+  },
+  keys: [','],
+  expect: {
+    envelope: env(expr(fn('max', { type: 'fn', name: 'sin', args: [], close: false }, num(5)))),
+    caret: { kind: 'node', path: [0, 0] },
+  },
+  undoToSeed: false, // a pure no-op: nothing to undo, nothing moved
+};
