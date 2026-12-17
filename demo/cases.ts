@@ -248,7 +248,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'U = 4.7 kohm · 0.02 A — Ohm’s law with prefixed units',
     stress: 'decimal coefficient × prefixed unit; caret at the row end — type `=` or `*`, Ctrl+Z.',
     envelope: env(asg(expr(sym('U')), op('multiply', unit(num(4.7), 'kohm'), unit(num(0.02), 'A')))),
-    caret: rw(['rhs'], 3),
+    caret: tk(['rhs', 2], 1),
     value: '4.7 kohm * 0.02 A',
   },
   {
@@ -257,7 +257,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'tau = 10 kohm · 100 nF — RC time constant',
     stress: 'prefixed units on both sides of a multiply; caret between them — Backspace, Del, type a digit.',
     envelope: env(asg(expr(sym('tau')), op('multiply', unit(num(10), 'kohm'), unit(num(100), 'nF')))),
-    caret: rw(['rhs'], 2),
+    caret: tk(['rhs', 2, 'value'], 0),
     value: '10 kohm * 100 nF',
   },
   {
@@ -293,7 +293,7 @@ export const CASES: readonly CatalogCase[] = [
         op('multiply', frac(num(1), num(2)), unit(num(470), 'uF'), pow(group(unit(num(400), 'V')), num(2))),
       ),
     ),
-    caret: rw(['rhs'], 3),
+    caret: tk(['rhs', 2], 2),
     value: '0.5 * 470 uF * (400 V)^2',
   },
   {
@@ -344,7 +344,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'E = ½ · m · v² — kinetic energy',
     stress: 'frac(1,2) + juxtaposed symbols + pow; caret after the ½ — Del, arrows.',
     envelope: env(asg(expr(sym('E')), op('multiply', frac(num(1), num(2)), sym('m'), pow(sym('v'), num(2))))),
-    caret: rw(['rhs'], 2),
+    caret: tk(['rhs', 2], 0),
   },
   {
     id: 'MB-03',
@@ -352,7 +352,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'M = 250 N · 0.8 m — bending moment',
     stress: 'unit × unit with a decimal coefficient; caret at the row end.',
     envelope: env(asg(expr(sym('M')), op('multiply', unit(num(250), 'N'), unit(num(0.8), 'm')))),
-    caret: rw(['rhs'], 3),
+    caret: tk(['rhs', 2], 1),
     value: '250 N * 0.8 m',
   },
   {

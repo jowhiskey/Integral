@@ -13,7 +13,7 @@ export const scenario: Scenario = {
     envelope: env(expr(fn('sin', expr(num(1), glyph('+'), num(2), glyph('+'), num(3))))),
     caret: nd([0], 'right'),
   },
-  keys: ['Backspace', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', ')'],
+  keys: ['Backspace', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', ')'],
   expect: {
     envelope: env(expr(fn('sin', expr(num(1), glyph('+'), num(2))), glyph('+'), num(3))),
     caret: { kind: 'row', path: [], index: 1 },

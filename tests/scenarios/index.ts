@@ -23,6 +23,9 @@ import { scenario as functionUnfenceDelete } from './scn-function-unfence-delete
 import { scenario as functionUnfenceEmpty } from './scn-function-unfence-empty.js';
 import { scenario as functionUnfenceRefenceSpan } from './scn-function-unfence-refence-span.js';
 import { scenario as functionUnfenceSlot } from './scn-function-unfence-slot.js';
+import { scenario as glyphBeforeStructure } from './scn-glyph-before-structure.js';
+import { scenario as glyphBorderExit } from './scn-glyph-border-exit.js';
+import { scenario as glyphCrossSeam } from './scn-glyph-cross-seam.js';
 import { scenario as numberSplitGap } from './scn-number-split-gap.js';
 import { scenario as trailingOperator } from './scn-trailing-operator.js';
 
@@ -47,4 +50,7 @@ export const SCENARIOS: readonly Scenario[] = [
   functionUnfenceEmpty,
   functionUnfenceRefenceSpan,
   functionUnfenceSlot,
+  glyphCrossSeam,
+  glyphBeforeStructure,
+  glyphBorderExit,
 ];

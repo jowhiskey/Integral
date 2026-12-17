@@ -382,6 +382,52 @@ function slotEntry(env: Envelope, slotPath: Path, side: Side, registry: NavRegis
   return bench(env, slotPath, side, registry);
 }
 
+/** True iff the node is a layout glyph cell — a flat row's operator/paren
+ *  cell. A glyph is one drawn character with no interior, so it owns NO
+ *  station of its own: the two seams it separates are the stations. The
+ *  inventory stays layout-driven, never grammar-driven — hand-typed runs
+ *  such as `5++2` walk seam to seam, one distinct spot per gap. */
+const isGlyphCell = (node: NodeJson): boolean => node.type === 'glyph';
+
+/** True iff the node is a fenceless 2D structure: its rendered extent is
+ *  wider than its content, so the seam in front of it is a distinct spot from
+ *  the content a dive would reach (the station `OA-visual-trumps` owes). */
+const isFencelessStructure = (node: NodeJson): boolean =>
+  node.type === 'frac' || node.type === 'pow' || node.type === 'root';
+
+/**
+ * The station on the FAR side of the glyph cell at `index` of `rowPath`: a
+ * horizontal entry into a glyph continues past its drawn width instead of
+ * resting on it (the glyph's own edge paints on the seam the caret already
+ * stands on — the twin `OA-visual-trumps` forbids).
+ * - entering from the left continues at the right boundary: the row's end
+ *   seam when nothing follows, the seam between two adjacent glyphs, the
+ *   pending cell's spot, else the next cell's entry station (its flank or
+ *   in-token offset 0 — both paint just past the glyph).
+ * - entering from the right mirrors it at the left boundary.
+ * Null when the glyph is not a row cell (no geography to hand on to).
+ */
+function crossGlyph(env: Envelope, rowPath: Path, index: number, side: Side, registry: NavRegistry): Caret | null {
+  const row = nodeAt(env, rowPath);
+  if (row === null || !isRowNode(row)) return null;
+  const args = rowArgs(row);
+  if (side === 'left') {
+    const next = index + 1;
+    if (next >= args.length) return rowEndStation(env, rowPath, 'right', registry);
+    const cell = args[next];
+    if (cell === null || isGlyphCell(cell) || isFencelessStructure(cell)) {
+      return { kind: 'row', path: rowPath, index: next };
+    }
+    return cellFlank(env, [...rowPath, next], 'left') ?? enterFromSide(env, [...rowPath, next], 'left', registry);
+  }
+  const prev = index - 1;
+  if (prev < 0) return rowEndStation(env, rowPath, 'left', registry);
+  const cell = args[prev];
+  if (cell === null) return { kind: 'row', path: rowPath, index: prev };
+  if (isGlyphCell(cell) || isFencelessStructure(cell)) return { kind: 'row', path: rowPath, index };
+  return cellFlank(env, [...rowPath, prev], 'right') ?? enterFromSide(env, [...rowPath, prev], 'right', registry);
+}
+
 /**
  * The station reached entering the node at `path` from the given side: the
  * leftmost/rightmost rest position of its content.
@@ -415,8 +461,16 @@ function bench(env: Envelope, path: Path, side: Side, registry: NavRegistry): Ca
       break;
   }
   switch (profile.children) {
-    case 'leaf':
+    case 'leaf': {
+      // A glyph cell has no station of its own: the entry continues past its
+      // drawn width (its own edge is the seam the caret entered from).
+      if (isGlyphCell(node)) {
+        const ref = refOfPath(path);
+        const past = ref.at === 'cell' ? crossGlyph(env, ref.path, ref.index, side, registry) : null;
+        if (past !== null) return past;
+      }
       return { kind: 'node', path };
+    }
     case 'slots': {
       const flow = side === 'left' ? activeFlow(profile, node) : [...activeFlow(profile, node)].reverse();
       const slot = flow[0];
@@ -442,6 +496,9 @@ function bench(env: Envelope, path: Path, side: Side, registry: NavRegistry): Ca
       // Text-like border cells keep the dive everywhere: their in-token edge
       // IS the border spot.
       const borderCell = args[i] as NodeJson;
+      // A glyph border cell owns no station: the row's own border seam is the
+      // station it paints at, its far side is the row's content.
+      if (isGlyphCell(borderCell)) return { kind: 'row', path, index: side === 'left' ? 0 : args.length };
       if (path.length > 0 && isFlankable(borderCell) && !(side === 'left' && powLeftFlankIsTwin(borderCell))) {
         return { kind: 'node', path: [...path, i], side };
       }
@@ -528,9 +585,10 @@ function contentEnd(env: Envelope, path: Path, registry: NavRegistry): Caret | n
       const last = args[args.length - 1];
       if (last === null) return { kind: 'row', path, index: args.length - 1 };
       // fenceless 2D structures stop the dive: the seam right after the
-      // structure IS the region's end ("first possible resting position")
+      // structure IS the region's end ("first possible resting position");
+      // a trailing glyph ends the row past its own drawn width the same way.
       const t = last.type;
-      if (t === 'frac' || t === 'pow' || t === 'root') {
+      if (t === 'frac' || t === 'pow' || t === 'root' || t === 'glyph') {
         return { kind: 'row', path, index: args.length };
       }
       return contentEnd(env, [...path, args.length - 1], registry);
@@ -549,7 +607,12 @@ function contentEnd(env: Envelope, path: Path, registry: NavRegistry): Caret | n
  * operand's own spot). The caller's same-state clamp turns a collapsed
  * station equal to the origin into the no-op.
  */
-export function rowEndStation(env: Envelope, ownerPath: Path, dir: Side, registry: NavRegistry): Caret | null {
+export function rowEndStation(
+  env: Envelope,
+  ownerPath: Path,
+  dir: Side,
+  registry: NavRegistry = NAV_PROFILES,
+): Caret | null {
   const owner = nodeAt(env, ownerPath);
   if (owner === null || !isRowNode(owner)) return null;
   const args = rowArgs(owner);
@@ -651,6 +714,11 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
       // the in-token edge (a twin — resting there would paint in place).
       const border = args[step];
       if (border !== null && (dir === 'left' || dir === 'right')) {
+        // A glyph border cell owns no station: exiting one rests at the row's
+        // own border seam, which paints past the glyph's drawn width.
+        if (isGlyphCell(border)) {
+          return rowEndStation(env, ownerPath, dir === 'right' ? 'right' : 'left', registry);
+        }
         // A pow border cell's left flank with a bare-token base is the base@0
         // pixel-twin — skipped here too (← from the base@0 used to rest a
         // second station on the same spot).
