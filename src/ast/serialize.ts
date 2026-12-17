@@ -265,10 +265,12 @@ function parseNode(value: unknown, path: string, allowedUnits: ReadonlySet<strin
   }
   const node = value as Record<string, unknown> & { type: NodeJson['type'] };
   switch (node.type) {
-    case 'num':
+    case 'num': {
       // dot: the in-progress trailing decimal point (additive) —
       // boolean-validated; a dotted number evaluates as its value.
-      return new NumberNode(requireNumber(node.value, `${path}.value`), optBoolean(node.dot, `${path}.dot`, false));
+      const value = requireNumber(node.value, `${path}.value`);
+      return new NumberNode(value, optBoolean(node.dot, `${path}.dot`, false), optLit(node.lit, `${path}.lit`, value));
+    }
     case 'sym': {
       const name = optString(node.name, `${path}.name`);
       // Flat sym names inside an expr: the identifier pattern plus the
@@ -433,6 +435,33 @@ function optBoolean(value: unknown, path: string, defaultValue: boolean): boolea
     throw new ValidationError(`fromJSON: ${path} must be a boolean (got ${JSON.stringify(value)})`);
   }
   return value;
+}
+
+/** A plain decimal literal, the only text a `num` can carry as `lit`: digits
+ *  with an optional fraction, no sign, no exponent, no bare trailing dot —
+ *  the dot flag carries that. */
+const NUM_LIT_PATTERN = /^\d+(?:\.\d+)?$/;
+
+/** Optional `lit` (additive): the literal text a number was typed with when
+ * it is not its value's canonical text. Validated to READ as the node's value
+ * (so the two carriers of the number can never disagree), and the canonical
+ * text normalizes away (canonical numbers stay byte-unchanged on disk). */
+function optLit(value: unknown, path: string, num: number): string | null {
+  if (value === undefined) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new ValidationError(`fromJSON: ${path} must be a string (got ${JSON.stringify(value)})`);
+  }
+  if (!NUM_LIT_PATTERN.test(value)) {
+    throw new ValidationError(`fromJSON: ${path} ${JSON.stringify(value)} is not a plain decimal literal`);
+  }
+  if (Number(value) !== num) {
+    throw new ValidationError(
+      `fromJSON: ${path} ${JSON.stringify(value)} does not read as the node's value ${JSON.stringify(num)}`,
+    );
+  }
+  return value === String(num) ? null : value;
 }
 
 

@@ -3,7 +3,7 @@
 // cells. Nodes are dumb data: structure, serialization, and conversions only —
 // no editing methods.
 
-import type { ExprGlyph, NodeJson } from './json.js';
+import { numText, type ExprGlyph, type NodeJson } from './json.js';
 import type { MathNode as MathJsNode } from 'mathjs';
 import {
   AssignmentNode as MathAssignmentNode,
@@ -128,12 +128,23 @@ export class NumberNode extends MathNode {
   readonly type = 'num' as const;
   /** `dot` is the in-progress trailing decimal point: renders `5.`, and the
    *  in-token offsets address the dot. Evaluates as its value — visual/editing
-   *  state only, never evaluation semantics. */
-  constructor(readonly value: number, readonly dot: boolean = false) {
+   *  state only, never evaluation semantics.
+   *  `lit` is the literal text the number was typed with when it is not the
+   *  value's canonical text (`50.0`, `5.10`): the typed text is what renders
+   *  and what the in-token offsets address, so those digits stay addressable.
+   *  Null for a canonical number. Also visual/editing state only. */
+  constructor(readonly value: number, readonly dot: boolean = false, readonly lit: string | null = null) {
     super();
   }
+  /** The text the node addresses (canonical value text, the typed literal, dot). */
+  text(): string {
+    return numText({ value: this.value, dot: this.dot, lit: this.lit ?? undefined });
+  }
   toJSON(): NodeJson {
-    return this.dot ? { type: 'num', value: this.value, dot: true } : { type: 'num', value: this.value };
+    const base = this.dot
+      ? ({ type: 'num', value: this.value, dot: true } as NodeJson)
+      : ({ type: 'num', value: this.value } as NodeJson);
+    return this.lit === null ? base : ({ ...base, lit: this.lit } as NodeJson);
   }
   toMathNode(): MathJsNode {
     // A dotted number evaluates as its value (`5.` = 5) — math-style
@@ -141,7 +152,7 @@ export class NumberNode extends MathNode {
     return new MathConstantNode(this.value);
   }
   protected mathmlContent(): string {
-    return `<mn>${escapeMathml(String(this.value))}${this.dot ? '.' : ''}</mn>`;
+    return `<mn>${escapeMathml(this.text())}</mn>`;
   }
 }
 
@@ -588,7 +599,8 @@ export function exprGatePasses(cells: readonly MathNode[]): boolean {
 
 /**
  * Stringify one cell into the mathjs source text of the enclosing expr:
- * num incl. the dot flag (`5.` parses as 5), sym name, glyph token, sub via
+ * num as the text it addresses (`5.` parses as 5, `50.0` as 50), sym name,
+ * glyph token, sub via
  * its projected name (`x_max`), unit as
  * `50 mm` (a valueless unit as the bare unit name). Structure cells
  * (frac/pow/root/fn — and any hand-built non-leaf cell) stringify as a
@@ -597,10 +609,8 @@ export function exprGatePasses(cells: readonly MathNode[]): boolean {
  */
 function exprCellString(cell: MathNode, structureCells: MathNode[]): string {
   switch (cell.type) {
-    case 'num': {
-      const n = cell as NumberNode;
-      return String(n.value) + (n.dot ? '.' : '');
-    }
+    case 'num':
+      return (cell as NumberNode).text();
     case 'sym': {
       const name = (cell as SymbolNode).name;
       if (name === '') throw incomplete('expr cell symbol name is empty');

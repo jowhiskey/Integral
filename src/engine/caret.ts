@@ -9,7 +9,7 @@
 // and validates here, so no second tree-walking implementation ever
 // duplicates fromJSON's parse.
 
-import type { Envelope, NodeJson } from '../ast/json.js';
+import { numText, type Envelope, type NodeJson } from '../ast/json.js';
 
 /** Fixed-arity child slots by their JSON field name. */
 export type SlotName = 'num' | 'den' | 'base' | 'exp' | 'radicand' | 'index' | 'value' | 'lhs' | 'rhs';
@@ -108,15 +108,16 @@ export function sameCaret(a: Caret, b: Caret): boolean {
 
 /**
  * The rendered text of a number or symbol token (what the editor shows and
- * what the in-token offset addresses). A `dot`-flagged number's trailing
- * decimal point is part of the text (`5.` has length 2). A unit's text is its
+ * what the in-token offset addresses). A number's text is the text it was
+ * typed with (`50.0` stays `50.0`) plus an in-progress trailing decimal point
+ * (`5.` has length 2) — see `numText`. A unit's text is its
  * LABEL string (attached units are granular — the label is addressed
  * exactly like a symbol name). A `sub` node's text depends on which label a
  * specific caret carries — see `subLabelText`; plain `tokenText` does not
  * address sub. Everything else is not an in-token token (0).
  */
 export function tokenText(node: NodeJson): string {
-  if (node.type === 'num') return String(node.value) + ((node as { dot?: boolean }).dot === true ? '.' : '');
+  if (node.type === 'num') return numText(node);
   if (node.type === 'sym') return node.name;
   if (node.type === 'unit') return node.unit;
   return '';

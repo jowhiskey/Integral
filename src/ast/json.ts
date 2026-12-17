@@ -18,7 +18,13 @@ export type NodeJson =
   // when true so balanced states stay byte-unchanged). A dotted number
   // evaluates as its value (`5.` = 5) — the flag is visual/editing state only,
   // never evaluation semantics.
-  | { type: 'num'; value: number; dot?: true }
+  // lit: the literal text the number was typed with, when the value's
+  // canonical text would render differently (`50.0`, `5.10`, a literal too
+  // long for canonical notation) — the in-token offsets address THIS text, so
+  // a number that regenerated shorter would swallow the next key. Additive,
+  // emitted only when present (canonical numbers stay byte-unchanged) and
+  // always reading as the same `value`; it never changes evaluation.
+  | { type: 'num'; value: number; dot?: true; lit?: string }
   | { type: 'sym'; name: string }
   // fn (structure): close false = the closing paren is absent (an unbalanced
   // state: storable + renders, refused by the structural gate). close is
@@ -54,6 +60,17 @@ export type NodeJson =
 export interface Envelope {
   v: 2;
   root: NodeJson | null;
+}
+
+/**
+ * The text a `num` node addresses: the literal it was typed with when that
+ * differs from the value's canonical text (`lit`), else the canonical text;
+ * a dotted number carries its trailing dot. Every reader of number text goes
+ * through this — rendering, projection and the in-token caret offsets must
+ * agree on one string.
+ */
+export function numText(node: { value: number; dot?: boolean; lit?: string }): string {
+  return `${node.lit ?? String(node.value)}${node.dot === true ? '.' : ''}`;
 }
 
 /**

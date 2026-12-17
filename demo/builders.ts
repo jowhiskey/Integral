@@ -12,7 +12,8 @@
 import type { Envelope, ExprGlyph, NodeJson } from '../src/ast/index.js';
 import type { Caret, Path, SlotName } from '../src/engine/index.js';
 
-export const num = (value: number): NodeJson => ({ type: 'num', value });
+export const num = (value: number, lit?: string): NodeJson =>
+  lit === undefined ? { type: 'num', value } : { type: 'num', value, lit };
 export const sym = (name: string): NodeJson => ({ type: 'sym', name });
 export const glyph = (g: ExprGlyph): NodeJson => ({ type: 'glyph', glyph: g });
 export const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });

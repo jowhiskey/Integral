@@ -111,11 +111,28 @@ export function rowClone(kind: NodeJson, cells: readonly (NodeJson | null)[]): N
 }
 
 /** A num from literal text (digits + one dot; a trailing dot is the
- *  in-progress `dot` state). Null when unrepresentable. */
+ *  in-progress `dot` state). Null when unrepresentable.
+ *
+ *  The typed text is KEPT as the node's `lit` whenever the value's canonical
+ *  text would render differently: `50.0` and `5.10` keep their fraction
+ *  zeros, a literal too long for canonical notation keeps its digits. The
+ *  in-token offsets address that text, so a number that regenerated shorter
+ *  would place the caret past its own end and swallow the next key — the
+ *  reason a typed `50.0` could not be typed at all and a Backspace inside
+ *  `0.02` threw. A text that already IS the canonical text carries no `lit`
+ *  (every canonical number stays byte-identical on disk). */
 export const numFromText = (text: string): NodeJson | null => {
-  const value = Number(text);
+  const dot = text.endsWith('.');
+  // A number's text always starts with a digit (the dot key auto-prefixes the
+  // zero): a leading-dot remainder reads as `0.<fraction>`.
+  const typed = (dot ? text.slice(0, -1) : text).replace(/^\./, '0.');
+  if (typed === '') return null;
+  const value = Number(typed);
   if (!Number.isFinite(value)) return null;
-  return text.endsWith('.') ? ({ type: 'num', value, dot: true } as NodeJson) : ({ type: 'num', value } as NodeJson);
+  const node: { type: 'num'; value: number; dot?: true; lit?: string } = { type: 'num', value };
+  if (dot) node.dot = true;
+  if (typed !== String(value)) node.lit = typed;
+  return node as NodeJson;
 };
 
 /** The session's unit name set: the vocabulary the conversion and

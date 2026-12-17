@@ -300,7 +300,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
     switch (node.type) {
       case 'num': {
         const mn = el('mn');
-        mn.textContent = String((node as NumberNode).value) + ((node as NumberNode).dot ? '.' : '');
+        mn.textContent = (node as NumberNode).text();
         return own(path, [mn], mn);
       }
       case 'sym': {
