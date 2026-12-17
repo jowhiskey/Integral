@@ -41,7 +41,7 @@
   import { toMathML, type Envelope } from '../src/ast/index.js';
   import { EditorController } from '../src/editor/index.js';
   import { caretResolvesIn, envelopeOf, setNoopClassifier, type Caret, type EditingState, type NoopEvent } from '../src/engine/index.js';
-  import { CATEGORIES, CASES, demoVocabulary, type CatalogCase } from './cases.js';
+  import { CATEGORIES, CASES, DEMO_CONTEXTUAL, demoVocabulary, type CatalogCase } from './cases.js';
   import { Recorder } from './recorder.js';
   import {
     deriveMechanicalNoop,
@@ -55,10 +55,6 @@
   let controller: EditorController | null = null;
   let recorder: Recorder | null = null;
   let activeId: string | null = $state(null);
-  /** Demo contextual vocabulary (defined names) — drives the variable pills
-   *  in the suggestion band/box and the green glyph classification. The names
-   *  are the ones the catalog's engineering formulas use. */
-  const DEMO_CONTEXTUAL = { names: ['U2', 'uC', 'tau', 'sigma', 'XL', 'XC'] };
   /** Static vocabulary: stock units + the host compound units the engineering
    *  cases use. The unit gate reads the vocabulary it is handed, so the host
    *  names must be listed here. */

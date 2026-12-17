@@ -96,6 +96,12 @@ export function demoVocabulary(): StaticVocabulary {
   return { ...defaultStaticVocabulary, units: [...defaultStaticVocabulary.units, ...Object.keys(DEMO_HOST_UNITS)] };
 }
 
+/** Demo contextual vocabulary (defined names) — drives the variable pills in the
+ *  suggestion band/box and the green glyph classification. The names are the ones
+ *  the catalog's engineering formulas use. Shared by the demo browser and the
+ *  lean testing page so both paint names the same way. */
+export const DEMO_CONTEXTUAL = { names: ['U2', 'uC', 'tau', 'sigma', 'XL', 'XC'] };
+
 // ——— categories (display order) ———
 
 export const CATEGORIES: readonly CatalogCategory[] = [

@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- Lean testing page: the Integral editor and NOTHING else — no case browser,
+     no usability logger, no flag inbox. The GUI-verification surface for live
+     checks, bug triage and the firefox-mcp loop; the demo browser at / stays
+     the dogfood/flag surface. Served by the same dev server (`pnpm dev`). -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Integral — lean testing page</title>
+    <style>
+      body {
+        margin: 2rem;
+        font-family: system-ui, sans-serif;
+        color: #1c2430;
+      }
+      .integral-editor {
+        min-height: 1.8em;
+        font-size: 1.4em;
+        outline: none;
+        cursor: text; /* the MathML container is a text surface — show the text cursor */
+      }
+      .integral-editor:focus {
+        outline: 1px solid #b9d2ff;
+        outline-offset: 2px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="editor" class="integral-editor" role="textbox" aria-label="Integral editor"></div>
+    <script type="module" src="/lean.ts"></script>
+  </body>
+</html>
