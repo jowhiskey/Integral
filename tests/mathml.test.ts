@@ -145,9 +145,9 @@ describe('toMathML: incomplete trees render, never throw (display, not evaluatio
         M`<math><mrow><mi></mi><mo fence="true">(</mo><mi>□</mi><mo fence="true">)</mo></mrow></math>`,
       ],
       [
-        'fn close:false renders the open row',
+        'fn close:false renders the open row, its open edge carrying the ownership marker',
         env({ type: 'fn', name: 'sin', args: [sym('x')], close: false }),
-        M`<math><mrow><mi>sin</mi><mo fence="true">(</mo><mi>x</mi></mrow></math>`,
+        M`<math><mrow><mi>sin</mi><mo fence="true">(</mo>${SEAM}<mi>x</mi></mrow></math>`,
       ],
       [
         'empty sub labels',
@@ -244,6 +244,31 @@ describe('toMathML: seam markers render from the gate (illegal juxtaposition onl
   it('an unmatched open paren is a fence token — it breaks adjacency and never seams', () => {
     expect(toMathML(fromJSON(env(expr(num(5), glyph('('), num(3))))!)).toBe(
       M`<math><mrow><mn>5</mn><mo fence="true">(</mo><mn>3</mn></mrow></math>`,
+    );
+  });
+
+  it('an open call paints the marker at its own open edge, and the row never duplicates it there (T5)', () => {
+    const openSin: NodeJson = { type: 'fn', name: 'sin', args: [], close: false };
+    // `sin(<seam>1+2`: the (head, 1) pair is illegal, but the marker belongs to
+    // the CALL's open edge — ONE carrier, never two at one pixel.
+    const bare = toMathML(fromJSON(env(expr(openSin, num(1), glyph('+'), num(2))))!);
+    expect(bare).toBe(
+      M`<math><mrow><mrow><mi>sin</mi><mo fence="true">(</mo>${SEAM}</mrow><mn>1</mn><mo>+</mo><mn>2</mn></mrow></math>`,
+    );
+    expect(bare.split('integral-seam').length - 1).toBe(1);
+    // Nothing right: the marker is the whole open edge — `sin(<seam>`, no □.
+    expect(toMathML(fromJSON(env(expr(openSin)))!)).toBe(
+      M`<math><mrow><mrow><mi>sin</mi><mo fence="true">(</mo>${SEAM}</mrow></mrow></math>`,
+    );
+    // A LEGAL neighbour gets the same marker (ownership, not a balance or a
+    // pair failure): the head still owns its edge against a symbol.
+    expect(toMathML(fromJSON(env(expr(openSin, sym('x'))))!)).toBe(
+      M`<math><mrow><mrow><mi>sin</mi><mo fence="true">(</mo>${SEAM}</mrow><mi>x</mi></mrow></math>`,
+    );
+    // The suppression is the OPEN call's alone: a closed call beside a number
+    // still seams through the gate, and the pair marker stays the row's.
+    expect(toMathML(fromJSON(env(expr({ type: 'fn', name: 'sin', args: [num(1)] }, num(3))))!)).toBe(
+      M`<math><mrow><mrow><mi>sin</mi><mo fence="true">(</mo><mn>1</mn><mo fence="true">)</mo></mrow>${SEAM}<mn>3</mn></mrow></math>`,
     );
   });
 });

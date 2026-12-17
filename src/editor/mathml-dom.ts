@@ -18,7 +18,8 @@ import {
   AssignNode,
   ExprNode,
   GLYPH_DISPLAY,
-  exprSeamIndicesOf,
+  exprRenderedSeams,
+  isOpenCall,
   FunctionNode,
   GlyphNode,
   NumberNode,
@@ -210,19 +211,37 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
     fenceByRef.set(fenceRefKey({ path, side }), glyph);
   };
 
-  /** The classed seam-marker mspace at boundary `index` of the expr row at
-   *  `path`: the wide red carrier, registered as the gap's click target
-   *  (seamGaps + gapBySeam) — byte-parallel with the string renderer's
-   *  SEAM_MARKER at the same gate indices. */
-  const seamMarker = (path: Path, index: number): Element => {
+  /** The bare seam-marker mspace: the wide red carrier, byte-parallel with the
+   *  string renderer's SEAM_MARKER bytes (the parity pin catches drift). */
+  const seamMspace = (): Element => {
     const seam = el('mspace');
     seam.setAttribute('class', SEAM_CLASS);
     seam.setAttribute('width', SEAM_WIDTH);
     seam.setAttribute('height', SEAM_HEIGHT);
     seam.setAttribute('depth', SEAM_DEPTH);
     seam.setAttribute('style', SEAM_STYLE);
+    return seam;
+  };
+
+  /** The classed seam-marker mspace at boundary `index` of the expr row at
+   *  `path`: registered as the gap's click target (seamGaps + gapBySeam). */
+  const seamMarker = (path: Path, index: number): Element => {
+    const seam = seamMspace();
     seamGaps.set(seam, { path, index });
     gapBySeam.set(`${pathKey(path)}/${index}`, seam);
+    return seam;
+  };
+
+  /** The open-edge ownership marker of an OPEN call (T5), appended directly
+   *  after its `(`. Where the call is a ROW CELL that pixel IS the row's
+   *  after-call station, so the marker is that station's click target — the
+   *  same slot the row's suppressed duplicate pair marker would have taken.
+   *  It carries no gapBySeam entry: caret geometry keeps anchoring at the cell
+   *  extents, and this marker is not the row's own gap. */
+  const openEdgeMarker = (path: Path): Element => {
+    const seam = seamMspace();
+    const index = path[path.length - 1];
+    if (typeof index === 'number') seamGaps.set(seam, { path: path.slice(0, -1), index: index + 1 });
     return seam;
   };
 
@@ -319,6 +338,9 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         const open = mo('(', true);
         registerFence(open, path, 'open');
         mrow.appendChild(open);
+        // close = false: the call stands open and paints its own open-edge
+        // ownership marker at that edge (T5), directly after the `(`.
+        if (isOpenCall(fn)) mrow.appendChild(openEdgeMarker(path));
         // An empty argument BEYOND the first renders BARE — no placeholder
         // (the trailing comma carries the state, the caret anchors at it
         // like a bare op-row cell); the FIRST argument keeps its □.
@@ -441,10 +463,11 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
       case 'expr': {
         // The expr node: the plain mrow of its cell fragments, each cell
         // addressed by its index step; an ILLEGAL juxtaposition boundary (the
-        // gate's own exprSeamIndicesOf) renders the classed seam marker —
-        // byte-parallel with the string renderer.
+        // gate's own exprRenderedSeams) renders the classed seam marker —
+        // byte-parallel with the string renderer. A boundary an open call
+        // owns is not marked here: that call paints the marker itself.
         const expr = node as ExprNode;
-        const seams = new Set(exprSeamIndicesOf(expr.cells));
+        const seams = new Set(exprRenderedSeams(expr.cells));
         const mrow = el('mrow');
         expr.cells.forEach((cell, i) => {
           if (i > 0 && seams.has(i)) mrow.appendChild(seamMarker(path, i));

@@ -127,8 +127,10 @@ describe('unbalanced states: round-trip identity, refusal, render — and the v2
 
 
 
-  it('renders: the unclosed fn stands open; the dangling `)` renders its fence glyph and carries NO seam', () => {
-    expect(mathOf(unclosedFn.root)).toBe('<math><mrow><mi>sin</mi><mo fence="true">(</mo><mi>x</mi></mrow></math>');
+  it('renders: the unclosed fn stands open with its open-edge ownership marker; the dangling `)` renders its fence glyph and carries NO seam', () => {
+    expect(mathOf(unclosedFn.root)).toBe(
+      `<math><mrow><mi>sin</mi><mo fence="true">(</mo>${SEAM}<mi>x</mi></mrow></math>`,
+    );
     expect(mathOf(dangling.root)).toBe('<math><mrow><mi>x</mi><mo>+</mo><mo fence="true">)</mo></mrow></math>');
     expect(mathOf(dangling.root)).not.toContain('integral-seam'); // fences never seam
     expect(() => fromJSON(dangling)!.toMathNode()).toThrow(/does not parse/);

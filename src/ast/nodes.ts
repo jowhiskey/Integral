@@ -203,13 +203,22 @@ export class FunctionNode extends MathNode {
     // FIRST argument is placeholder territory (its null cell renders exactly
     // one □); an argument BEYOND the first renders BARE when empty (the
     // trailing comma carries the state). close = false: the movable closing
-    // fence is absent — the row stands open.
+    // fence is absent — the row stands open, and the call paints its own
+    // open-edge ownership marker at the open edge (T5).
     const args = this.args
       .map((a, i) => (a === null && i > 0 ? '' : this.childMathml(a)))
       .join('<mo>,</mo>');
+    const openEdge = this.close ? '' : SEAM_MARKER;
     const close = this.close ? '<mo fence="true">)</mo>' : '';
-    return `<mrow><mi>${escapeMathml(this.name)}</mi><mo fence="true">(</mo>${args}${close}</mrow>`;
+    return `<mrow><mi>${escapeMathml(this.name)}</mi><mo fence="true">(</mo>${openEdge}${args}${close}</mrow>`;
   }
+}
+
+/** An OPEN call: the movable close fence is absent (`close: false`). Its open
+ *  edge is the ownership marker's home — that marker is drawn by the CALL, and
+ *  the enclosing row must not paint a second one at the same pixel. */
+export function isOpenCall(node: MathNode): boolean {
+  return node.type === 'fn' && (node as FunctionNode).close === false;
 }
 
 export class FractionNode extends MathNode {
@@ -589,6 +598,15 @@ export function exprSeamIndicesOf(cells: readonly MathNode[]): number[] {
   );
 }
 
+/** The seam indices an expr row MARKS, as rendered: the gate's illegal-
+ *  juxtaposition boundaries minus the one an OPEN call owns — that call paints
+ *  its own open-edge ownership marker at the same pixel (T5), so the row must
+ *  not paint a second one there. Marking only: the pair stays illegal for
+ *  evaluation, which keeps reading exprSeamIndicesOf. */
+export function exprRenderedSeams(cells: readonly MathNode[]): number[] {
+  return exprSeamIndicesOf(cells).filter((i) => !isOpenCall(cells[i - 1]));
+}
+
 /**
  * The pairwise gate of an expr: no illegal juxtaposition among the
  * directly adjacent operand units (no operator glyph between).
@@ -678,9 +696,9 @@ export class ExprNode extends MathNode {
   }
   protected mathmlContent(): string {
     // An ILLEGAL juxtaposition boundary renders the seam marker (rendered
-    // from the gate at exprSeamIndicesOf), byte-parallel with the editor DOM
+    // from the gate at exprRenderedSeams), byte-parallel with the editor DOM
     // builder's classed mspace.
-    const seams = new Set(exprSeamIndicesOf(this.cells));
+    const seams = new Set(exprRenderedSeams(this.cells));
     const parts: string[] = [];
     this.cells.forEach((cell, i) => {
       if (i > 0 && seams.has(i)) parts.push(SEAM_MARKER);
