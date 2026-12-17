@@ -856,14 +856,17 @@ const legalTypedSym = (state: EditingState, name: string): boolean =>
   isSymNameLegal(name) || functionSetOf(state).has(name);
 
 /** The paren-conversion of a known-function symbol head into the atomic fn
- *  (caret in the first arg); structural: its own undo unit. */
+ *  (caret in the first □ argument); structural: its own undo unit. Content
+ *  right of the caret: the head arrives BARE — an EMPTY argument row, no □ —
+ *  with the caret at its single seam, the row's gap after the head (T5, the
+ *  same shape the expr path mints for an authored head). */
 function convertHead(ctx: Ctx, node: NodeJson, path: Path, ref: Ref): EditingState {
-  const bare = contentRightOf(ctx.env, ref);
+  const bareAt = ref.at === 'cell' && contentRightOf(ctx.env, ref) ? ref : null;
   return place(
     ctx,
-    fnJson(tokenText(node), [null], !bare),
+    fnJson(tokenText(node), bareAt === null ? [null] : [], bareAt === null),
     replacePosOfRef(ref),
-    { kind: 'row', path, index: 0 },
+    bareAt === null ? { kind: 'row', path, index: 0 } : foldedCaret(bareAt.path, bareAt.index),
     { structural: true },
   );
 }
@@ -895,12 +898,18 @@ function fenceCall(ctx: Ctx, rowPath: Path, headIndex: number, fenceIndex: numbe
   const cells = rowArgs(nodeAt(ctx.env, rowPath) as NodeJson);
   const head = cells[headIndex] as NodeJson & { name: string };
   const span = spanArgs(cells.slice(headIndex + 1, fenceIndex));
-  // The span fills the call's LAST argument slot: a pending □ takes the span
-  // whole, a filled argument continues with it.
+  // The span fills the call's LAST argument slot: a pending □ takes the span's
+  // first segment whole. A FILLED slot continues with it only when the join
+  // reads as one expression there (the gate's own pairwise check — `2x` joins,
+  // `23` does not): a typed fence never mints a refused juxtaposition, the
+  // segment becomes a NEW argument instead (`sin(2|3` + `)` → `sin(2,3)`).
   const open = [...rowArgs(head)];
   const last = open.length === 0 ? null : open[open.length - 1];
-  const filled = exprWrap([...argCells(last), ...span[0]]);
-  const args = [...open.slice(0, -1), filled, ...span.slice(1).map(exprWrap)];
+  const held = argCells(last);
+  const args =
+    last !== null && !joinsCleanly(held, span[0])
+      ? [...open, ...span.map(exprWrap)]
+      : [...open.slice(0, -1), exprWrap([...held, ...span[0]]), ...span.slice(1).map(exprWrap)];
   const closed = fnJson(head.name, args, true);
   const row = { type: 'expr', cells: [...cells.slice(0, headIndex), closed, ...cells.slice(fenceIndex)] } as NodeJson;
   const to: Caret = { kind: 'row', path: rowPath, index: headIndex + 1 };
@@ -941,6 +950,13 @@ function closeFence(ctx: Ctx): EditingState | null {
   // A `(` glyph standing open in the caret's OWN row takes the `)` first: the
   // typed paren pairs with the glyph, whatever call surrounds it.
   if (openGlyphLeft(ctx.env, ctx.caret)) return null;
+  // A bare head standing as a direct cell of the caret's own args row is the
+  // innermost open fence there, and its single station is that row's gap after
+  // it — the one the caret occupies. A `)` typed on it closes the call on an
+  // EMPTY first argument, the arguments right of it staying outside (T5: the
+  // fence point is the caret; an args row holds no glyph to pair with).
+  const authored = closeAuthoredHead(ctx);
+  if (authored !== null) return authored;
   const ancestor = unclosedOf(ctx.env, ctx.caret);
   if (ancestor !== null) {
     const ref = refOfPath(ancestor.path);
@@ -964,11 +980,97 @@ function closeFence(ctx: Ctx): EditingState | null {
       }
     }
   }
-  // A call that is already closed has nothing to fence — and only stands in
-  // the way when the caret is INSIDE it: the `)` then leaves the call.
+  // A call that is already closed re-fences at the CARET: what stands between
+  // the head and the caret becomes its argument, the tail spills out, the old
+  // close dangles as its own `)` glyph. With nothing to split at (or nothing
+  // to spill) the `)` closes nothing new and only the caret leaves the call.
   const closed = nearestFnOf(ctx.env, ctx.caret);
-  if (closed !== null && insideCall(ctx.caret, closed.path)) return { ...ctx.state, caret: afterCall(ctx.env, closed.path) };
+  if (closed !== null && insideCall(ctx.caret, closed.path)) {
+    return refenceClosedCall(ctx, closed) ?? { ...ctx.state, caret: afterCall(ctx.env, closed.path) };
+  }
   return null;
+}
+
+/** The `)` typed on an authored head's single station: a `close:false` head
+ *  sitting as a direct cell of the caret's own args row — the shape the `(`
+ *  press mints outside expr rows (T10). Arguments right of the head stay
+ *  siblings of the call it closes; the caret does not move, since it already
+ *  stands directly after the completed call. Null when no bare head stands
+ *  left of the caret in its own row. */
+function closeAuthoredHead(ctx: Ctx): EditingState | null {
+  if (ctx.caret.kind !== 'row') return null;
+  const owner = nodeAt(ctx.env, ctx.caret.path);
+  if (owner === null || owner.type !== 'fn') return null;
+  const args = rowArgs(owner);
+  const at = ctx.caret.index - 1;
+  const head = args[at];
+  if (head === null || head === undefined || head.type !== 'fn' || containerClosed(head)) return null;
+  if (rowArgs(head).length !== 0) return null; // a bare head only: an unclosed call owns no arguments
+  const next = [...args];
+  next[at] = fnJson((head as { name: string }).name, [null], true);
+  return place(ctx, rowClone(owner, next), replacePosOfRef(refOfPath(ctx.caret.path)), ctx.caret, {
+    structural: true,
+  });
+}
+
+/** Re-fence a call that is ALREADY closed at the caret (T5): the argument
+ *  becomes the cells between the head and the caret, the tail spills out as
+ *  the call's following cells, and the old close becomes a dangling `)` glyph
+ *  after it — never a second close, never a glyph cell inside the argument,
+ *  never a jump past the call. Null when the caret reads as no seam of the
+ *  call's own arguments (a caret buried in a structure there splits nothing, a
+ *  caret between two arguments of the call includes no flat row at all, and a
+ *  call that is itself an argument of another call has no expr row to spill
+ *  into) and when no tail spills (the typed `)` then closes nothing new). */
+function refenceClosedCall(ctx: Ctx, call: Ancestor): EditingState | null {
+  const ref = refOfPath(call.path);
+  if (ref.at !== 'cell') return null; // root / fixed slot: no row to spill into
+  // The spilled tail lands in the row the call SITS in, so that row has to be
+  // an expr: an fn args row holds argument nodes, never flat cells, and a glyph
+  // cannot stand there at all. A call nested as a direct argument therefore has
+  // nothing to spill into — the `)` closes nothing new and only the caret leaves.
+  const owner = nodeAt(ctx.env, ref.path);
+  if (owner === null || owner.type !== 'expr') return null;
+  const rowPath = exprRowAt(ctx.env, ctx.caret);
+  if (rowPath === null) return null;
+  const seam = exprSeamOfStation(stationOf(ctx.env, ctx.caret), rowPath, rowArgs(nodeAt(ctx.env, rowPath) as NodeJson).length);
+  if (seam === null) return null;
+  const args = rowArgs(call.node as NodeJson);
+  // The split sits in the argument the caret's row belongs to, cut at the
+  // caret's seam inside it. The row can only be an ARGUMENT's cells (one step
+  // below the call): the call's own args row is no expr row — it holds argument
+  // nodes, never flat cells — so a caret between two arguments reaches the
+  // caret-leaves fallback, not a split.
+  const i = rowPath.length === call.path.length + 1 ? (rowPath[call.path.length] as number) : -1;
+  if (i < 0 || i >= args.length) return null;
+  const cells = argCells(args[i]);
+  if (seam > cells.length) return null;
+  const spill: NodeJson[] = [...(cells.slice(seam) as NodeJson[])];
+  args.slice(i + 1).forEach((arg) => {
+    spill.push(glyphJson(','));
+    spill.push(...(argCells(arg) as NodeJson[]));
+  });
+  if (spill.length === 0) return null; // nothing spills: only the caret moves
+  const kept = [...args.slice(0, i), exprWrap(cells.slice(0, seam))];
+  const closed = fnJson((call.node as { name: string }).name, kept, true);
+  const rowCells = rowArgs(owner);
+  const merged = [
+    ...rowCells.slice(0, ref.index),
+    closed,
+    ...spill,
+    glyphJson(')'),
+    ...rowCells.slice(ref.index + 1),
+  ];
+  // A spilled bare head may end up directly before the dangling `)` — the one
+  // shape that is never stable (adopt), so the head takes it in this keypress
+  // and its own landing (the argument start) replaces the after-call one.
+  const adopt = adoptFoldAt(merged);
+  const rebuilt = { type: 'expr', cells: adopt?.cells ?? merged } as NodeJson;
+  const to: Caret =
+    adopt !== null
+      ? argEdgeCaret(ref.path, adopt.head, adopt.args, 0, 'start')
+      : { kind: 'row', path: ref.path, index: ref.index + 1 };
+  return place(ctx, rebuilt, replacePosOfRef(refOfPath(ref.path)), to);
 }
 
 /** True when the caret is inside the call at `fnPath` (the args row itself, or
@@ -1687,6 +1789,16 @@ export const foldedCaret = (path: Path, i: number): Caret => ({ kind: 'row', pat
  *  (an expr argument contributes its cells, every other node is one cell). */
 const argCells = (arg: NodeJson | null): (NodeJson | null)[] =>
   arg === null ? [] : arg.type === 'expr' ? rowArgs(arg) : [arg];
+
+/** True when gluing two flat cell runs yields an argument the gate ACCEPTS:
+ *  the pairwise check runs on the joined run, never on the boundary alone. A
+ *  boundary test is unsound — concatenation re-tokenizes paren spans, so a seam
+ *  can appear away from the boundary (`x`+`(`+`)` reads `x()` and is refused
+ *  there). A run that is refused even before the join stays a separate argument
+ *  rather than continuing this one; where the joined run is refused (`2`+`3`),
+ *  the span starts a NEW argument. */
+const joinsCleanly = (left: readonly (NodeJson | null)[], right: readonly (NodeJson | null)[]): boolean =>
+  exprSeamIndicesJson([...left, ...right]).length === 0;
 
 /** The flat cells a call's arguments leave behind when its movable `)` dies:
  *  every argument back to flat cells, a `,` glyph between them — exactly the

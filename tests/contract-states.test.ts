@@ -396,7 +396,7 @@ describe('the `)` fence completes a call safely', () => {
     expect(() => fromJSON(envelope)).not.toThrow();
   });
 
-  it('keeps a nested call whole as a cell of the argument it fences', () => {
+  it('keeps a nested call whole as the argument it fences', () => {
     const [, seed, caret, keys] = cases[2];
     const envelope = envelopeOf(typed(seed, caret, keys));
     type Cell = { type: string; name?: string; args?: Cell[]; cells?: Cell[] };
@@ -404,9 +404,12 @@ describe('the `)` fence completes a call safely', () => {
     expect(root.cells).toHaveLength(1);
     expect(root.cells[0].name).toBe('sin');
     // The inner call stays a call cell — it is never flattened into its args.
-    const arg = root.cells[0].args?.[0];
-    expect(arg?.type).toBe('expr');
-    expect(arg?.cells?.[0].type).toBe('fn');
-    expect(arg?.cells?.[0].name).toBe('cos');
+    const args = root.cells[0].args;
+    expect(args?.[0].type).toBe('fn');
+    expect(args?.[0].name).toBe('cos');
+    // `cos(2)5` is an illegal juxtaposition the gate refuses, so the fenced `5`
+    // is its own argument: a typed fence never mints a refused state (T5).
+    expect(args?.[1].type).toBe('expr');
+    expect(args?.[1].cells?.[0]).toMatchObject({ type: 'num', value: 5 });
   });
 });

@@ -10,6 +10,9 @@ import { scenario as functionAfterCallGap } from './scn-function-after-call-gap.
 import { scenario as functionCloseFencesAtCaret } from './scn-function-close-fences-at-caret.js';
 import { scenario as functionCloseFencesCommas } from './scn-function-close-fences-commas.js';
 import { scenario as functionCloseFencesSpan } from './scn-function-close-fences-span.js';
+import { scenario as functionFenceSpanJoin } from './scn-function-fence-span-join.js';
+import { scenario as functionFenceSpanJoinLegal } from './scn-function-fence-span-join-legal.js';
+import { scenario as functionFenceSpanJoinSeam } from './scn-function-fence-span-join-seam.js';
 import { scenario as functionGlyphDeathCall } from './scn-function-glyph-death-call.js';
 import { scenario as functionNameCompletion } from './scn-function-name-completion.js';
 import { scenario as functionNameTyping } from './scn-function-name-typing.js';
@@ -18,6 +21,11 @@ import { scenario as functionOpenContentRight } from './scn-function-open-conten
 import { scenario as functionOpenEmpty } from './scn-function-open-empty.js';
 import { scenario as functionOpenSeamBackspace } from './scn-function-open-seam-backspace.js';
 import { scenario as functionOpenSeamWalk } from './scn-function-open-seam-walk.js';
+import { scenario as functionRefenceClosedCall } from './scn-function-refence-closed-call.js';
+import { scenario as functionRefenceClosedTail } from './scn-function-refence-closed-tail.js';
+import { scenario as functionRefenceAdoptsClose } from './scn-function-refence-adopts-close.js';
+import { scenario as functionConvertHeadAuthored } from './scn-function-convert-head-authored.js';
+import { scenario as functionRefenceNestedArg } from './scn-function-refence-nested-arg.js';
 import { scenario as functionTypedArgument } from './scn-function-typed-argument.js';
 import { scenario as functionUnfenceArgCell } from './scn-function-unfence-arg-cell.js';
 import { scenario as functionUnfenceAppendRefence } from './scn-function-unfence-append-refence.js';
@@ -49,6 +57,14 @@ export const SCENARIOS: readonly Scenario[] = [
   functionCloseFencesSpan,
   functionCloseFencesAtCaret,
   functionCloseFencesCommas,
+  functionRefenceClosedCall,
+  functionRefenceClosedTail,
+  functionRefenceAdoptsClose,
+  functionConvertHeadAuthored,
+  functionRefenceNestedArg,
+  functionFenceSpanJoin,
+  functionFenceSpanJoinLegal,
+  functionFenceSpanJoinSeam,
   functionNameCompletion,
   functionGlyphDeathCall,
   functionTypedArgument,
