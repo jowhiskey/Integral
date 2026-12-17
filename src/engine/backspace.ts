@@ -960,8 +960,17 @@ function nodeStation(env: Envelope, caret: Extract<Caret, { kind: 'node' }>, ctx
     case 'root':
     case 'assign':
     case 'expr': // a node caret on the expr reads as its end seam — tail descends to the last cell
-    case 'glyph': // a node caret on a glyph cell deletes the cell whole
       return tail(env, caret.path, caret, ctx);
+    case 'glyph': {
+      // A side-less node caret on a glyph cell IS the seam in FRONT of it: the
+      // glyph's drawn edge paints on that seam (OA-glyph-stations — the twin
+      // OA-visual-trumps forbids), and a click or a seeded state may still
+      // carry the caret there. BS takes the seam's rules, never the glyph under
+      // the caret: the cell left of the seam, which for a fenceless 2D
+      // structure means the D5 highlight — the same key at the same pixel.
+      const ref = refOfPath(caret.path);
+      return ref.at === 'cell' ? rowSeam(env, ref.path, ref.index, caret, ctx) : tail(env, caret.path, caret, ctx);
+    }
     default:
       return noopDecision(caret);
   }

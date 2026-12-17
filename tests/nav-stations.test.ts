@@ -9,8 +9,8 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { env, expr, glyph, num, pow, rw, sym, tk } from '../demo/builders.js';
-import { resolveMove, type Caret } from '../src/engine/index.js';
+import { env, expr, frac, glyph, nd, num, pow, rw, sym, tk } from '../demo/builders.js';
+import { decideBackspace, resolveMove, type Caret } from '../src/engine/index.js';
 import type { Envelope } from '../src/ast/index.js';
 
 /** One direction of a walk: the carets the presses land on, `null` = no-op. */
@@ -67,5 +67,39 @@ describe('the flat-row station inventory', () => {
     const e = env(expr(num(2), glyph('+')));
     // the seam past the `+` IS the row's end, and the next press no-ops there
     expect(walk(e, tk([0], 1), 'right', 3)).toEqual([rw([], 2)]);
+  });
+});
+
+// The other half of "a glyph cell owns no station": movement never lands on one,
+// but a click or a seeded state may still carry a side-less `node` caret there —
+// and it paints on the seam IN FRONT of the glyph (the recorded flag log has the
+// same x to the last decimal). One pixel, one answer: the key at that caret runs
+// the seam's rules, never the glyph under the caret.
+describe('a seeded glyph caret answers as the seam in front of it', () => {
+  const docs: [string, Envelope, number[]][] = [
+    ['hand-typed run', env(expr(num(5), glyph('+'), glyph('+'), num(2))), [1, 2]],
+    ['radicand with a leading power', env(expr(pow(sym('b'), num(2)), glyph('+'), glyph('-'), num(4), glyph('*'), sym('a'))), [1, 2, 4]],
+    ['fraction then glyph', env(expr(frac(num(1), num(2)), glyph('+'), num(3))), [1]],
+  ];
+
+  for (const [name, e, glyphCells] of docs) {
+    it(`answers like the seam in front of it, at ${name}`, () => {
+      for (const cell of glyphCells) {
+        const seam = decideBackspace(e, rw([], cell));
+        const onGlyph = decideBackspace(e, nd([cell]));
+        expect({ kind: onGlyph.kind, ops: onGlyph.ops }, `BS on glyph cell ${cell}`).toEqual({
+          kind: seam.kind,
+          ops: seam.ops,
+        });
+      }
+    });
+  }
+
+  it('arms the D5 highlight at the seam right after a fenceless structure', () => {
+    // the bucket-3 shape: the glyph cell sits immediately after the power
+    const e = env(expr(pow(sym('b'), num(2)), glyph('+'), glyph('-'), num(4)));
+    expect(decideBackspace(e, nd([1])).kind).toBe('highlight');
+    // and the same key one cell further in is the ordinary left-consume
+    expect(decideBackspace(e, nd([2])).kind).not.toBe('highlight');
   });
 });
