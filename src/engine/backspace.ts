@@ -282,18 +282,42 @@ function unitStrip(env: Envelope, path: Path, functions: ReadonlySet<string>): B
 
 // ——— token surgery ———
 
-/** Re-validation on deleting a unit's run char: a still-known run stays
- *  an attached unit; an unknown run reverts to the flat [value, symbol] cells
- *  wrapped in ONE expr (juxtaposition is expr cell adjacency; the run's
- *  symbol cell lives at [...path, 1]). */
-const unitRetype = (
+/** Re-validation on deleting a unit's run char: a still-known run stays an
+ *  attached unit (the retyped node); an unknown run is no longer a unit, so
+ *  there is no unit node to return (null — unitRevert emits that case). */
+const unitRetype = (value: NodeJson | null, run: string, units: ReadonlySet<string>): NodeJson | null =>
+  units.has(run) ? unitOf(value, run) : null;
+
+/** The unknown-run reversion: the run is an ordinary symbol again, so the unit
+ *  becomes the flat [value, run] juxtaposition — the exact inverse of the
+ *  settle's [num, sym] pair. An expr CELL can never hold an expr (the contract
+ *  rejects it), so inside an expr row the pair SPLICES into the row at the
+ *  unit's index and the caret addresses the run's cell where it now sits; at a
+ *  root, a slot or an args cell the pair node IS the replacement (the run's
+ *  cell is index 1 there). A valueless unit reverts to the bare run. One op. */
+function unitRevert(
+  env: Envelope,
+  ref: Ref,
   value: NodeJson | null,
   run: string,
-  units: ReadonlySet<string>,
-): { readonly node: NodeJson; readonly reverted: boolean } =>
-  units.has(run)
-    ? { node: unitOf(value, run), reverted: false }
-    : { node: { type: 'expr', cells: [value as NodeJson, symOf(run)] } as NodeJson, reverted: true };
+  index: number,
+): { readonly ops: readonly Op[]; readonly caret: Caret } {
+  if (value === null) {
+    const to: Caret = { kind: 'token', path: pathOfRef(ref), index };
+    return { ops: [{ op: 'place', node: symOf(run), at: replacePosOfRef(ref), to }], caret: to };
+  }
+  const row = ref.at === 'cell' ? nodeAt(env, ref.path) : null;
+  if (ref.at === 'cell' && row !== null && row.type === 'expr') {
+    const cells = [...rowArgs(row)];
+    cells.splice(ref.index, 1, value, symOf(run)); // adjacency is the juxtaposition
+    const to: Caret = { kind: 'token', path: [...ref.path, ref.index + 1], index };
+    const node = { type: 'expr', cells } as NodeJson;
+    return { ops: [{ op: 'place', node, at: replacePosOfRef(refOfPath(ref.path)), to }], caret: to };
+  }
+  const to: Caret = { kind: 'token', path: [...pathOfRef(ref), 1], index };
+  const pair = { type: 'expr', cells: [value, symOf(run)] } as NodeJson;
+  return { ops: [{ op: 'place', node: pair, at: replacePosOfRef(ref), to }], caret: to };
+}
 
 /** The whole-cell death of an expr row cell: a plain deleteAt splice at the
  *  cell's row position — the reducer's adjustRowCaret lands every caret that
@@ -409,12 +433,12 @@ function charDrop(env: Envelope, node: NodeJson, path: Path, drop: number, to: C
     const text = tokenText(node);
     const next = text.slice(0, drop) + text.slice(drop + 1);
     if (next === '') return unitStrip(env, path, ctx.functions); // the emptied label kills the unit shape
-    const re = unitRetype(value, next, ctx.units);
-    if (!re.reverted) {
-      return { kind: 'char', ops: [{ op: 'place', node: re.node, at: replacePosOfRef(ref), to }], caret: to };
+    const known = unitRetype(value, next, ctx.units);
+    if (known !== null) {
+      return { kind: 'char', ops: [{ op: 'place', node: known, at: replacePosOfRef(ref), to }], caret: to };
     }
-    const runTo: Caret = { kind: 'token', path: [...pathOfRef(ref), 1], index: drop };
-    return { kind: 'char', ops: [{ op: 'place', node: re.node, at: replacePosOfRef(ref), to: runTo }], caret: runTo };
+    const rv = unitRevert(env, ref, value, next, drop);
+    return { kind: 'char', ops: rv.ops, caret: rv.caret };
   }
   return noopDecision(to);
 }
@@ -437,12 +461,12 @@ function ctrlLeftRun(env: Envelope, node: NodeJson, path: Path, index: number, c
     const value = (node as { value: NodeJson | null }).value;
     const rest = tokenText(node).slice(index);
     if (rest === '') return unitStrip(env, path, ctx.functions); // the emptied label kills the unit shape
-    const re = unitRetype(value, rest, ctx.units);
-    if (!re.reverted) {
-      return { kind: 'char', ops: [{ op: 'place', node: re.node, at: replacePosOfRef(ref), to }], caret: to };
+    const known = unitRetype(value, rest, ctx.units);
+    if (known !== null) {
+      return { kind: 'char', ops: [{ op: 'place', node: known, at: replacePosOfRef(ref), to }], caret: to };
     }
-    const runTo: Caret = { kind: 'token', path: [...pathOfRef(ref), 1], index: 0 };
-    return { kind: 'char', ops: [{ op: 'place', node: re.node, at: replacePosOfRef(ref), to: runTo }], caret: runTo };
+    const rv = unitRevert(env, ref, value, rest, 0);
+    return { kind: 'char', ops: rv.ops, caret: rv.caret };
   }
   return tokenDeath(env, path); // ctrl at a non-text token: the rejection pattern
 }
@@ -1158,6 +1182,12 @@ function delExprCell(
   return { kind: 'glyph', ops: [{ op: 'deleteAt', at: posOfRef(ref) }], caret };
 }
 
+/** The run offset a forward reversion lands the caret on: the station's own
+ *  in-token index when the key acted on the run itself (a char-delete keeps
+ *  the visual spot; the word-delete leaves the caret at the surviving text's
+ *  end), the run start when it acted at the value's right edge. */
+const runOffset = (to: Caret, path: Path): number => (to.kind === 'token' && samePath(to.path, path) ? to.index : 0);
+
 /** The forward surgery on a num/sym/unit token: `keep` is the surviving text
  *  (the char at the caret for the char-delete, everything right for the
  *  word-delete within the token / everything after the first char at gaps).
@@ -1177,12 +1207,12 @@ function forwardText(
       const strip = unitStrip(env, path, ctx.functions); // the emptied label kills the unit shape
       return { kind: 'token-death', ops: strip.ops, caret: strip.caret };
     }
-    const re = unitRetype(value, keep, ctx.units);
-    if (!re.reverted) {
-      return { kind: 'char', ops: [{ op: 'place', node: re.node, at: replacePosOfRef(ref), to }], caret: to };
+    const known = unitRetype(value, keep, ctx.units);
+    if (known !== null) {
+      return { kind: 'char', ops: [{ op: 'place', node: known, at: replacePosOfRef(ref), to }], caret: to };
     }
-    const runTo: Caret = { kind: 'token', path: [...pathOfRef(ref), 1], index: 0 };
-    return { kind: 'char', ops: [{ op: 'place', node: re.node, at: replacePosOfRef(ref), to: runTo }], caret: runTo };
+    const rv = unitRevert(env, ref, value, keep, runOffset(to, path));
+    return { kind: 'char', ops: rv.ops, caret: rv.caret };
   }
   if (node.type === 'sym') {
     if (keep === '') return delTokenDeath(env, path, ctx.functions);
