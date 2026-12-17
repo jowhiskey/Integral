@@ -14,7 +14,7 @@ export const scenario: Scenario = {
   },
   keys: ['Delete'],
   expect: {
-    envelope: env(expr({ type: 'fn', name: 'sin', args: [null], close: false }, num(1), glyph('+'), num(2), glyph('+'), num(3))),
+    envelope: env(expr({ type: 'fn', name: 'sin', args: [], close: false }, num(1), glyph('+'), num(2), glyph('+'), num(3))),
     caret: { kind: 'row', path: [], index: 6 },
   },
   undoToSeed: true,

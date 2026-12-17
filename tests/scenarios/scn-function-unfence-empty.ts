@@ -6,11 +6,11 @@ import type { Scenario } from '../scenario.js';
 export const scenario: Scenario = {
   id: 'scn-function-unfence-empty',
   rules: ['T5', 'D7'],
-  note: '`sin(□)` + BS on the `)` → `sin(□` open — no content to free, the caret stays after the head.',
+  note: '`sin(□)` + BS on the `)` → the bare head `sin(` — no content to free, the caret stays after the head.',
   seed: { envelope: env(expr({ type: 'fn', name: 'sin', args: [null] })), caret: nd([0], 'right') },
   keys: ['Backspace'],
   expect: {
-    envelope: env(expr({ type: 'fn', name: 'sin', args: [null], close: false })),
+    envelope: env(expr({ type: 'fn', name: 'sin', args: [], close: false })),
     caret: { kind: 'row', path: [], index: 1 },
   },
   undoToSeed: true,

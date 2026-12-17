@@ -40,6 +40,7 @@ import {
   type SlotName,
   type SubLabel,
 } from './caret.js';
+import { containerClosed } from './internal.js';
 
 /** Arrow directions the move op understands. */
 export type NavDir = 'left' | 'right' | 'up' | 'down';
@@ -366,6 +367,11 @@ function textLikeEnd(node: NodeJson): boolean {
   return node.type === 'num' || node.type === 'sym' || node.type === 'sub';
 }
 
+/** True iff the node CLAIMS the row gap beside it — its own in-token edge IS
+ *  that gap, so a station there would paint twice (the twin). The unit joins
+ *  the text-like tokens: its label is its right end. */
+const claimsGap = (node: NodeJson): boolean => textLikeEnd(node) || node.type === 'unit';
+
 /** Entering a slot whose content is a flankable container rests at the
  *  container's slot-boundary flank first when that flank is a distinct visual
  *  spot (the pre-/post-fence spots are rested at in each walk direction; the
@@ -388,6 +394,25 @@ function slotEntry(env: Envelope, slotPath: Path, side: Side, registry: NavRegis
  *  inventory stays layout-driven, never grammar-driven — hand-typed runs
  *  such as `5++2` walk seam to seam, one distinct spot per gap. */
 const isGlyphCell = (node: NodeJson): boolean => node.type === 'glyph';
+
+/** True iff the node is a bare function head — an unclosed call carrying an
+ *  EMPTY argument row (`close:false`, no □). Its rendered extent exceeds its
+ *  content (there is none), it owns NO station of its own interior: its single
+ *  station is the parent row's gap after the head, so a horizontal walk crosses
+ *  the cell like a glyph instead of diving into the empty args row (T5). */
+const isBareHead = (node: NodeJson): boolean =>
+  node.type === 'fn' && !containerClosed(node) && rowArgs(node).length === 0;
+
+/** The bare head's single station: the row's gap directly after the cell. A
+ *  press INTO the head from either side rests here — never inside it; the gap
+ *  BEFORE the head is the ordinary row gap, reached by crossing the cell. Null
+ *  when the head is not a row cell (a bare head root: the lone-root borders
+ *  answer). */
+function bareHeadSeam(path: Path): Caret | null {
+  const ref = refOfPath(path);
+  if (ref.at !== 'cell') return null;
+  return { kind: 'row', path: ref.path, index: ref.index + 1 };
+}
 
 /** True iff the node is a fenceless 2D structure: its rendered extent is
  *  wider than its content, so the seam in front of it is a distinct spot from
@@ -424,7 +449,10 @@ function crossGlyph(env: Envelope, rowPath: Path, index: number, side: Side, reg
   if (prev < 0) return rowEndStation(env, rowPath, 'left', registry);
   const cell = args[prev];
   if (cell === null) return { kind: 'row', path: rowPath, index: prev };
-  if (isGlyphCell(cell) || isFencelessStructure(cell)) return { kind: 'row', path: rowPath, index };
+  // A fenced call left of the glyph is the mirror of the fenceless structure:
+  // its content end lives INSIDE the fence, so the gap before the glyph is a
+  // distinct station — the call's after-call gap — not the dive target.
+  if (isGlyphCell(cell) || isFencelessStructure(cell) || cell.type === 'fn') return { kind: 'row', path: rowPath, index };
   return cellFlank(env, [...rowPath, prev], 'right') ?? enterFromSide(env, [...rowPath, prev], 'right', registry);
 }
 
@@ -481,6 +509,11 @@ function bench(env: Envelope, path: Path, side: Side, registry: NavRegistry): Ca
     }
     case 'args': {
       if (!isRowNode(node)) return null;
+      // A bare head owns no interior station: the entry rests at its seam.
+      if (isBareHead(node)) {
+        const seam = bareHeadSeam(path);
+        if (seam !== null) return seam;
+      }
       const args = rowArgs(node);
       if (args.length === 0) return { kind: 'row', path, index: 0 };
       const i = side === 'left' ? 0 : args.length - 1;
@@ -581,7 +614,11 @@ function contentEnd(env: Envelope, path: Path, registry: NavRegistry): Caret | n
     case 'fn':
     case 'expr': {
       const args = rowArgs(node);
-      if (args.length === 0) return { kind: 'row', path, index: 0 };
+      if (args.length === 0) {
+        // A bare head holds no content: its end is its own seam.
+        const bare = isBareHead(node) ? bareHeadSeam(path) : null;
+        return bare ?? { kind: 'row', path, index: 0 };
+      }
       const last = args[args.length - 1];
       if (last === null) return { kind: 'row', path, index: args.length - 1 };
       // fenceless 2D structures stop the dive: the seam right after the
@@ -737,6 +774,16 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
       return climb(env, ownerPath, dir, registry, origin);
     }
     if (args[next] === null) return { kind: 'row', path: ownerPath, index: next };
+    // Neither cell claims the gap between them (a call's close fence, a glyph,
+    // a fenceless 2D structure): the gap is a station of its own — the call's
+    // after-call station lives here, and stepping over it would make the
+    // position unreachable for typing. A text-like/unit neighbour's own edge IS
+    // that gap, so it keeps the dive.
+    const exited = args[step];
+    const entered = args[next];
+    if (exited !== null && !claimsGap(exited) && !claimsGap(entered)) {
+      return { kind: 'row', path: ownerPath, index: dir === 'right' ? next : step };
+    }
     // Crossing the separator glyph INTO a whole container cell rests at its
     // flank — the station directly against the structure's edge (typing
     // inserts directly adjacent, the right edge is where the after-station
@@ -866,6 +913,10 @@ function rowStep(
   // on the entered cell's flank).
   const flankR = cellFlank(env, [...caret.path, prev], 'right');
   if (flankR !== null) return flankR;
+  // ← out of a bare head's seam crosses the cell to the gap before it (the
+  // entry from the right rests ON that seam, so it cannot be the target); the
+  // head's flank would paint on that same pixel, so it is not a station here.
+  if (isBareHead(args[prev] as NodeJson)) return { kind: 'row', path: caret.path, index: prev };
   if (caret.path.length > 0 && caret.index >= args.length && isFlankable(args[prev] as NodeJson)) {
     return { kind: 'node', path: [...caret.path, prev], side: 'right' };
   }

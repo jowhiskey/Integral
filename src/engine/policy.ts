@@ -955,7 +955,12 @@ function closeFence(ctx: Ctx): EditingState | null {
     if (fence !== null) {
       for (let i = fence - 1; i >= 0; i -= 1) {
         const cell = cells[i];
-        if (cell !== null && cell.type === 'fn' && !containerClosed(cell)) return fenceCall(ctx, rowPath, i, fence);
+        if (cell === null || cell.type !== 'fn' || containerClosed(cell)) continue;
+        // The fence point IS the caret, always: a `)` at the head's own seam
+        // fences nothing and closes the call on an empty first argument, the
+        // content right of the head staying outside it. To fence that content
+        // the caret stands after it first — the glyph inserts where the caret is.
+        return fenceCall(ctx, rowPath, i, fence);
       }
     }
   }
@@ -1558,9 +1563,10 @@ const glyphOf = (cell: NodeJson | null): string | null =>
  *  it — the same call the `(`-press builds, reached retroactively (a name
  *  completed by typing, a `)` typed at a seam later). The span between the
  *  parens becomes the argument, split on its top-level comma glyphs; with no
- *  matching `)` the call stays UNCLOSED (close:false) carrying one empty □
- *  argument, and its content stays as the following sibling cells. Null when
- *  the cell is not a served function name or is not followed by `(`. */
+ *  matching `)` the call stays UNCLOSED (close:false) carrying an EMPTY
+ *  argument row — no □, no implicit argument — and its content stays as the
+ *  following sibling cells. Null when the cell is not a served function name
+ *  or is not followed by `(`. */
 export function callFoldAt(
   cells: readonly (NodeJson | null)[],
   i: number,
@@ -1588,7 +1594,7 @@ export function callFoldAt(
   if (close === -1) {
     // The `(` glyph IS the call's own fence: it is consumed, its content stays
     // as the following siblings (nothing fences it yet).
-    return { cells: [...cells.slice(0, i), fnJson(name, [null], false), ...cells.slice(i + 2)], closed: false };
+    return { cells: [...cells.slice(0, i), fnJson(name, [], false), ...cells.slice(i + 2)], closed: false };
   }
   const args = spanArgs(cells.slice(i + 2, close)).map(exprWrap);
   return {
@@ -1596,6 +1602,62 @@ export function callFoldAt(
     closed: true,
   };
 }
+
+/**
+ * ADOPT (T5): a bare head with an unmatched `)` glyph in the same expr row is
+ *  NOT a stable state — the call takes that `)` as its close fence in the same
+ *  keypress, fencing what stands between them (`sin(<seam>1+2)` IS `sin(1+2)`).
+ *  Every producer of the shape obeys it: the `(` press with content right, the
+ *  retroactive call fold, and the unfence. A `)` closes the INNERMOST open
+ *  fence of either kind — a head or a `(` glyph — so a head nested inside a
+ *  glyph pair takes the `)` and leaves the glyph dangling (`(x+sin(<seam>5+3)`
+ *  → `(x+sin(5+3)`), while a head outside the pair does not reach into it.
+ *  Returns the folded cells (one cell shorter: the `)` became the call's close
+ *  fence) with the head's cell index and its new argument list, or null when no
+ *  bare head has an unmatched `)` right of it.
+ */
+export function adoptFoldAt(
+  cells: readonly (NodeJson | null)[],
+): { readonly cells: (NodeJson | null)[]; readonly head: number; readonly args: (NodeJson | null)[] } | null {
+  // The one open-fence stack of the row: a head index, or -1 for a `(` glyph.
+  const open: number[] = [];
+  for (let i = 0; i < cells.length; i += 1) {
+    const cell = cells[i];
+    if (cell === null) continue;
+    const glyph = glyphOf(cell);
+    if (glyph === '(') {
+      open.push(-1);
+      continue;
+    }
+    if (cell.type === 'fn' && !containerClosed(cell) && rowArgs(cell).length === 0) {
+      open.push(i);
+      continue;
+    }
+    if (glyph !== ')') continue;
+    const fence = open.pop(); // innermost-first: the nearest open fence to the left
+    if (fence === undefined || fence === -1) continue;
+    const args = spanArgs(cells.slice(fence + 1, i)).map(exprWrap);
+    const closed = fnJson((cells[fence] as { name: string }).name, args, true);
+    return { cells: [...cells.slice(0, fence), closed, ...cells.slice(i + 1)], head: fence, args };
+  }
+  return null;
+}
+
+/** The station at argument `i` of the call standing as cell `head` of the row
+ *  at `rowPath`: the argument's own start/end seam when it is filled, the args
+ *  row's gap when it pends. */
+export const argEdgeCaret = (
+  rowPath: Path,
+  head: number,
+  args: readonly (NodeJson | null)[],
+  i: number,
+  side: 'start' | 'end',
+): Caret => {
+  const arg = args[i] ?? null;
+  if (arg === null) return { kind: 'row', path: [...rowPath, head], index: i };
+  if (arg.type !== 'expr') return { kind: 'node', path: [...rowPath, head, i] };
+  return { kind: 'row', path: [...rowPath, head, i], index: side === 'start' ? 0 : rowArgs(arg).length };
+};
 
 /** Split a flat cell run into call arguments on its TOP-LEVEL comma glyphs
  *  (a comma inside a nested paren span stays in its argument). */
@@ -1615,10 +1677,11 @@ function spanArgs(cells: readonly (NodeJson | null)[]): (NodeJson | null)[][] {
   return args;
 }
 
-/** The caret after a fold at cell `i` of the row at `path`: directly after a
- *  CLOSED call, inside the □ argument of an unclosed one. */
-export const foldedCaret = (path: Path, i: number, closed: boolean): Caret =>
-  closed ? { kind: 'row', path, index: i + 1 } : { kind: 'row', path: [...path, i], index: 0 };
+/** The caret after a fold that turns cell `i` of the row at `path` into a call:
+ *  the row's gap directly after it. A closed call lands after its close fence;
+ *  a bare head has no interior station, so its single seam IS that same gap
+ *  (T5) — one landing serves both shapes. */
+export const foldedCaret = (path: Path, i: number): Caret => ({ kind: 'row', path, index: i + 1 });
 
 /** The flat cells an fn argument contributes when a fenced span continues it
  *  (an expr argument contributes its cells, every other node is one cell). */
@@ -1655,7 +1718,7 @@ function foldCallAfter(ctx: Ctx, ref: Ref, grown: string): EditingState | null {
   if (fold === null) return null;
   // An unclosed call keeps the caret inside its □ argument (the `(`-press
   // reading); a closed one lands directly after the call.
-  return replaceExprCells(ctx, ref.path, fold.cells, foldedCaret(ref.path, ref.index, fold.closed), { structural: true });
+  return replaceExprCells(ctx, ref.path, fold.cells, foldedCaret(ref.path, ref.index), { structural: true });
 }
 
 /** The operand unit nearest left of seam `i` of the expr's cells — the unit
@@ -1816,9 +1879,22 @@ function exprT5Convert(ctx: Ctx, exprPath: Path, station: Station): EditingState
   if (headIndex === null) return null;
   const head = cells[headIndex] as NodeJson;
   const close = headIndex + 1 >= cells.length; // no content right of the caret
-  const fnCell = fnJson(tokenText(head), [null], close);
-  const newCells = [...cells.slice(0, headIndex), fnCell, ...cells.slice(headIndex + 1)];
-  return replaceExprCells(ctx, exprPath, newCells, { kind: 'row', path: [...exprPath, headIndex], index: 0 }, { structural: true });
+  // Nothing right of the caret: the close fence arrives with the call, one □
+  // argument, caret at the argument start. Content right: the head arrives
+  // BARE — an EMPTY argument row, no □ — and the caret rests at its single
+  // seam (the row's gap after the head).
+  const fnCell = fnJson(tokenText(head), close ? [null] : [], close);
+  const placed = [...cells.slice(0, headIndex), fnCell, ...cells.slice(headIndex + 1)];
+  // A `)` already standing right of the layer is adopted in the SAME keypress
+  // (T5 adopt) — `sin(` typed before `1+2)` IS `sin(1+2)`, never a bare head
+  // left stranded beside a dangling glyph.
+  const adopt = adoptFoldAt(placed);
+  const to: Caret = adopt !== null
+    ? argEdgeCaret(exprPath, adopt.head, adopt.args, 0, 'start')
+    : close
+      ? { kind: 'row', path: [...exprPath, headIndex], index: 0 }
+      : foldedCaret(exprPath, headIndex);
+  return replaceExprCells(ctx, exprPath, adopt?.cells ?? placed, to, { structural: true });
 }
 
 /** Comma inside an expr that is a direct fn argument cell: fn args are

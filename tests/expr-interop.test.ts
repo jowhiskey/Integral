@@ -202,13 +202,15 @@ describe('chunk 5 — T5 in expr + closeKey completing an open fn', () => {
     // T10: content right of the caret → the fn stays open (close = false)
     const s2 = typeToken(at(expr(sym('sin'), glyph('+'), num(2)), token([0], 3)), { t: 'groupOpen' });
     legal(s2);
-    expect(cellsOf(s2)).toEqual([fnOpen('sin', null), glyph('+'), num(2)]);
+    expect(cellsOf(s2)).toEqual([fnOpen('sin'), glyph('+'), num(2)]);
+    // a bare head owns no interior station: the caret rests at its single seam
+    expect(s2.caret).toEqual(row([], 1));
   });
   it('`(` at a seam right after a function sym converts the left unit (close per T10)', () => {
     const s1 = typeToken(at(expr(sym('sin'), num(5)), row([], 1)), { t: 'groupOpen' });
     legal(s1);
-    expect(cellsOf(s1)).toEqual([fnOpen('sin', null), num(5)]);
-    expect(s1.caret).toEqual(row([0], 0));
+    expect(cellsOf(s1)).toEqual([fnOpen('sin'), num(5)]);
+    expect(s1.caret).toEqual(row([], 1));
   });
   it('`(` after a non-function sym still splices a glyph cell (chunk-2 surface)', () => {
     const s1 = typeToken(at(expr(sym('x')), token([0], 1)), { t: 'groupOpen' });

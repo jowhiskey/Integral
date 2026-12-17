@@ -6,7 +6,7 @@ import type { Scenario } from '../scenario.js';
 export const scenario: Scenario = {
   id: 'scn-function-unfence-commas-refence',
   rules: ['T5'],
-  note: '`max(□1,2` + `)` at the span end → `max(1,2)`: the spilled `,` glyph splits the span back into two arguments.',
+  note: '`max(<seam>1,2` + `)` at the span end → `max(1,2)`: the spilled `,` glyph splits the span back into two arguments.',
   seed: { envelope: env(expr(fn('max', expr(num(1)), expr(num(2))))), caret: nd([0], 'right') },
   keys: ['Backspace', ')'],
   expect: {

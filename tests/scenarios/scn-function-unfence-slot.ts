@@ -6,7 +6,7 @@ import type { Scenario } from '../scenario.js';
 export const scenario: Scenario = {
   id: 'scn-function-unfence-slot',
   rules: ['T5', 'D7'],
-  note: 'A call in a frac numerator unfences into an expr: `frac(sin(1+2))` + BS → the numerator becomes `sin(□1+2`.',
+  note: 'A call in a frac numerator unfences into an expr: `frac(sin(1+2))` + BS → the numerator becomes `sin(<seam>1+2`.',
   seed: {
     envelope: env(expr(frac(fn('sin', expr(num(1), glyph('+'), num(2))), num(3)))),
     caret: nd([0, 'num'], 'right'),
@@ -16,7 +16,7 @@ export const scenario: Scenario = {
     envelope: env(
       expr(
         frac(
-          expr({ type: 'fn', name: 'sin', args: [null], close: false }, num(1), glyph('+'), num(2)),
+          expr({ type: 'fn', name: 'sin', args: [], close: false }, num(1), glyph('+'), num(2)),
           num(3),
         ),
       ),

@@ -44,9 +44,10 @@
 //    the promoted content's side FACING the deleted slot, per slot geometry
 //    (the root's index is a LEFT slot: `x + ₙ√a` → `x + |a`).
 //  - functions: the movable `)` deletes first (unfencing the call: the fenced
-//    span returns as sibling cells, close → false with one □ argument), then
-//    the chain runs char-wise over that freed span from its right end; the FIRST argument's emptied □ deletes the ENTIRE
-//    function; an emptied argument BEYOND the first carries NO placeholder and
+//    span returns as sibling cells, close → false with an EMPTY argument row —
+//    no □), then the chain runs char-wise over that freed span from its right
+//    end; the bare head itself (and the FIRST argument's emptied □) deletes the
+//    ENTIRE function; an emptied argument BEYOND the first carries NO placeholder and
 //    collapses WITH its comma; BS at the argument start deletes the entire
 //    ATOMIC head `sin(` — content and closing paren survive as a glyph-less
 //    pair carrying the close as a fence token. The one caret where both rules
@@ -123,6 +124,8 @@ import { defaultStaticVocabulary } from '../ast/vocabulary.js';
 
 import {
   callFoldAt,
+  adoptFoldAt,
+  argEdgeCaret,
   foldedCaret,
   fnJson,
   numFromText,
@@ -417,7 +420,7 @@ function charDrop(env: Envelope, node: NodeJson, path: Path, drop: number, to: C
         cells[ref.index] = replacement;
         const fold = callFoldAt(cells, ref.index, (name) => ctx.functions.has(name));
         if (fold !== null) {
-          const foldTo = foldedCaret(ref.path, ref.index, fold.closed);
+          const foldTo = foldedCaret(ref.path, ref.index);
           return {
             kind: 'char',
             ops: [{ op: 'place', node: { type: 'expr', cells: fold.cells } as NodeJson, at: replacePosOfRef(refOfPath(ref.path)), to: foldTo }],
@@ -555,27 +558,36 @@ function rootStrip(env: Envelope, rootPath: Path, root: NodeJson, station: Caret
 
 /** The movable `)` dies: the call UNFENCES. A call is a call because a `)`
  *  fences what stands between the parens, so deleting that `)` frees the span
- *  again — the canonical unclosed shape (`close:false`, ONE □ argument, as the
- *  `(` press leaves it) with the content it fenced spliced out as the following
- *  cells, a `,` glyph between former arguments. The next `)` then picks its own
- *  boundary instead of inheriting the old one. One op; the caret lands at the
- *  seam where the `)` stood. */
+ *  again — the canonical unclosed shape (`close:false`, an EMPTY argument row,
+ *  no □, as the `(` press leaves it) with the content it fenced spliced out as
+ *  the following cells, a `,` glyph between former arguments. The next `)`
+ *  then picks its own boundary instead of inheriting the old one. One op; the
+ *  caret lands at the seam where the `)` stood — the freed span's right end,
+ *  so the inward chain (D7) continues from there. */
 function unfence(env: Envelope, path: Path, node: NodeJson): { ops: readonly Op[]; caret: Caret } {
-  const open = fnJson((node as { name: string }).name, [null], false);
+  const open = fnJson((node as { name: string }).name, [], false);
   const spilled = unfencedCells(node);
   const ref = refOfPath(path);
   const owner = ref.at === 'cell' ? nodeAt(env, ref.path) : null;
   if (ref.at === 'cell' && owner !== null && owner.type === 'expr') {
     // An expr row owns FLAT cells: the head and the freed span splice back in as
-    // sibling cells (the open call keeps its □).
+    // sibling cells (the open call keeps its empty argument row).
     const cells = rowArgs(owner);
-    const rebuilt = { type: 'expr', cells: [...cells.slice(0, ref.index), open, ...spilled, ...cells.slice(ref.index + 1)] } as NodeJson;
-    const to: Caret = { kind: 'row', path: ref.path, index: ref.index + 1 + spilled.length };
+    const unfenced = [...cells.slice(0, ref.index), open, ...spilled, ...cells.slice(ref.index + 1)];
+    // A `)` still standing in the row closes the head again in the SAME keypress
+    // (T5 adopt): the unfence must not leave a bare head beside a dangling glyph.
+    const adopt = adoptFoldAt(unfenced);
+    const rebuilt = { type: 'expr', cells: adopt?.cells ?? unfenced } as NodeJson;
+    // The adopted call takes the same landing as any other adopt: the argument
+    // start (T5), never the freed span's end.
+    const to: Caret = adopt !== null
+      ? argEdgeCaret(ref.path, adopt.head, adopt.args, 0, 'start')
+      : { kind: 'row', path: ref.path, index: ref.index + 1 + spilled.length };
     return { ops: [{ op: 'place', node: rebuilt, at: replacePosOfRef(refOfPath(ref.path)), to }], caret: to };
   }
   // A root, a slot, or a structure's argument cell holds ONE node: the freed
-  // span becomes an expr AT the call's own path (nothing to spill: the bare open
-  // head, caret in its □).
+  // span becomes an expr AT the call's own path (nothing to spill: the bare head
+  // alone).
   const at = pathOfRef(ref);
   const rebuilt = spilled.length === 0 ? open : ({ type: 'expr', cells: [open, ...spilled] } as NodeJson);
   const to: Caret = { kind: 'row', path: at, index: spilled.length === 0 ? 0 : 1 + spilled.length };
@@ -598,7 +610,8 @@ function fencedTail(env: Envelope, path: Path, node: NodeJson, station: Caret, c
     return argCollapse(env, path, args.length - 1);
   }
   if (args.length === 0 || args[args.length - 1] === null) {
-    // The FIRST argument's □: BS deletes the ENTIRE function.
+    // The bare head (empty argument row) or the FIRST argument's □: BS deletes
+    // the ENTIRE function.
     return outrightDeath(env, path, 'container-death', ctx.functions);
   }
   return tail(env, [...path, args.length - 1], station, ctx);
@@ -1226,7 +1239,7 @@ function forwardText(
         cells[ref.index] = replacement;
         const fold = callFoldAt(cells, ref.index, (name) => ctx.functions.has(name));
         if (fold !== null) {
-          const foldTo = foldedCaret(ref.path, ref.index, fold.closed);
+          const foldTo = foldedCaret(ref.path, ref.index);
           return {
             kind: 'char',
             ops: [{ op: 'place', node: { type: 'expr', cells: fold.cells } as NodeJson, at: replacePosOfRef(refOfPath(ref.path)), to: foldTo }],
@@ -1371,7 +1384,7 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
 }
 
 /** Del at a closed fn's content end: the movable close glyph dies and the call
- *  unfences (see `unfence`) — `sin(a+b|)` + Del → `sin(□a+b|`, the caret
+ *  unfences (see `unfence`) — `sin(a+b|)` + Del → `sin(<seam>|a+b`, the caret
  *  staying at the seam where the `)` stood. One op. */
 function flipCloseFwd(env: Envelope, containerPath: Path, container: NodeJson): DeleteDecision {
   const unfenced = unfence(env, containerPath, container);

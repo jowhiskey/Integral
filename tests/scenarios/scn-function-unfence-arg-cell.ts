@@ -7,7 +7,7 @@ import type { Scenario } from '../scenario.js';
 export const scenario: Scenario = {
   id: 'scn-function-unfence-arg-cell',
   rules: ['T5', 'D7'],
-  note: 'The inner call of `sin(cos(1+2))` unfences INSIDE its argument: the argument becomes `cos(□1+2`.',
+  note: 'The inner call of `sin(cos(1+2))` unfences INSIDE its argument: the argument becomes `cos(<seam>1+2`.',
   seed: {
     envelope: env(expr(fn('sin', fn('cos', expr(num(1), glyph('+'), num(2)))))),
     caret: nd([0, 0], 'right'),
@@ -16,7 +16,7 @@ export const scenario: Scenario = {
   expect: {
     envelope: env(
       expr(
-        fn('sin', expr({ type: 'fn', name: 'cos', args: [null], close: false }, num(1), glyph('+'), num(2))),
+        fn('sin', expr({ type: 'fn', name: 'cos', args: [], close: false }, num(1), glyph('+'), num(2))),
       ),
     ),
     caret: { kind: 'row', path: [0, 0], index: 4 },
