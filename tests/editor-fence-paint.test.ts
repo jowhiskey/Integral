@@ -146,9 +146,9 @@ describe('chunk 2 (v2) — caret-touch fence paint (#2d6247 on glyph + match)', 
   });
 
   it('a close:false fn\'s open paren is dangling — no partner, no paint', () => {
-    const { container, controller } = mk(fn('sin', [sym('a')], false));
+    const { container, controller } = mk(expr(fn('sin', [], false), sym('a')));
     container.focus();
-    controller.placeCaret({ kind: 'node', path: [], side: 'left' }); // against the open paren
+    controller.placeCaret({ kind: 'node', path: [0], side: 'left' }); // against the open paren
     expect(paintedRefs(controller)).toEqual([]);
   });
 

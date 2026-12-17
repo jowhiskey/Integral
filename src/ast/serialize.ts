@@ -295,13 +295,18 @@ function parseNode(value: unknown, path: string, allowedUnits: ReadonlySet<strin
       return new ExprNode(parseExprCells(node.cells, `${path}.cells`, allowedUnits));
     case 'fn': {
       const close = optBoolean(node.close, `${path}.close`, true);
-      // A false close is only meaningful while the closing fence could be
-      // absent; `true` normalizes away (balanced states stay byte-unchanged).
-      return new FunctionNode(
-        optString(node.name, `${path}.name`),
-        parseArgs(node.args, `${path}.args`, allowedUnits, inExpr),
-        close,
-      );
+      const args = parseArgs(node.args, `${path}.args`, allowedUnits, inExpr);
+      // A `close:false` call is an OPEN call: its movable fence is absent, and so
+      // is every argument that fence could hold — the fence IS what makes an
+      // argument (T5), and no engine path leaves content inside an unclosed
+      // call. The combination is therefore no state at all, and the boundary
+      // refuses it rather than carrying a shape nothing can repair.
+      if (!close && args.length > 0) {
+        throw new ValidationError(
+          `fromJSON: ${path} a 'fn' with close:false must have an EMPTY args row — an unclosed call holds no arguments`,
+        );
+      }
+      return new FunctionNode(optString(node.name, `${path}.name`), args, close);
     }
     case 'frac':
       return new FractionNode(

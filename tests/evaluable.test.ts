@@ -103,15 +103,15 @@ describe('isEvaluable scope is structural (documented boundary)', () => {
   it.each([
     ['sqrt with zero args', 'sqrt', []],
     ['max with zero args', 'max', []],
-  ])('%s passes the structural gate but throws at evaluation', (_label, name, args) => {
-    // Pinned deliberately (adapted from the audit, which asserted the gate
-    // must return false): the gate is structural by definition — function
-    // existence and arity are runtime concerns of the evaluating scope
-    // (host-defined functions can legitimately be zero-arg or unknown to
-    // this layer), so zero-arg calls are evaluable-but-throwing. See the
-    // scope documentation in evaluable.ts.
+  ])('%s is NOT evaluable: a call with no argument is incomplete', (_label, name, args) => {
+    // Pinned deliberately (owner ruling 2026-12-17, reversing the earlier
+    // reading): the gate stays structural — function EXISTENCE is the
+    // evaluating scope's business — but a call with an EMPTY args row is
+    // structurally incomplete the way an unclosed one is. The editor must not
+    // promise a value for `sin()` that the evaluator answers with `Too few
+    // arguments`. See the scope documentation in evaluable.ts.
     const ast = new FunctionNode(name, args);
-    expect(isEvaluable(ast)).toBe(true);
+    expect(isEvaluable(ast)).toBe(false);
     expect(() => ast.toMathNode().evaluate()).toThrow();
   });
 

@@ -3,13 +3,16 @@
 //
 // Scope (structural, by definition): isEvaluable() answers "is this tree
 // structurally complete — every slot filled, every operator known and used
-// with a legal arity?" — nothing more. It is NOT a guarantee that evaluation
-// succeeds: a FunctionNode with zero args or an unknown function name passes
-// this gate and then throws at evaluation, because function existence and
-// arity are runtime concerns of the evaluating scope (host-defined functions
-// can legitimately be zero-arg or unknown to this layer). Hosts that need a
-// semantic guarantee must attempt the evaluation or check names against their
-// own scope. This boundary is deliberate and pinned by tests.
+// with a legal arity?" — nothing more. Two structural cases are refused here
+// because no evaluator can produce a value for them: an UNCLOSED call
+// (close:false) and a call with an EMPTY args row (`sin()`), which is a call
+// with no argument — the same incompleteness, not an arity question. It is
+// still NOT a guarantee that evaluation succeeds: an unknown function name
+// passes this gate and throws at evaluation, because function EXISTENCE is a
+// runtime concern of the evaluating scope (host-defined functions may be
+// unknown to this layer). Hosts that need a semantic guarantee must attempt
+// the evaluation or check names against their own scope. This boundary is
+// deliberate and pinned by tests.
 
 import {
   AssignNode,
@@ -48,7 +51,15 @@ function isEvaluableAt(node: MathNode | null, atRoot: boolean): boolean {
       const fn = node as FunctionNode;
       // close === false: the movable closing fence is absent — unbalanced
       // states stand structurally refused (the existing gate, no new rule).
-      return fn.close !== false && fn.name !== '' && fn.args.every((arg) => isEvaluableAt(arg, false));
+      // An EMPTY args row is refused the same way: `sin()` is not a call the
+      // evaluator can compute (`Too few arguments`), so the gate must not
+      // promise a value for it either.
+      return (
+        fn.close !== false &&
+        fn.name !== '' &&
+        fn.args.length > 0 &&
+        fn.args.every((arg) => isEvaluableAt(arg, false))
+      );
     }
     case 'frac':
       return isEvaluableAt((node as FractionNode).num, false) && isEvaluableAt((node as FractionNode).den, false);

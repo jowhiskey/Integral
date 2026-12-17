@@ -224,8 +224,10 @@ describe('chunk 5 — T5 in expr + closeKey completing an open fn', () => {
     expect(cellsOf(s2)).toEqual([fn('sin', expr(num(2)))]);
     expect(s2.caret).toEqual(token([0, 0, 0], 1));
   });
-  it('`)` inside an open fn arg completes the fn (close flip), never a glyph', () => {
-    const s0 = at(expr(fnOpen('sin', expr(num(2)))), row([0, 0], 1));
+  it('`)` after an open head fences the span into the call, never a glyph', () => {
+    // An open head holds no arguments of its own, so `sin( 2` is a bare head
+    // cell plus a row cell; the `)` fences the span into one argument.
+    const s0 = at(expr(fnOpen('sin'), num(2)), row([], 2));
     const s1 = typeToken(s0, { t: 'groupClose' });
     legal(s1);
     expect(cellsOf(s1)).toEqual([fn('sin', expr(num(2)))]);

@@ -450,10 +450,14 @@ describe('A6 — assign node contract: shape-only fromJSON, root-only gate, Assi
     const dangling: Envelope = { v: 2, root: asg(sym('x'), expr(num(1), glyph(')'))) };
     expect(() => fromJSON(dangling)).not.toThrow();
     expect(parenPartnerOf(dangling, ['rhs', 1])).toBeNull();
-    // an unclosed fn (close:false) in a slot is storable, refused by the eval gate
-    const unclosed: Envelope = { v: 2, root: asg({ type: 'fn', name: 'sin', args: [null], close: false }, num(1)) };
-    expect(() => fromJSON(unclosed)).not.toThrow();
-    expect(isEvaluable(fromJSON(unclosed))).toBe(false);
+    // a BARE head (close:false, empty args row) in a slot is storable and
+    // refused by the eval gate; an open call carrying arguments is no state at
+    // all, so the boundary refuses it (T5).
+    const open: Envelope = { v: 2, root: asg({ type: 'fn', name: 'sin', args: [], close: false }, num(1)) };
+    expect(() => fromJSON(open)).not.toThrow();
+    expect(isEvaluable(fromJSON(open))).toBe(false);
+    const unrepairable: Envelope = { v: 2, root: asg({ type: 'fn', name: 'sin', args: [null], close: false }, num(1)) };
+    expect(() => fromJSON(unrepairable)).toThrow(/EMPTY args row/);
   });
 });
 

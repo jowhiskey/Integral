@@ -897,19 +897,10 @@ function nonExprOpen(ctx: Ctx, station: Station): EditingState {
 function fenceCall(ctx: Ctx, rowPath: Path, headIndex: number, fenceIndex: number): EditingState {
   const cells = rowArgs(nodeAt(ctx.env, rowPath) as NodeJson);
   const head = cells[headIndex] as NodeJson & { name: string };
-  const span = spanArgs(cells.slice(headIndex + 1, fenceIndex));
-  // The span fills the call's LAST argument slot: a pending □ takes the span's
-  // first segment whole. A FILLED slot continues with it only when the join
-  // reads as one expression there (the gate's own pairwise check — `2x` joins,
-  // `23` does not): a typed fence never mints a refused juxtaposition, the
-  // segment becomes a NEW argument instead (`sin(2|3` + `)` → `sin(2,3)`).
-  const open = [...rowArgs(head)];
-  const last = open.length === 0 ? null : open[open.length - 1];
-  const held = argCells(last);
-  const args =
-    last !== null && !joinsCleanly(held, span[0])
-      ? [...open, ...span.map(exprWrap)]
-      : [...open.slice(0, -1), exprWrap([...held, ...span[0]]), ...span.slice(1).map(exprWrap)];
+  // An unclosed call holds NO arguments of its own (T5: the fence is what makes
+  // an argument, and `fromJSON` refuses the combination), so the span IS the
+  // argument list — split on its top-level comma glyphs, one argument each.
+  const args = spanArgs(cells.slice(headIndex + 1, fenceIndex)).map(exprWrap);
   const closed = fnJson(head.name, args, true);
   const row = { type: 'expr', cells: [...cells.slice(0, headIndex), closed, ...cells.slice(fenceIndex)] } as NodeJson;
   const to: Caret = { kind: 'row', path: rowPath, index: headIndex + 1 };
@@ -1797,16 +1788,6 @@ export const foldedCaret = (path: Path, i: number): Caret => ({ kind: 'row', pat
  *  (an expr argument contributes its cells, every other node is one cell). */
 const argCells = (arg: NodeJson | null): (NodeJson | null)[] =>
   arg === null ? [] : arg.type === 'expr' ? rowArgs(arg) : [arg];
-
-/** True when gluing two flat cell runs yields an argument the gate ACCEPTS:
- *  the pairwise check runs on the joined run, never on the boundary alone. A
- *  boundary test is unsound — concatenation re-tokenizes paren spans, so a seam
- *  can appear away from the boundary (`x`+`(`+`)` reads `x()` and is refused
- *  there). A run that is refused even before the join stays a separate argument
- *  rather than continuing this one; where the joined run is refused (`2`+`3`),
- *  the span starts a NEW argument. */
-const joinsCleanly = (left: readonly (NodeJson | null)[], right: readonly (NodeJson | null)[]): boolean =>
-  exprSeamIndicesJson([...left, ...right]).length === 0;
 
 /** The flat cells a call's arguments leave behind when its movable `)` dies:
  *  every argument back to flat cells, a `,` glyph between them — exactly the

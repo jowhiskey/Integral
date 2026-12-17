@@ -146,8 +146,8 @@ describe('toMathML: incomplete trees render, never throw (display, not evaluatio
       ],
       [
         'fn close:false renders the open row, its open edge carrying the ownership marker',
-        env({ type: 'fn', name: 'sin', args: [sym('x')], close: false }),
-        M`<math><mrow><mi>sin</mi><mo fence="true">(</mo>${SEAM}<mi>x</mi></mrow></math>`,
+        env({ type: 'expr', cells: [{ type: 'fn', name: 'sin', args: [], close: false }, sym('x')] }),
+        M`<math><mrow><mrow><mi>sin</mi><mo fence="true">(</mo>${SEAM}</mrow><mi>x</mi></mrow></math>`,
       ],
       [
         'empty sub labels',

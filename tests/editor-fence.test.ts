@@ -72,21 +72,21 @@ describe('the fence element map — glyph coverage (v2: fn parens + expr paren g
 
 describe('the fence element map — the missing-close states (close:false fn)', () => {
   it('a close:false fn records the state bound to its own container element; no close glyph renders', () => {
-    const seed = expr(fn('sin', [sym('a')], false), fn('cos', [sym('b')]));
+    const seed = expr(fn('sin', [], false), sym('a'), fn('cos', [sym('b')]));
     const rendered = buildMathML(fromJSON({ v: 2, root: seed }), doc());
     expect(rendered.fencesMissingClose.size).toBe(1);
     expect(rendered.fencesMissingClose.has(pathKey([0]))).toBe(true);
     const owner = rendered.fencesMissingClose.get(pathKey([0]))!;
     expect(owner.querySelectorAll('[fence="true"]').length).toBe(1); // only the open glyph remains
-    expect([...rendered.fenceGlyphs.values()].filter((f) => f.side === 'close')).toEqual([{ path: [1], side: 'close' }]);
+    expect([...rendered.fenceGlyphs.values()].filter((f) => f.side === 'close')).toEqual([{ path: [2], side: 'close' }]);
     expect([...rendered.fenceGlyphs.values()].filter((f) => f.side === 'open')).toEqual([
       { path: [0], side: 'open' },
-      { path: [1], side: 'open' },
+      { path: [2], side: 'open' },
     ]);
   });
 
   it('an unbalanced seed with one closed and one open fn splits the inventories cleanly at the same depth', () => {
-    const seed = expr(fn('sin', [sym('a')]), fn('cos', [sym('b')], false));
+    const seed = expr(fn('sin', [sym('a')]), fn('cos', [], false), sym('b'));
     const rendered = buildMathML(fromJSON({ v: 2, root: seed }), doc());
     expect([...rendered.fenceGlyphs.values()].filter((f) => f.side === 'close')).toEqual([{ path: [0], side: 'close' }]);
     expect(rendered.fencesMissingClose.has(pathKey([1]))).toBe(true);

@@ -202,10 +202,10 @@ describe('chunk 3 (v2) — fence hover wash (#2d6247 paint + #b9f1df wash on gly
   });
 
   it('a close:false fn\'s open paren is dangling on hover — no wash', () => {
-    const { controller } = mk(fn('sin', [sym('a')], false));
-    hover(glyphEl(controller, [], 'open'));
+    const { controller } = mk(expr(fn('sin', [], false), sym('a')));
+    hover(glyphEl(controller, [0], 'open'));
     expect(washedRefs(controller)).toEqual([]);
-    expect(glyphEl(controller, [], 'open').classList.contains('integral-fence-hover')).toBe(false);
+    expect(glyphEl(controller, [0], 'open').classList.contains('integral-fence-hover')).toBe(false);
   });
 
   it('commit and destroy clear the hover wash', () => {

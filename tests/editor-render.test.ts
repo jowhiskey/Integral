@@ -70,7 +70,7 @@ const CORPUS: Record<string, unknown> = {
   juxtLegal: { v: 2, root: expr(num(5), sym('x')) },
   juxtSeam: { v: 2, root: expr(num(5), num(3)) },
   danglingOpen: { v: 2, root: expr(glyph('('), sym('a'), glyph('+'), sym('b')) },
-  fnNoClose: { v: 2, root: { type: 'fn', name: 'sin', args: [sym('x')], close: false } },
+  fnNoClose: { v: 2, root: expr({ type: 'fn', name: 'sin', args: [], close: false }, sym('x')) },
   bareHeadRow: { v: 2, root: expr({ type: 'fn', name: 'sin', args: [], close: false }, num(1), glyph('+'), num(2)) },
   danglingClose: { v: 2, root: expr(sym('x'), glyph('+'), glyph(')')) },
   displacedParens: {
@@ -151,7 +151,7 @@ describe('editor renderer: per-type pinned structure', () => {
     // Dangling parens: an open row stands open; a close glyph cell is a fenced
     // mo carrying its own uid AND a fence-map entry (cell path, side close).
     expect(shape(built('danglingOpen').math)).toBe('<math><mrow><mo>#(</mo><mi>#a</mi><mo>#+</mo><mi>#b</mi></mrow></math>');
-    expect(shape(built('fnNoClose').math)).toBe('<math><mrow><mi>#sin</mi><mo>#(</mo><mspace></mspace><mi>#x</mi></mrow></math>');
+    expect(shape(built('fnNoClose').math)).toBe('<math><mrow><mrow><mi>#sin</mi><mo>#(</mo><mspace></mspace></mrow><mi>#x</mi></mrow></math>');
     // An open call in a ROW: its open-edge marker lands where the row's
     // suppressed duplicate pair marker would have — ONE carrier, and it is the
     // after-call station's click target.
@@ -163,7 +163,7 @@ describe('editor renderer: per-type pinned structure', () => {
     const edge = bare.math.querySelector('.integral-seam')!;
     expect(edge.getAttribute('style')).toBe('background:#c62828');
     expect(bare.seamGaps.get(edge)).toEqual({ path: [], index: 1 });
-    expect(built('fnNoClose').fencesMissingClose.get(pathKey([]))!.localName).toBe('mrow');
+    expect(built('fnNoClose').fencesMissingClose.get(pathKey([0]))!.localName).toBe('mrow');
     const dc = built('danglingClose');
     expect(shape(dc.math)).toBe('<math><mrow><mi>#x</mi><mo>#+</mo><mo>#)</mo></mrow></math>');
     expect(dc.fenceByRef.get(fenceRefKey({ path: [2], side: 'close' }))!.textContent).toBe(')');

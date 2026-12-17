@@ -138,14 +138,14 @@ describe('a bare head owns no interior station (T5)', () => {
 
 // ——— 3. Unbalanced states (close:false fn, dangling paren glyph) + contract rejections ———
 describe('unbalanced states: round-trip identity, refusal, render — and the v2 boundary rejections', () => {
-  const unclosedFn = env(fnJson('sin', [sym('x')], false)); // `sin(x`
+  const unclosedFn = env(expr(fnJson('sin', [], false), sym('x'))); // `sin(<seam>x`
   const dangling = env(expr(sym('x'), glyph('+'), glyph(')'))); // `x+)` — a glyph cell, never a fence token
 
 
 
   it('renders: the unclosed fn stands open with its open-edge ownership marker; the dangling `)` renders its fence glyph and carries NO seam', () => {
     expect(mathOf(unclosedFn.root)).toBe(
-      `<math><mrow><mi>sin</mi><mo fence="true">(</mo>${SEAM}<mi>x</mi></mrow></math>`,
+      `<math><mrow><mrow><mi>sin</mi><mo fence="true">(</mo>${SEAM}</mrow><mi>x</mi></mrow></math>`,
     );
     expect(mathOf(dangling.root)).toBe('<math><mrow><mi>x</mi><mo>+</mo><mo fence="true">)</mo></mrow></math>');
     expect(mathOf(dangling.root)).not.toContain('integral-seam'); // fences never seam
@@ -165,6 +165,9 @@ describe('unbalanced states: round-trip identity, refusal, render — and the v2
     expect(() => fromJSON(env(expr(null as unknown as NodeJson)))).toThrow(/must not be null/);
     expect(() => fromJSON(env(expr(expr(num(1)))))).toThrow(/'expr' node is not legal as an expr cell/);
     expect(() => fromJSON(env(expr({ type: 'assign', lhs: null, rhs: null } as unknown as NodeJson)))).toThrow(/'assign' node is not legal as an expr cell/);
+    // an OPEN call holds no arguments: the fence is what makes an argument (T5)
+    expect(() => fromJSON(env(fnJson('sin', [sym('x')], false)))).toThrow(/EMPTY args row/);
+    expect(() => fromJSON(env(fnJson('sin', [null], false)))).toThrow(/EMPTY args row/);
     // the glyph set is exactly + - * mod ( ) ,
     expect(() => fromJSON(env(expr({ type: 'glyph', glyph: '/' } as unknown as NodeJson)))).toThrow(/not a flat glyph/);
     // the pow-base rule (ruling 8) at the boundary
@@ -398,8 +401,8 @@ describe('the `)` fence completes a call safely', () => {
   const cases: readonly (readonly [string, Envelope, Caret, readonly TypedToken[]])[] = [
     ['a fraction opens the argument before the `)`', env(expr(num(1), glyph('+'), num(2))), { kind: 'row', path: [], index: 0 }, call(key('s'), key('i'), key('n'), open, { t: 'divide' }, close)],
     ['a power opens the argument before the `)`', env(expr(num(1), glyph('+'), num(2))), { kind: 'row', path: [], index: 0 }, call(key('s'), key('i'), key('n'), open, { t: 'pow' }, close)],
-    ['the open argument already IS a nested call', env(expr({ type: 'fn', name: 'sin', args: [{ type: 'fn', name: 'cos', args: [expr(num(2))] }], close: false }, num(5))), { kind: 'row', path: [], index: 2 }, call(close)],
-    ['the open argument is a structure', env(expr({ type: 'fn', name: 'sin', args: [{ type: 'frac', num: null, den: null }], close: false }, num(5))), { kind: 'row', path: [], index: 2 }, call(close)],
+    ['the fenced span already IS a nested call', env(expr(fnJson('sin', [], false), fnJson('cos', [expr(num(2))]), num(5))), { kind: 'row', path: [], index: 2 }, call(close)],
+    ['the fenced span is a structure', env(expr(fnJson('sin', [], false), frac(null, null), num(5))), { kind: 'row', path: [], index: 2 }, call(close)],
   ];
 
   it.each(cases)('%s', (_name, seed, caret, keys) => {
@@ -417,15 +420,15 @@ describe('the `)` fence completes a call safely', () => {
     const envelope = envelopeOf(typed(seed, caret, keys));
     type Cell = { type: string; name?: string; args?: Cell[]; cells?: Cell[] };
     const root = envelope.root as { cells: Cell[] };
-    expect(root.cells).toHaveLength(1);
+    // The span between the open head and the caret IS the argument list; the
+    // cells right of the caret stay outside the call (T5).
+    expect(root.cells).toHaveLength(2);
     expect(root.cells[0].name).toBe('sin');
-    // The inner call stays a call cell — it is never flattened into its args.
     const args = root.cells[0].args;
-    expect(args?.[0].type).toBe('fn');
-    expect(args?.[0].name).toBe('cos');
-    // `cos(2)5` is an illegal juxtaposition the gate refuses, so the fenced `5`
-    // is its own argument: a typed fence never mints a refused state (T5).
-    expect(args?.[1].type).toBe('expr');
-    expect(args?.[1].cells?.[0]).toMatchObject({ type: 'num', value: 5 });
+    expect(args).toHaveLength(1);
+    // The inner call stays a call cell — it is never flattened into its args.
+    expect(args?.[0].type).toBe('expr');
+    expect(args?.[0].cells?.[0]).toMatchObject({ type: 'fn', name: 'cos' });
+    expect(root.cells[1]).toMatchObject({ type: 'num', value: 5 });
   });
 });

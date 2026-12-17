@@ -64,7 +64,7 @@ describe('fencePartnerOf (fn container fences)', () => {
   });
 
   it('returns null for a close:false fn (no close glyph renders)', () => {
-    const env = envOf(expr(sym('x'), glyph('+'), fn('sin', [sym('a')], false), num(1)));
+    const env = envOf(expr(sym('x'), glyph('+'), fn('sin', [], false), sym('a'), num(1)));
     expectFence(fencePartnerOf(env, [2], 'open'), null);
     expectFence(fencePartnerOf(env, [2], 'close'), null);
   });
@@ -139,11 +139,11 @@ describe('fenceAtCaret — the fn touch rule', () => {
     const voidArg = envOf(fn('sin', [null]));
     resolving(voidArg, rowc([], 0));
     expectFence(fenceAtCaret(voidArg, rowc([], 0)), { path: [], side: 'open' }); // sin(|□)
-    const openFn = envOf(fn('sin', [sym('a')], false));
+    const openFn = envOf(expr(fn('sin', [], false), sym('a')));
     // close:false paints NO fence at all (v2: the whole fn is fence-inert while
-    // unbalanced) — neither row end nor node side touches
-    expectFence(fenceAtCaret(openFn, rowc([], 0)), null);
+    // unbalanced) — neither the row seam after it nor a node side touches
     expectFence(fenceAtCaret(openFn, rowc([], 1)), null);
+    expectFence(fenceAtCaret(openFn, nodeSide([0], 'left')), null);
   });
 
   it('touches the arg cells\' outer edges (first arg start, last arg end)', () => {
@@ -164,9 +164,9 @@ describe('fenceAtCaret — the fn touch rule', () => {
     expectFence(fenceAtCaret(env, node([])), { path: [], side: 'close' });
     expectFence(fenceAtCaret(env, nodeSide([], 'left')), { path: [], side: 'open' });
     expectFence(fenceAtCaret(env, nodeSide([], 'right')), { path: [], side: 'close' });
-    const openFn = envOf(fn('sin', [sym('a')], false));
-    expectFence(fenceAtCaret(openFn, nodeSide([], 'left')), null); // close:false: no fence touch
-    expectFence(fenceAtCaret(openFn, node([])), null);
+    const openFn = envOf(expr(fn('sin', [], false), sym('a')));
+    expectFence(fenceAtCaret(openFn, nodeSide([0], 'left')), null); // close:false: no fence touch
+    expectFence(fenceAtCaret(openFn, node([0])), null);
   });
 
   it('plain expr rows and tokens touch no fn fence; the empty formula touches nothing', () => {
