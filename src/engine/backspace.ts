@@ -43,8 +43,9 @@
 //    with the base surviving as an ordinary symbol. The splice caret sits at
 //    the promoted content's side FACING the deleted slot, per slot geometry
 //    (the root's index is a LEFT slot: `x + ₙ√a` → `x + |a`).
-//  - functions: the movable `)` deletes first (close → false), then the chain
-//    runs char-wise inward; the FIRST argument's emptied □ deletes the ENTIRE
+//  - functions: the movable `)` deletes first (unfencing the call: the fenced
+//    span returns as sibling cells, close → false with one □ argument), then
+//    the chain runs char-wise over that freed span from its right end; the FIRST argument's emptied □ deletes the ENTIRE
 //    function; an emptied argument BEYOND the first carries NO placeholder and
 //    collapses WITH its comma; BS at the argument start deletes the entire
 //    ATOMIC head `sin(` — content and closing paren survive as a glyph-less
@@ -121,9 +122,12 @@ import { applyOps, envelopeOf, type EditingState, type Op, type Position } from 
 import { defaultStaticVocabulary } from '../ast/vocabulary.js';
 
 import {
+  callFoldAt,
+  foldedCaret,
   fnJson,
   numFromText,
   rowClone,
+  unfencedCells,
 } from './policy.js';
 
 // ——— the decision types ———
@@ -136,6 +140,9 @@ export interface BackspaceOpts {
   /** The session's unit names for the label re-validation; the
    *  `backspace` wrapper derives this from the state. */
   readonly units?: ReadonlySet<string>;
+  /** The session's function names for the call-adjacency fold; the
+   *  `backspace` wrapper derives this from the state. */
+  readonly functions?: ReadonlySet<string>;
 }
 
 export type BackspaceKind =
@@ -165,6 +172,9 @@ interface BsCtx {
   readonly ctrl: boolean;
   readonly highlighted?: Path | null;
   readonly units: ReadonlySet<string>;
+  /** The served function names: a deletion that leaves one directly before a
+   *  `(` glyph hands the span to the call (see callFoldAt). */
+  readonly functions: ReadonlySet<string>;
 }
 
 const noopDecision = (caret: Caret): BackspaceDecision => ({ kind: 'noop', ops: [], caret });
@@ -190,6 +200,8 @@ const freedSpot = (ref: Ref): Caret => {
 // ——— JSON furniture (the shared builders live in internal.js) ———
 
 const dfltUnits = (): ReadonlySet<string> => new Set(defaultStaticVocabulary.units);
+
+const dfltFunctions = (): ReadonlySet<string> => new Set(defaultStaticVocabulary.functions);
 
 /** The geometric side a fixed slot occupies on its structure. The splice
  *  caret's facing follows the DELETED slot's side, not declaration order — a
@@ -234,7 +246,7 @@ function d5Gate(
   env: Envelope,
   target: Path,
   station: Caret,
-  ctx: { readonly highlighted?: Path | null },
+  ctx: { readonly highlighted?: Path | null; readonly functions?: ReadonlySet<string> },
 ): {
   readonly kind: 'delete-structure' | 'highlight';
   readonly ops: readonly Op[];
@@ -244,7 +256,7 @@ function d5Gate(
   if (ctx.highlighted !== undefined && ctx.highlighted !== null && samePath(ctx.highlighted, target)) {
     // Only the structure dies — at an args cell the cell becomes the
     // PENDING NULL so the neighboring operator keeps dangling.
-    const death = tokenDeath(env, target);
+    const death = tokenDeath(env, target, ctx.functions ?? dfltFunctions());
     return { kind: 'delete-structure', ops: death.ops, caret: death.caret, target };
   }
   return { kind: 'highlight', ops: [], caret: station, target };
@@ -255,13 +267,13 @@ function d5Gate(
  *  run has no symbol half left). The value promotes bare at the unit's
  *  position, the caret at the splice side facing the dead label (right of the
  *  value); a valueless unit dies whole. One op. */
-function unitStrip(env: Envelope, path: Path): BackspaceDecision {
+function unitStrip(env: Envelope, path: Path, functions: ReadonlySet<string>): BackspaceDecision {
   const ref = refOfPath(path);
   const value = (nodeAt(env, path) as { value: NodeJson | null }).value;
   if (value === null) {
     // The valueless unit dies whole — pending-null at an args cell (the
     // left neighbor keeps dangling).
-    return outrightDeath(env, path, 'unwrap');
+    return outrightDeath(env, path, 'unwrap', functions);
   }
   const after = withRefSet(env, ref, value);
   const to = spliceStation(after, ref, 'right'); // the label stood right of the value
@@ -293,7 +305,12 @@ const unitRetype = (
  *  boundary rejects it). No pending nulls, no implicit pairs: the backspace
  *  manufacturing machinery (glyphBond / gapMerge / headDelete's pair+fence
  *  fabrication) never runs on expr rows. */
-function exprCellDeath(env: Envelope, ref: Extract<Ref, { at: 'cell' }>, kind: BackspaceKind): BackspaceDecision {
+function exprCellDeath(
+  env: Envelope,
+  ref: Extract<Ref, { at: 'cell' }>,
+  kind: BackspaceKind,
+  functions: ReadonlySet<string> = dfltFunctions(),
+): BackspaceDecision {
   const row = nodeAt(env, ref.path);
   if (row === null || row.type !== 'expr') {
     return { kind, ops: [{ op: 'deleteAt', at: posOfRef(ref) }], caret: freedSpot(ref) };
@@ -306,10 +323,12 @@ function exprCellDeath(env: Envelope, ref: Extract<Ref, { at: 'cell' }>, kind: B
   // The cell splices out of the rebuilt expr in ONE place op with an explicit
   // result caret (the freed seam) — deleteAt's adjustRowCaret would leave a
   // node caret ON the expr row itself unchanged instead of landing on it.
-  const node = {
-    type: 'expr',
-    cells: [...cells.slice(0, ref.index), ...cells.slice(ref.index + 1)],
-  } as NodeJson;
+  const spliced = [...cells.slice(0, ref.index), ...cells.slice(ref.index + 1)];
+  // A death that leaves a function name directly before a `(` glyph hands the
+  // paren span to the call — the same adjacency the typing surface folds, so
+  // `sin+(a)` minus the `+` IS `sin(a)`.
+  const fold = ref.index > 0 ? callFoldAt(spliced, ref.index - 1, (name) => functions.has(name)) : null;
+  const node = { type: 'expr', cells: fold?.cells ?? spliced } as NodeJson;
   const to: Caret = freedSpot(ref);
   return { kind, ops: [{ op: 'place', node, at: replacePosOfRef(refOfPath(ref.path)), to }], caret: to };
 }
@@ -318,7 +337,7 @@ function exprCellDeath(env: Envelope, ref: Extract<Ref, { at: 'cell' }>, kind: B
  *  cell becomes the PENDING NULL (the glyph survives as dangling; the gap
  *  rule deletes it next), at a fixed slot the □, at the root the empty
  *  formula. */
-function tokenDeath(env: Envelope, path: Path): BackspaceDecision {
+function tokenDeath(env: Envelope, path: Path, functions: ReadonlySet<string> = dfltFunctions()): BackspaceDecision {
   const ref = refOfPath(path);
   if (ref.at === 'slot') {
     const parent = nodeAt(env, ref.path);
@@ -343,7 +362,7 @@ function tokenDeath(env: Envelope, path: Path): BackspaceDecision {
   if (row.type === 'expr') {
     // Expr cells are never empty slots (the fromJSON boundary rejects null
     // cells), so the death splices the whole cell out — never a null-fill.
-    return exprCellDeath(env, ref, 'token-death');
+    return exprCellDeath(env, ref, 'token-death', functions);
   }
   // An fn arg cell becomes the pending null (the comma survives as dangling).
   const cells = rowArgs(row).map((c, i) => (i === ref.index ? null : c));
@@ -362,16 +381,34 @@ function charDrop(env: Envelope, node: NodeJson, path: Path, drop: number, to: C
   if (node.type === 'num' || node.type === 'sym') {
     const text = tokenText(node);
     const next = text.slice(0, drop) + text.slice(drop + 1);
-    if (next === '') return tokenDeath(env, path);
+    if (next === '') return tokenDeath(env, path, ctx.functions);
     const replacement = node.type === 'sym' ? symOf(next) : numFromText(next);
-    if (replacement === null) return tokenDeath(env, path); // a bare `.` is unrepresentable
+    if (replacement === null) return tokenDeath(env, path, ctx.functions); // a bare `.` is unrepresentable
+    // A run that shrinks INTO a served function name directly before a `(`
+    // glyph hands the span to the call (the same adjacency fold as a death).
+    if (ref.at === 'cell') {
+      const row = nodeAt(env, ref.path);
+      if (row !== null && row.type === 'expr') {
+        const cells = [...rowArgs(row)];
+        cells[ref.index] = replacement;
+        const fold = callFoldAt(cells, ref.index, (name) => ctx.functions.has(name));
+        if (fold !== null) {
+          const foldTo = foldedCaret(ref.path, ref.index, fold.closed);
+          return {
+            kind: 'char',
+            ops: [{ op: 'place', node: { type: 'expr', cells: fold.cells } as NodeJson, at: replacePosOfRef(refOfPath(ref.path)), to: foldTo }],
+            caret: foldTo,
+          };
+        }
+      }
+    }
     return { kind: 'char', ops: [{ op: 'place', node: replacement, at: replacePosOfRef(ref), to }], caret: to };
   }
   if (node.type === 'unit') {
     const value = (node as { value: NodeJson | null }).value;
     const text = tokenText(node);
     const next = text.slice(0, drop) + text.slice(drop + 1);
-    if (next === '') return unitStrip(env, path); // the emptied label kills the unit shape
+    if (next === '') return unitStrip(env, path, ctx.functions); // the emptied label kills the unit shape
     const re = unitRetype(value, next, ctx.units);
     if (!re.reverted) {
       return { kind: 'char', ops: [{ op: 'place', node: re.node, at: replacePosOfRef(ref), to }], caret: to };
@@ -391,7 +428,7 @@ function ctrlLeftRun(env: Envelope, node: NodeJson, path: Path, index: number, c
   if (node.type === 'sym' || node.type === 'num') {
     const rest = tokenText(node).slice(index);
     if (rest === '' || (node.type === 'num' && numFromText(rest) === null)) {
-      return tokenDeath(env, path);
+      return tokenDeath(env, path, ctx.functions);
     }
     const replacement = node.type === 'sym' ? symOf(rest) : (numFromText(rest) as NodeJson);
     return { kind: 'char', ops: [{ op: 'place', node: replacement, at: replacePosOfRef(ref), to }], caret: to };
@@ -399,7 +436,7 @@ function ctrlLeftRun(env: Envelope, node: NodeJson, path: Path, index: number, c
   if (node.type === 'unit') {
     const value = (node as { value: NodeJson | null }).value;
     const rest = tokenText(node).slice(index);
-    if (rest === '') return unitStrip(env, path); // the emptied label kills the unit shape
+    if (rest === '') return unitStrip(env, path, ctx.functions); // the emptied label kills the unit shape
     const re = unitRetype(value, rest, ctx.units);
     if (!re.reverted) {
       return { kind: 'char', ops: [{ op: 'place', node: re.node, at: replacePosOfRef(ref), to }], caret: to };
@@ -430,13 +467,13 @@ function subLabelChar(node: NodeJson, path: Path, label: SubLabel, index: number
 /** The sub's empty-script death: the sub goes, the base survives as
  *  an ordinary symbol at the structure's position, caret at the promoted
  *  side. Both labels empty → outright death (nothing promotes). */
-function subScriptUnwrap(env: Envelope, path: Path, node: NodeJson): BackspaceDecision {
+function subScriptUnwrap(env: Envelope, path: Path, node: NodeJson, functions: ReadonlySet<string>): BackspaceDecision {
   const base = (node as { base: string; sub: string }).base;
   const ref = refOfPath(path);
   if (base === '') {
     // The baseless sub dies with nothing promoted — pending-null at an args
     // cell.
-    return outrightDeath(env, path, 'unwrap');
+    return outrightDeath(env, path, 'unwrap', functions);
   }
   const promoted = symOf(base);
   const after = withRefSet(env, ref, promoted);
@@ -449,12 +486,12 @@ function subScriptUnwrap(env: Envelope, path: Path, node: NodeJson): BackspaceDe
  *  container); cross-label boundaries are silent no-ops (unruled). */
 function subLabelAtStart(env: Envelope, node: NodeJson, path: Path, label: SubLabel, ctx: BsCtx): BackspaceDecision {
   const labels = node as { base: string; sub: string };
-  if (label === 'sub' && labels.sub === '') return subScriptUnwrap(env, path, node);
+  if (label === 'sub' && labels.sub === '') return subScriptUnwrap(env, path, node, ctx.functions);
   if (label === 'base' && labels.base === '') {
     // A baseless sub cannot keep content (the script is a modifier channel):
     // the structure dies, nothing promoted (the empty-template both-empty
     // case included) — pending-null at an args cell.
-    return outrightDeath(env, path, 'unwrap');
+    return outrightDeath(env, path, 'unwrap', ctx.functions);
   }
   if (label === 'base') {
     // The sub's visual left edge: the before-station rules of its container.
@@ -492,24 +529,43 @@ function rootStrip(env: Envelope, rootPath: Path, root: NodeJson, station: Caret
 
 // ——— the fn container ———
 
-/** An fn's close state flipped (the movable-paren model). */
-const fenceFlip = (node: NodeJson, close: boolean): NodeJson =>
-  fnJson((node as { name: string }).name, rowArgs(node), close);
+/** The movable `)` dies: the call UNFENCES. A call is a call because a `)`
+ *  fences what stands between the parens, so deleting that `)` frees the span
+ *  again — the canonical unclosed shape (`close:false`, ONE □ argument, as the
+ *  `(` press leaves it) with the content it fenced spliced out as the following
+ *  cells, a `,` glyph between former arguments. The next `)` then picks its own
+ *  boundary instead of inheriting the old one. One op; the caret lands at the
+ *  seam where the `)` stood. */
+function unfence(env: Envelope, path: Path, node: NodeJson): { ops: readonly Op[]; caret: Caret } {
+  const open = fnJson((node as { name: string }).name, [null], false);
+  const spilled = unfencedCells(node);
+  const ref = refOfPath(path);
+  const owner = ref.at === 'cell' ? nodeAt(env, ref.path) : null;
+  if (ref.at === 'cell' && owner !== null && owner.type === 'expr') {
+    // An expr row owns FLAT cells: the head and the freed span splice back in as
+    // sibling cells (the open call keeps its □).
+    const cells = rowArgs(owner);
+    const rebuilt = { type: 'expr', cells: [...cells.slice(0, ref.index), open, ...spilled, ...cells.slice(ref.index + 1)] } as NodeJson;
+    const to: Caret = { kind: 'row', path: ref.path, index: ref.index + 1 + spilled.length };
+    return { ops: [{ op: 'place', node: rebuilt, at: replacePosOfRef(refOfPath(ref.path)), to }], caret: to };
+  }
+  // A root, a slot, or a structure's argument cell holds ONE node: the freed
+  // span becomes an expr AT the call's own path (nothing to spill: the bare open
+  // head, caret in its □).
+  const at = pathOfRef(ref);
+  const rebuilt = spilled.length === 0 ? open : ({ type: 'expr', cells: [open, ...spilled] } as NodeJson);
+  const to: Caret = { kind: 'row', path: at, index: spilled.length === 0 ? 0 : 1 + spilled.length };
+  return { ops: [{ op: 'place', node: rebuilt, at: replacePosOfRef(ref), to }], caret: to };
+}
 
 /** BS at a station whose left-adjacent element is the fn at `path`: the
- *  movable `)` deletes first (close → false, the chain continues at the
- *  content's right edge), or — already open-ended — the chain descends into
- *  the content; the empty point takes the whole container. */
+ *  movable `)` un-fences the call, or — already open-ended — the chain descends
+ *  into the content; the empty point takes the whole container. */
 function fencedTail(env: Envelope, path: Path, node: NodeJson, station: Caret, ctx: BsCtx): BackspaceDecision {
-  const ref = refOfPath(path);
   const args = rowArgs(node);
   if (isClosed(node)) {
-    const rebuilt = fenceFlip(node, false);
-    const after = withRefSet(env, ref, rebuilt);
-    const contentPath: Path = [...path, Math.max(args.length - 1, 0)];
-    const fallback: Caret = { kind: 'row', path, index: Math.max(args.length - 1, 0) };
-    const to = entryStation(after, contentPath, 'right') ?? fallback;
-    return { kind: 'close-fence', ops: [{ op: 'place', node: rebuilt, at: replacePosOfRef(ref), to }], caret: to };
+    const unfenced = unfence(env, path, node);
+    return { kind: 'close-fence', ops: unfenced.ops, caret: unfenced.caret };
   }
   if (args.length > 1 && args[args.length - 1] === null) {
     // The trailing argument emptied (the chain reached it from behind, the
@@ -519,7 +575,7 @@ function fencedTail(env: Envelope, path: Path, node: NodeJson, station: Caret, c
   }
   if (args.length === 0 || args[args.length - 1] === null) {
     // The FIRST argument's □: BS deletes the ENTIRE function.
-    return outrightDeath(env, path, 'container-death');
+    return outrightDeath(env, path, 'container-death', ctx.functions);
   }
   return tail(env, [...path, args.length - 1], station, ctx);
 }
@@ -527,8 +583,13 @@ function fencedTail(env: Envelope, path: Path, node: NodeJson, station: Caret, c
 /** The outright structure death: at an args cell the freed spot is the
  *  PENDING NULL — only the dying node goes, the left neighbor keeps dangling;
  *  root/slot refs keep the plain deleteAt. One op. */
-function outrightDeath(env: Envelope, path: Path, kind: BackspaceKind): BackspaceDecision {
-  const death = tokenDeath(env, path);
+function outrightDeath(
+  env: Envelope,
+  path: Path,
+  kind: BackspaceKind,
+  functions: ReadonlySet<string> = dfltFunctions(),
+): BackspaceDecision {
+  const death = tokenDeath(env, path, functions);
   return { kind, ops: death.ops, caret: death.caret };
 }
 
@@ -561,11 +622,11 @@ function spliceAssignSides(
 
 /** Remove the assign's `=` glyph, splicing lhs+rhs into one flat row at
  *  the assign's position. One place op = one undo unit. */
-function assignGlyphDelete(env: Envelope, assignPath: Path): BackspaceDecision {
+function assignGlyphDelete(env: Envelope, assignPath: Path, functions: ReadonlySet<string>): BackspaceDecision {
   const node = nodeAt(env, assignPath) as NodeJson;
   const spliced = spliceAssignSides(slotValue(node, 'lhs'), slotValue(node, 'rhs'));
   const ref = refOfPath(assignPath);
-  if (spliced === null) return outrightDeath(env, assignPath, 'glyph'); // both slots empty: outright death
+  if (spliced === null) return outrightDeath(env, assignPath, 'glyph', functions); // both slots empty: outright death
   const after = withRefSet(env, ref, spliced.node);
   const contentPath = pathOfRef(ref);
   const to: Caret = spliced.seam !== null
@@ -575,8 +636,8 @@ function assignGlyphDelete(env: Envelope, assignPath: Path): BackspaceDecision {
 }
 
 /** The assign-glyph removal's forward mirror as a DeleteDecision. */
-function assignGlyphDeleteFwd(env: Envelope, assignPath: Path): DeleteDecision {
-  const d = assignGlyphDelete(env, assignPath);
+function assignGlyphDeleteFwd(env: Envelope, assignPath: Path, functions: ReadonlySet<string>): DeleteDecision {
+  const d = assignGlyphDelete(env, assignPath, functions);
   return { kind: 'glyph', ops: d.ops, caret: d.caret };
 }
 
@@ -656,9 +717,9 @@ function argCollapse(env: Envelope, rowPath: Path, drop: number): BackspaceDecis
  *  and the single argument promotes in its place (the fn unwraps — a fence
  *  token cannot survive); multiple arguments cannot promote into one flat
  *  row, so that press is a silent no-op. */
-function headDelete(env: Envelope, fnPath: Path, fn: NodeJson, station: Caret): BackspaceDecision {
+function headDelete(env: Envelope, fnPath: Path, fn: NodeJson, station: Caret, functions: ReadonlySet<string>): BackspaceDecision {
   const args = rowArgs(fn);
-  if (args.length === 0 || args[0] === null) return outrightDeath(env, fnPath, 'container-death');
+  if (args.length === 0 || args[0] === null) return outrightDeath(env, fnPath, 'container-death', functions);
   if (args.length > 1) return noopDecision(station);
   const arg = args[0] as NodeJson;
   const ref = refOfPath(fnPath);
@@ -684,11 +745,11 @@ function tail(env: Envelope, path: Path, station: Caret, ctx: BsCtx): BackspaceD
       if (node.type === 'unit' && tokenText(node) === '') {
         // An empty granular label: the visible tail is the value.
         const value = (node as { value: NodeJson | null }).value;
-        if (value === null) return outrightDeath(env, path, 'container-death');
+        if (value === null) return outrightDeath(env, path, 'container-death', ctx.functions);
         return tail(env, [...path, 'value'], station, ctx);
       }
       if (tokenText(node) === '') return noopDecision(station); // nothing visible to take
-      if (ctx.ctrl) return tokenDeath(env, path); // word-delete at a gap
+      if (ctx.ctrl) return tokenDeath(env, path, ctx.functions); // word-delete at a gap
       return charDrop(env, node, path, tokenText(node).length - 1, station, ctx);
     }
     case 'sub':
@@ -702,7 +763,7 @@ function tail(env: Envelope, path: Path, station: Caret, ctx: BsCtx): BackspaceD
       // BS with the assign as the left-adjacent visual element descends into
       // its rhs; an empty rhs takes the assign glyph rule (the rhs □ reading).
       const rhs = slotValue(node, 'rhs');
-      if (rhs === null) return assignGlyphDelete(env, path);
+      if (rhs === null) return assignGlyphDelete(env, path, ctx.functions);
       return tail(env, [...path, 'rhs'], station, ctx);
     }
     case 'glyph': {
@@ -711,14 +772,14 @@ function tail(env: Envelope, path: Path, station: Caret, ctx: BsCtx): BackspaceD
       // a manufacturing splice.
       const ref = refOfPath(path);
       if (ref.at !== 'cell') return noopDecision(station); // unreachable: glyphs live only as expr cells
-      return exprCellDeath(env, ref, 'glyph');
+      return exprCellDeath(env, ref, 'glyph', ctx.functions);
     }
     case 'expr': {
       // The expr as the left-adjacent element of a parent row seam, or a node
       // caret on the expr itself: transparent at its right edge — descend to
       // the last cell; an empty expr (renders nothing) dies whole.
       const args = rowArgs(node);
-      if (args.length === 0) return tokenDeath(env, path);
+      if (args.length === 0) return tokenDeath(env, path, ctx.functions);
       return tail(env, [...path, args.length - 1], station, ctx);
     }
     default:
@@ -750,7 +811,7 @@ function rowSeam(env: Envelope, rowPath: Path, index: number, station: Caret, ct
   // The argument start: with an EMPTY first argument the □ reading wins;
   // with content the head deletes (single-arg promote).
   if (fn && index === 0) {
-    return headDelete(env, rowPath, row, station);
+    return headDelete(env, rowPath, row, station, ctx.functions);
   }
 
   // An empty fn argument left of the seam: the argument cell (and its comma)
@@ -768,7 +829,7 @@ function rowSeam(env: Envelope, rowPath: Path, index: number, station: Caret, ct
       if (ref.slot === 'radicand' && parent.type === 'root') return rootStrip(env, ref.path, parent, station);
       // The assign glyph rule: the rhs row's start seam is the glyph zone
       // right of the `=`.
-      if (ref.slot === 'rhs' && parent.type === 'assign') return assignGlyphDelete(env, ref.path);
+      if (ref.slot === 'rhs' && parent.type === 'assign') return assignGlyphDelete(env, ref.path, ctx.functions);
     }
     // The function-argument start station and the row seam painting at the
     // same spot are ONE station — the head rule extends to the
@@ -802,7 +863,7 @@ function stationLeftOf(env: Envelope, caret: Caret, ctx: BsCtx): BackspaceDecisi
     if (parent.type === 'assign' && ref.slot === 'rhs') {
       // BS at the rhs start (a token's offset 0 landing here) is the `=`
       // glyph zone — the glyph rule fires.
-      return assignGlyphDelete(env, ref.path);
+      return assignGlyphDelete(env, ref.path, ctx.functions);
     }
     if (parent.type === 'pow' && ref.slot === 'base') {
       // The base token's offset-0 edge (this function is only reached at a
@@ -863,7 +924,7 @@ function nodeStation(env: Envelope, caret: Extract<Caret, { kind: 'node' }>, ctx
       // The left flank of the rhs content (the slot-boundary station in
       // front of the rhs) is the glyph zone right of the `=`.
       const assignPath = atAssignRhsStart(env, caret);
-      if (assignPath !== null) return assignGlyphDelete(env, assignPath);
+      if (assignPath !== null) return assignGlyphDelete(env, assignPath, ctx.functions);
       return noopDecision(caret);
     }
     switch (node.type) {
@@ -883,13 +944,13 @@ function nodeStation(env: Envelope, caret: Extract<Caret, { kind: 'node' }>, ctx
     case 'sym':
     case 'unit': {
       // The node caret on a leaf reads as the token's right edge.
-      if (ctx.ctrl) return tokenDeath(env, caret.path);
+      if (ctx.ctrl) return tokenDeath(env, caret.path, ctx.functions);
       if (node.type === 'unit' && tokenText(node) === '') {
         const value = (node as { value: NodeJson | null }).value;
-        if (value === null) return outrightDeath(env, caret.path, 'container-death');
+        if (value === null) return outrightDeath(env, caret.path, 'container-death', ctx.functions);
         return tail(env, [...caret.path, 'value'], caret, ctx);
       }
-      if (tokenText(node) === '') return tokenDeath(env, caret.path);
+      if (tokenText(node) === '') return tokenDeath(env, caret.path, ctx.functions);
       return charDrop(env, node, caret.path, tokenText(node).length - 1, to, ctx);
     }
     case 'fn':
@@ -906,21 +967,21 @@ function nodeStation(env: Envelope, caret: Extract<Caret, { kind: 'node' }>, ctx
   }
 }
 
-function slotStation(env: Envelope, caret: Extract<Caret, { kind: 'slot' }>): BackspaceDecision {
+function slotStation(env: Envelope, caret: Extract<Caret, { kind: 'slot' }>, functions: ReadonlySet<string>): BackspaceDecision {
   const parent = nodeAt(env, caret.path) as NodeJson;
   switch (parent.type) {
     case 'unit':
       // A valueless unit has no defined inner chain: the whole token goes.
-      return outrightDeath(env, caret.path, 'container-death');
+      return outrightDeath(env, caret.path, 'container-death', functions);
     case 'frac':
     case 'pow':
     case 'root':
-      return unwrap(env, caret.path, parent, caret);
+      return unwrap(env, caret.path, parent, caret, functions);
     case 'assign':
       // BS at either □ of an assign is the `=` glyph rule — the splice with
       // the other side empty coincides with the unwrap-promote, and
       // both-empty is the outright death inside assignGlyphDelete.
-      return assignGlyphDelete(env, caret.path);
+      return assignGlyphDelete(env, caret.path, functions);
     default:
       return noopDecision(caret); // an unaddressed slot: rejection pattern
   }
@@ -930,7 +991,7 @@ function slotStation(env: Envelope, caret: Extract<Caret, { kind: 'slot' }>): Ba
  *  surviving sibling splices inline at its position, caret at the deleted
  *  slot's side of the promoted content; an empty sibling means outright
  *  death. */
-function unwrap(env: Envelope, parentPath: Path, parent: NodeJson, station: Caret): BackspaceDecision {
+function unwrap(env: Envelope, parentPath: Path, parent: NodeJson, station: Caret, functions: ReadonlySet<string>): BackspaceDecision {
   if (station.kind !== 'slot') return noopDecision(station);
   const slot = station.slot;
   const flow = slotsOf(parent); // declaration order == the flow order (frac/pow/root)
@@ -941,7 +1002,7 @@ function unwrap(env: Envelope, parentPath: Path, parent: NodeJson, station: Care
     // The sibling slot does not exist or is empty too → outright death,
     // nothing promoted (both slots empty → the structure dies) — pending-null
     // at an args cell (x + sqrt(□) → x+, ONLY the root structure dies).
-    return outrightDeath(env, parentPath, 'unwrap');
+    return outrightDeath(env, parentPath, 'unwrap', functions);
   }
   const facing = SLOT_SIDE[slot] ?? 'left'; // the DELETED slot's geometric side
   const after = withRefSet(env, ref, sibling);
@@ -958,7 +1019,7 @@ function rowStationEntry(env: Envelope, caret: Extract<Caret, { kind: 'row' }>, 
     // BEYOND the first carries NO placeholder — it collapses WITH its comma
     // instead.
     return caret.index === 0
-      ? outrightDeath(env, caret.path, 'container-death')
+      ? outrightDeath(env, caret.path, 'container-death', ctx.functions)
       : argCollapse(env, caret.path, caret.index);
   }
   return rowSeam(env, caret.path, caret.index, caret, ctx);
@@ -977,7 +1038,12 @@ export function decideBackspace(env: Envelope, caret: Caret, opts: BackspaceOpts
   if (!caretResolvesIn(env, caret)) {
     throw new EngineError('caret-invalid', `decideBackspace: caret does not resolve (${JSON.stringify(caret)})`);
   }
-  const ctx: BsCtx = { ctrl: opts.ctrl === true, highlighted: opts.highlighted, units: opts.units ?? dfltUnits() };
+  const ctx: BsCtx = {
+    ctrl: opts.ctrl === true,
+    highlighted: opts.highlighted,
+    units: opts.units ?? dfltUnits(),
+    functions: opts.functions ?? dfltFunctions(),
+  };
   switch (caret.kind) {
     case 'empty':
       return noopDecision(caret); // the silent no-op on an empty formula
@@ -986,7 +1052,7 @@ export function decideBackspace(env: Envelope, caret: Caret, opts: BackspaceOpts
     case 'node':
       return nodeStation(env, caret, ctx);
     case 'slot':
-      return slotStation(env, caret);
+      return slotStation(env, caret, ctx.functions);
     case 'row':
       return rowStationEntry(env, caret, ctx);
   }
@@ -999,6 +1065,7 @@ export function backspace(state: EditingState, opts: BackspaceOpts = {}): Editin
   const decision = decideBackspace(envelopeOf(state), state.caret, {
     ...opts,
     units: opts.units ?? new Set(state.vocabulary?.units ?? defaultStaticVocabulary.units),
+    functions: opts.functions ?? new Set(state.vocabulary?.functions ?? defaultStaticVocabulary.functions),
   });
   return applyOps(state, decision.ops); // one key = one undo unit
 }
@@ -1010,6 +1077,9 @@ export interface DeleteOpts {
   /** The armed highlight target (the confirming Del deletes it with content). */
   readonly highlighted?: Path | null;
   readonly units?: ReadonlySet<string>;
+  /** The session's function names for the call-adjacency fold; the
+   *  `forwardDelete` wrapper derives this from the state. */
+  readonly functions?: ReadonlySet<string>;
 }
 
 export type DeleteKind =
@@ -1041,20 +1111,40 @@ const delNoop = (caret: Caret): DeleteDecision => ({ kind: 'noop', ops: [], care
  *  opts) deletes the structure WITH its content — at an args cell the pending
  *  null stays. Nothing logs on the highlight. */
 /** Del's whole-token death: the word-delete mirror's freeing mechanics (identical to BS). */
-function delTokenDeath(env: Envelope, path: Path): DeleteDecision {
-  const decision = tokenDeath(env, path);
+function delTokenDeath(env: Envelope, path: Path, functions: ReadonlySet<string>): DeleteDecision {
+  const decision = tokenDeath(env, path, functions);
   return { kind: 'token-death', ops: decision.ops, caret: decision.caret };
 }
 
 /** Forward mirror of exprCellDeath: Del at an expr seam splices the facing
  *  glyph cell out with one deleteAt (the seam caret stays put — adjustRowCaret
  *  keeps the index); the expr's last cell kills the expr node itself. Never a
- *  manufacturing splice. */
-function delExprCell(env: Envelope, ref: Extract<Ref, { at: 'cell' }>, caret: Caret): DeleteDecision {
+ *  manufacturing splice. A death that leaves a function name directly before a
+ *  `(` glyph hands the paren span to the call (the same adjacency fold the
+ *  leftward death applies), the caret at the seam after the completed call. */
+function delExprCell(
+  env: Envelope,
+  ref: Extract<Ref, { at: 'cell' }>,
+  caret: Caret,
+  functions: ReadonlySet<string> = dfltFunctions(),
+): DeleteDecision {
   const row = nodeAt(env, ref.path);
-  if (row !== null && row.type === 'expr' && rowArgs(row).length === 1) {
-    const death = tokenDeath(env, ref.path);
-    return { kind: 'glyph', ops: death.ops, caret: death.caret };
+  if (row !== null && row.type === 'expr') {
+    const cells = rowArgs(row);
+    if (cells.length === 1) {
+      const death = tokenDeath(env, ref.path);
+      return { kind: 'glyph', ops: death.ops, caret: death.caret };
+    }
+    const spliced = [...cells.slice(0, ref.index), ...cells.slice(ref.index + 1)];
+    const fold = ref.index > 0 ? callFoldAt(spliced, ref.index - 1, (name) => functions.has(name)) : null;
+    if (fold !== null) {
+      const to: Caret = { kind: 'row', path: ref.path, index: ref.index };
+      return {
+        kind: 'glyph',
+        ops: [{ op: 'place', node: { type: 'expr', cells: fold.cells } as NodeJson, at: replacePosOfRef(refOfPath(ref.path)), to }],
+        caret: to,
+      };
+    }
   }
   return { kind: 'glyph', ops: [{ op: 'deleteAt', at: posOfRef(ref) }], caret };
 }
@@ -1063,12 +1153,19 @@ function delExprCell(env: Envelope, ref: Extract<Ref, { at: 'cell' }>, caret: Ca
  *  (the char at the caret for the char-delete, everything right for the
  *  word-delete within the token / everything after the first char at gaps).
  *  The unit label re-validates; empty/unrepresentable remains are the death. */
-function forwardText(env: Envelope, node: NodeJson, path: Path, keep: string, to: Caret, ctx: { ctrl: boolean; units: ReadonlySet<string> }): DeleteDecision {
+function forwardText(
+  env: Envelope,
+  node: NodeJson,
+  path: Path,
+  keep: string,
+  to: Caret,
+  ctx: { ctrl: boolean; units: ReadonlySet<string>; functions: ReadonlySet<string> },
+): DeleteDecision {
   const ref = refOfPath(path);
   if (node.type === 'unit') {
     const value = (node as { value: NodeJson | null }).value;
     if (keep === '') {
-      const strip = unitStrip(env, path); // the emptied label kills the unit shape
+      const strip = unitStrip(env, path, ctx.functions); // the emptied label kills the unit shape
       return { kind: 'token-death', ops: strip.ops, caret: strip.caret };
     }
     const re = unitRetype(value, keep, ctx.units);
@@ -1079,14 +1176,33 @@ function forwardText(env: Envelope, node: NodeJson, path: Path, keep: string, to
     return { kind: 'char', ops: [{ op: 'place', node: re.node, at: replacePosOfRef(ref), to: runTo }], caret: runTo };
   }
   if (node.type === 'sym') {
-    if (keep === '') return delTokenDeath(env, path);
-    return { kind: 'char', ops: [{ op: 'place', node: symOf(keep), at: replacePosOfRef(ref), to }], caret: to };
+    if (keep === '') return delTokenDeath(env, path, ctx.functions);
+    const replacement = symOf(keep);
+    // A run that shrinks INTO a served function name directly before a `(`
+    // glyph hands the span to the call (the forward mirror of the BS fold).
+    if (ref.at === 'cell') {
+      const row = nodeAt(env, ref.path);
+      if (row !== null && row.type === 'expr') {
+        const cells = [...rowArgs(row)];
+        cells[ref.index] = replacement;
+        const fold = callFoldAt(cells, ref.index, (name) => ctx.functions.has(name));
+        if (fold !== null) {
+          const foldTo = foldedCaret(ref.path, ref.index, fold.closed);
+          return {
+            kind: 'char',
+            ops: [{ op: 'place', node: { type: 'expr', cells: fold.cells } as NodeJson, at: replacePosOfRef(refOfPath(ref.path)), to: foldTo }],
+            caret: foldTo,
+          };
+        }
+      }
+    }
+    return { kind: 'char', ops: [{ op: 'place', node: replacement, at: replacePosOfRef(ref), to }], caret: to };
   }
   if (node.type === 'num') {
-    if (keep === '') return delTokenDeath(env, path);
+    if (keep === '') return delTokenDeath(env, path, ctx.functions);
     const replacement = numFromText(keep);
     return replacement === null
-      ? delTokenDeath(env, path)
+      ? delTokenDeath(env, path, ctx.functions)
       : { kind: 'char', ops: [{ op: 'place', node: replacement, at: replacePosOfRef(ref), to }], caret: to };
   }
   return delNoop(to);
@@ -1109,7 +1225,12 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
   if (!caretResolvesIn(env, caret)) {
     throw new EngineError('caret-invalid', `decideDelete: caret does not resolve (${JSON.stringify(caret)})`);
   }
-  const ctx = { ctrl: opts.ctrl === true, highlighted: opts.highlighted, units: opts.units ?? dfltUnits() };
+  const ctx = {
+    ctrl: opts.ctrl === true,
+    highlighted: opts.highlighted,
+    units: opts.units ?? dfltUnits(),
+    functions: opts.functions ?? dfltFunctions(),
+  };
   switch (caret.kind) {
     case 'empty':
       return delNoop(caret); // the silent no-op on an empty formula
@@ -1177,21 +1298,24 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
         // function; an empty argument BEYOND the first collapses WITH its
         // comma.
         return caret.index === 0
-          ? { kind: 'container-death', ops: tokenDeath(env, caret.path).ops, caret }
+          ? { kind: 'container-death', ops: tokenDeath(env, caret.path, ctx.functions).ops, caret }
           : (() => { const d = argCollapse(env, caret.path, caret.index); return { kind: 'glyph' as const, ops: d.ops, caret: d.caret }; })();
       }
       if (caret.index >= args.length || args[caret.index] === null) {
         // The assign mirror: Del at the lhs row's end seam is the glyph zone
         // left of `=`.
         const assignPath = atAssignLhsEnd(env, caret);
-        if (assignPath !== null) return assignGlyphDeleteFwd(env, assignPath);
-        return delNoop(caret);
+        if (assignPath !== null) return assignGlyphDeleteFwd(env, assignPath, ctx.functions);
+        // The row's own end continues in the ANCESTOR row past its cell — the
+        // shared forward-gap rules (a closed call standing there loses its
+        // movable `)`); the bare tree edge stays the named no-op.
+        return forwardGap(env, caret, ctx);
       }
       const target = args[caret.index] as NodeJson;
       // A flat glyph cell right-adjacent to the seam dies whole (the expr
       // row's forward glyph rule): one deleteAt splice.
       if (target.type === 'glyph') {
-        return delExprCell(env, { at: 'cell', path: caret.path, index: caret.index }, caret);
+        return delExprCell(env, { at: 'cell', path: caret.path, index: caret.index }, caret, ctx.functions);
       }
       // Del at the seam facing a fenceless 2D structure arms the structure
       // highlight; rows and fenced containers right-adjacent stay named
@@ -1201,29 +1325,29 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
         return delNoop(caret); // rows/containers right-adjacent: unruled
       }
       if (!isTokenNode(target)) return delNoop(caret);
-      if (ctx.ctrl) return delTokenDeath(env, [...caret.path, caret.index]);
+      if (ctx.ctrl) return delTokenDeath(env, [...caret.path, caret.index], ctx.functions);
       return forwardText(env, target, [...caret.path, caret.index], tokenText(target).slice(1), caret, ctx);
     }
   }
 }
 
-/** Del at a closed fn's content end: the movable close glyph deletes
- *  (close → false), the caret stays at the content end — `sin(a+b|)` + Del
- *  → `sin(a+b|`. One op. */
-function flipCloseFwd(containerPath: Path, container: NodeJson, caret: Caret): DeleteDecision {
-  const rebuilt = fenceFlip(container, false);
-  return {
-    kind: 'close-fence',
-    ops: [{ op: 'place', node: rebuilt, at: replacePosOfRef(refOfPath(containerPath)), to: caret }],
-    caret,
-  };
+/** Del at a closed fn's content end: the movable close glyph dies and the call
+ *  unfences (see `unfence`) — `sin(a+b|)` + Del → `sin(□a+b|`, the caret
+ *  staying at the seam where the `)` stood. One op. */
+function flipCloseFwd(env: Envelope, containerPath: Path, container: NodeJson): DeleteDecision {
+  const unfenced = unfence(env, containerPath, container);
+  return { kind: 'close-fence', ops: unfenced.ops, caret: unfenced.caret };
 }
 
 /** The forward gap right of the caret's own node: the next right-adjacent
  *  row cell — its first character (the char-delete mirror) / the whole token
- *  (the word-delete). At the content end of a CLOSED fn the Del flips the
- *  movable close. */
-function forwardGap(env: Envelope, caret: Caret, ctx: { ctrl: boolean; units: ReadonlySet<string> }): DeleteDecision {
+ *  (the word-delete). At the content end of a CLOSED fn the Del takes the
+ *  movable close, which unfences the call (`unfence`). */
+function forwardGap(
+  env: Envelope,
+  caret: Caret,
+  ctx: { ctrl: boolean; units: ReadonlySet<string>; functions: ReadonlySet<string> },
+): DeleteDecision {
   if (caret.kind === 'empty') return delNoop(caret);
   const path = caret.path as Path;
   const ref = refOfPath(path);
@@ -1232,7 +1356,7 @@ function forwardGap(env: Envelope, caret: Caret, ctx: { ctrl: boolean; units: Re
     // The assign mirror: Del at the lhs content's end is the glyph zone left
     // of the `=`.
     const assignPath = atAssignLhsEnd(env, caret);
-    if (assignPath !== null) return assignGlyphDeleteFwd(env, assignPath);
+    if (assignPath !== null) return assignGlyphDeleteFwd(env, assignPath, ctx.functions);
     return delNoop(caret);
   }
   const row = nodeAt(env, ref.path) as NodeJson;
@@ -1243,12 +1367,12 @@ function forwardGap(env: Envelope, caret: Caret, ctx: { ctrl: boolean; units: Re
     // — but a fenced content end takes the Del close-flip first: the row may
     // be an fn (then the caret sits at the LAST argument's end).
     if (row.type === 'fn') {
-      return isClosed(row) ? flipCloseFwd(ref.path, row, caret) : delNoop(caret);
+      return isClosed(row) ? flipCloseFwd(env, ref.path, row) : delNoop(caret);
     }
     if (next >= args.length && ref.at === 'cell') {
       // the caret's own row ends here, but the forward gap continues in the
       // ANCESTOR row past this cell — ascend cell-by-cell.
-      return forwardGapAscend(env, caret, ref);
+      return forwardGapAscend(env, caret, ref, ctx);
     }
     return delNoop(caret); // a pending cell / row end — unruled (named)
   }
@@ -1256,33 +1380,46 @@ function forwardGap(env: Envelope, caret: Caret, ctx: { ctrl: boolean; units: Re
   if (target.type === 'glyph') {
     // A glyph cell right-adjacent to the gap dies whole (the expr row's
     // forward glyph rule); the caret stays at its own token's end.
-    return delExprCell(env, { at: 'cell', path: ref.path, index: next }, caret);
+    return delExprCell(env, { at: 'cell', path: ref.path, index: next }, caret, ctx.functions);
   }
   if (isD5Structure(target) || isRowNode(target) || target.type === 'fn') {
     return delNoop(caret); // structures/nested rows/containers: unruled mirrors
   }
-  if (ctx.ctrl) return delTokenDeath(env, [...ref.path, next]);
+  if (ctx.ctrl) return delTokenDeath(env, [...ref.path, next], ctx.functions);
   return forwardText(env, target, [...ref.path, next], tokenText(target).slice(1), caret, ctx);
 }
 
 /** The ancestor walk of forwardGap: the caret at a cell's right edge whose own
  *  row ends there, but the visual gap continues in the parent row past that
- *  cell. Ascend cell-by-cell: a true content end of a closed fn flips the
- *  movable close; a glyph cell ahead dies whole; anything else keeps the named
- *  no-op. */
-function forwardGapAscend(env: Envelope, caret: Caret, startRef: Extract<Ref, { at: 'cell' }>): DeleteDecision {
+ *  cell. Ascend cell-by-cell: a closed call whose content ends at this gap
+ *  loses its movable close (opening up, `unfence`); a glyph cell ahead dies
+ *  whole; anything else keeps the named no-op. */
+function forwardGapAscend(
+  env: Envelope,
+  caret: Caret,
+  startRef: Extract<Ref, { at: 'cell' }>,
+  ctx: { functions: ReadonlySet<string> },
+): DeleteDecision {
   let cellRef: Extract<Ref, { at: 'cell' }> = startRef;
   for (;;) {
     const row = nodeAt(env, cellRef.path) as NodeJson | null;
     if (row === null || !isRowNode(row)) return delNoop(caret);
     const args = rowArgs(row);
     const next = cellRef.index + 1;
+    // The cell the caret climbed OUT of: its content ends at this gap, so a
+    // CLOSED call standing there loses its movable `)` — the nearest character
+    // ahead (`1+sin(2)|` + Del). Checked before the row's own close: the
+    // innermost fence is the first one the caret faces.
+    const holder = args[cellRef.index];
+    if (holder !== null && holder !== undefined && holder.type === 'fn' && isClosed(holder)) {
+      return flipCloseFwd(env, [...cellRef.path, cellRef.index], holder);
+    }
     if (row.type === 'fn' && next >= args.length && isClosed(row)) {
-      return flipCloseFwd(cellRef.path, row, caret);
+      return flipCloseFwd(env, cellRef.path, row);
     }
     if (next < args.length && args[next] !== null) {
       const target = args[next] as NodeJson;
-      if (target.type === 'glyph') return delExprCell(env, { at: 'cell', path: cellRef.path, index: next }, caret);
+      if (target.type === 'glyph') return delExprCell(env, { at: 'cell', path: cellRef.path, index: next }, caret, ctx.functions);
       return delNoop(caret); // structures / rows / tokens ahead: unruled mirrors
     }
     const rowRef = refOfPath(cellRef.path);
@@ -1301,6 +1438,7 @@ export function forwardDelete(state: EditingState, opts: DeleteOpts = {}): Editi
     ctrl: opts.ctrl,
     highlighted: opts.highlighted,
     units: opts.units ?? new Set(state.vocabulary?.units ?? defaultStaticVocabulary.units),
+    functions: opts.functions ?? new Set(state.vocabulary?.functions ?? defaultStaticVocabulary.functions),
   });
   return applyOps(state, decision.ops); // one key = one undo unit
 }

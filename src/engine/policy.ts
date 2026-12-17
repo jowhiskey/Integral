@@ -124,6 +124,12 @@ export const numFromText = (text: string): NodeJson | null => {
 export const unitSetOf = (state: EditingState): ReadonlySet<string> =>
   new Set(state.vocabulary?.units ?? defaultStaticVocabulary.units);
 
+/** The session's function name set: the served list a typed symbol run may
+ *  reach and a `(`-adjacency may turn into a call — the session's own list,
+ *  never the default when a custom vocabulary was opened with. */
+export const functionSetOf = (state: EditingState): ReadonlySet<string> =>
+  new Set(state.vocabulary?.functions ?? defaultStaticVocabulary.functions);
+
 /** The assign node JSON (lhs/rhs each any single node or null). */
 const assignJson = (lhs: NodeJson | null, rhs: NodeJson | null): NodeJson =>
   ({ type: 'assign', lhs, rhs }) as NodeJson;
@@ -823,8 +829,14 @@ function glyphTokenOf(glyph: ExprGlyph): TypedToken {
 
 // ——— Outside exprs: seeded bare symbols / structure flanks ———
 
-const knownFunctions = (state: EditingState): ReadonlySet<string> =>
-  new Set(state.vocabulary?.functions ?? defaultStaticVocabulary.functions);
+/** The typing-layer symbol gate: the contract's flat-name rule PLUS the served
+ *  function names. A function name must be typeable letter by letter — the
+ *  paren conversion is what turns it into a call, so refusing the run would
+ *  leave that conversion unreachable. Only the TYPING layer widens: the
+ *  vocabulary/unit gates keep `isSymNameLegal` (a unit named `sin` stays
+ *  illegal), and constants stay refused (`pi` is never a typed symbol). */
+const legalTypedSym = (state: EditingState, name: string): boolean =>
+  isSymNameLegal(name) || functionSetOf(state).has(name);
 
 /** The paren-conversion of a known-function symbol head into the atomic fn
  *  (caret in the first arg); structural: its own undo unit. */
@@ -852,15 +864,35 @@ function contentRightOf(env: Envelope, ref: Ref): boolean {
  *  the ordinary `(` glyph cell (v2: no group is created — parens are flat
  *  glyph cells). */
 function nonExprOpen(ctx: Ctx, station: Station): EditingState {
-  if (station.kind === 'tok' && station.node.type === 'sym' && knownFunctions(ctx.state).has(tokenText(station.node))) {
+  if (station.kind === 'tok' && station.node.type === 'sym' && functionSetOf(ctx.state).has(tokenText(station.node))) {
     return convertHead(ctx, station.node, station.path, station.ref);
   }
   return nonExprGlyph(ctx, station, '(');
 }
 
-/** Complete the innermost unclosed fn to the caret's left: flip its close
- *  to true (one op), land directly after the container. */
-function completeFence(ctx: Ctx, target: Ancestor): EditingState {
+/** Close the unclosed fn at cell `headIndex` of the row at `rowPath`: the
+ *  cells standing between the call's open paren and the fence point become
+ *  its argument (what a later `)` fences in), the fn closes, and the caret
+ *  lands directly after the completed call. One place op = one undo unit. */
+function fenceCall(ctx: Ctx, rowPath: Path, headIndex: number, fenceIndex: number): EditingState {
+  const cells = rowArgs(nodeAt(ctx.env, rowPath) as NodeJson);
+  const head = cells[headIndex] as NodeJson & { name: string };
+  const span = spanArgs(cells.slice(headIndex + 1, fenceIndex));
+  // The span fills the call's LAST argument slot: a pending □ takes the span
+  // whole, a filled argument continues with it.
+  const open = [...rowArgs(head)];
+  const last = open.length === 0 ? null : open[open.length - 1];
+  const filled = exprWrap([...argCells(last), ...span[0]]);
+  const args = [...open.slice(0, -1), filled, ...span.slice(1).map(exprWrap)];
+  const closed = fnJson(head.name, args, true);
+  const row = { type: 'expr', cells: [...cells.slice(0, headIndex), closed, ...cells.slice(fenceIndex)] } as NodeJson;
+  const to: Caret = { kind: 'row', path: rowPath, index: headIndex + 1 };
+  return place(ctx, row, replacePosOfRef(refOfPath(rowPath)), to);
+}
+
+/** Close an unclosed fn whose owner is not a row cell (root or a fixed slot):
+ *  nothing stands beside it to fence, so only its own close fence flips. */
+function fenceInPlace(ctx: Ctx, target: Ancestor): EditingState {
   const rebuilt = fnJson((target.node as { name: string }).name, rowArgs(target.node), true);
   const ref = refOfPath(target.path);
   const after = withRefSet(ctx.env, ref, rebuilt);
@@ -874,13 +906,73 @@ function completeFence(ctx: Ctx, target: Ancestor): EditingState {
   return place(ctx, rebuilt, replacePosOfRef(ref), to);
 }
 
-/** `)` outside an expr: completes the innermost open fn ancestor first
- *  (the container's own close fence); otherwise the `)` glyph cell (never a
- *  fence token). */
-function nonExprClose(ctx: Ctx, station: Station): EditingState {
-  const unclosed = unclosedOf(ctx.env, ctx.caret);
-  if (unclosed !== null) return completeFence(ctx, unclosed);
-  return nonExprGlyph(ctx, station, ')');
+/** The station directly after the call at `fnPath`, inside its own row. */
+function afterCall(env: Envelope, fnPath: Path): Caret {
+  const ref = refOfPath(fnPath);
+  if (ref.at === 'cell') return { kind: 'row', path: ref.path, index: ref.index + 1 };
+  return edgeStation(env, fnPath, 'right') ?? exitStation(env, fnPath, 'right') ?? { kind: 'node', path: fnPath };
+}
+
+/** The call a typed `)` completes, and the content that `)` fences: the
+ *  innermost unclosed fn to the caret's left — an ANCESTOR (the caret inside
+ *  the call) or a sibling cell left of the caret's seam in its row. A call that
+ *  is already CLOSED has nothing to fence: the `)` leashes nothing, so it
+ *  leaves the call (caret directly after it) rather than becoming a glyph cell
+ *  inside the argument. Null when no call stands around the caret: the `)` is
+ *  then an ordinary glyph cell. */
+function closeFence(ctx: Ctx): EditingState | null {
+  // A `(` glyph standing open in the caret's OWN row takes the `)` first: the
+  // typed paren pairs with the glyph, whatever call surrounds it.
+  if (openGlyphLeft(ctx.env, ctx.caret)) return null;
+  const ancestor = unclosedOf(ctx.env, ctx.caret);
+  if (ancestor !== null) {
+    const ref = refOfPath(ancestor.path);
+    const row = ref.at === 'cell' ? nodeAt(ctx.env, ref.path) : null;
+    if (ref.at !== 'cell' || row === null || row.type !== 'expr') return fenceInPlace(ctx, ancestor);
+    return fenceCall(ctx, ref.path, ref.index, rowArgs(row).length);
+  }
+  const rowPath = exprRowAt(ctx.env, ctx.caret);
+  if (rowPath !== null) {
+    const cells = rowArgs(nodeAt(ctx.env, rowPath) as NodeJson);
+    const fence = exprSeamOfStation(stationOf(ctx.env, ctx.caret), rowPath, cells.length);
+    if (fence !== null) {
+      for (let i = fence - 1; i >= 0; i -= 1) {
+        const cell = cells[i];
+        if (cell !== null && cell.type === 'fn' && !containerClosed(cell)) return fenceCall(ctx, rowPath, i, fence);
+      }
+    }
+  }
+  // A call that is already closed has nothing to fence — and only stands in
+  // the way when the caret is INSIDE it: the `)` then leaves the call.
+  const closed = nearestFnOf(ctx.env, ctx.caret);
+  if (closed !== null && insideCall(ctx.caret, closed.path)) return { ...ctx.state, caret: afterCall(ctx.env, closed.path) };
+  return null;
+}
+
+/** True when the caret is inside the call at `fnPath` (the args row itself, or
+ *  anything nested in it) rather than standing on the call as a whole. */
+const insideCall = (caret: Caret, fnPath: Path): boolean =>
+  caret.kind === 'empty'
+    ? false
+    : caret.kind === 'row'
+      ? caret.path.length >= fnPath.length
+      : caret.path.length > fnPath.length;
+
+/** True when an open `(` glyph cell of the caret's own row stands unmatched to
+ *  its left — a `)` typed there belongs to that glyph, not to a call. */
+function openGlyphLeft(env: Envelope, caret: Caret): boolean {
+  const rowPath = exprRowAt(env, caret);
+  if (rowPath === null) return false;
+  const cells = rowArgs(nodeAt(env, rowPath) as NodeJson);
+  const seam = exprSeamOfStation(stationOf(env, caret), rowPath, cells.length);
+  if (seam === null) return false;
+  let depth = 0;
+  for (let i = 0; i < seam; i += 1) {
+    const glyph = glyphOf(cells[i]);
+    if (glyph === '(') depth += 1;
+    else if (glyph === ')') depth -= 1;
+  }
+  return depth > 0;
 }
 
 /** Comma: append an argument cell to the nearest fn. */
@@ -1341,13 +1433,16 @@ const replaceExprCells = (
 
 /** Place a grown symbol name as an expr cell: a run exactly matching a unit
  *  AUTOCONVERTS to a valueless unit; an illegal name (identifier pattern,
- *  `_i<n>` reservation, parser-shadowed) is a silent no-op — the fromJSON
- *  gate would reject the op. */
+ *  `_i<n>` reservation) is a silent no-op — the fromJSON gate would reject
+ *  the op. A served function name is legal, and completing one directly
+ *  before a `(` glyph forms the call. */
 function placeExprSymCell(ctx: Ctx, ref: Ref, grown: string, to: Caret): EditingState {
   if (unitSetOf(ctx.state).has(grown)) {
     return place(ctx, unitJson(null, grown), replacePosOfRef(ref), to);
   }
-  if (!isSymNameLegal(grown)) return ctx.state;
+  if (!legalTypedSym(ctx.state, grown)) return ctx.state;
+  const folded = foldCallAfter(ctx, ref, grown);
+  if (folded !== null) return folded;
   return place(ctx, symFromText(grown), replacePosOfRef(ref), to);
 }
 
@@ -1356,7 +1451,7 @@ function placeExprSymCell(ctx: Ctx, ref: Ref, grown: string, to: Caret): Editing
 function spliceExprSym(ctx: Ctx, exprPath: Path, at: number, letters: string): EditingState {
   const cell = unitSetOf(ctx.state).has(letters)
     ? unitJson(null, letters)
-    : isSymNameLegal(letters)
+    : legalTypedSym(ctx.state, letters)
       ? symFromText(letters)
       : null;
   if (cell === null) return ctx.state;
@@ -1437,6 +1532,114 @@ const exprWrap = (cells: readonly (NodeJson | null)[]): NodeJson | null => {
   const nonNull = cells.filter((c): c is NodeJson => c !== null);
   return nonNull.length === 0 ? null : ({ type: 'expr', cells: [...nonNull] } as NodeJson);
 };
+
+/** The glyph a flat cell carries, null for anything that is not a glyph cell. */
+const glyphOf = (cell: NodeJson | null): string | null =>
+  cell !== null && cell.type === 'glyph' ? (cell as { glyph: string }).glyph : null;
+
+/** The fn cell a symbol cell FORMS with a `(` glyph standing directly right of
+ *  it — the same call the `(`-press builds, reached retroactively (a name
+ *  completed by typing, a `)` typed at a seam later). The span between the
+ *  parens becomes the argument, split on its top-level comma glyphs; with no
+ *  matching `)` the call stays UNCLOSED (close:false) carrying one empty □
+ *  argument, and its content stays as the following sibling cells. Null when
+ *  the cell is not a served function name or is not followed by `(`. */
+export function callFoldAt(
+  cells: readonly (NodeJson | null)[],
+  i: number,
+  isFn: (name: string) => boolean,
+): { readonly cells: (NodeJson | null)[]; readonly closed: boolean } | null {
+  const head = cells[i];
+  if (head === null || head.type !== 'sym' || glyphOf(cells[i + 1] ?? null) !== '(') return null;
+  const name = (head as { name: string }).name;
+  if (!isFn(name)) return null;
+  let depth = 0;
+  let close = -1;
+  for (let j = i + 1; j < cells.length; j += 1) {
+    const glyph = glyphOf(cells[j]);
+    if (glyph === '(') {
+      depth += 1;
+      continue;
+    }
+    if (glyph !== ')') continue;
+    depth -= 1;
+    if (depth === 0) {
+      close = j;
+      break;
+    }
+  }
+  if (close === -1) {
+    // The `(` glyph IS the call's own fence: it is consumed, its content stays
+    // as the following siblings (nothing fences it yet).
+    return { cells: [...cells.slice(0, i), fnJson(name, [null], false), ...cells.slice(i + 2)], closed: false };
+  }
+  const args = spanArgs(cells.slice(i + 2, close)).map(exprWrap);
+  return {
+    cells: [...cells.slice(0, i), fnJson(name, args, true), ...cells.slice(close + 1)],
+    closed: true,
+  };
+}
+
+/** Split a flat cell run into call arguments on its TOP-LEVEL comma glyphs
+ *  (a comma inside a nested paren span stays in its argument). */
+function spanArgs(cells: readonly (NodeJson | null)[]): (NodeJson | null)[][] {
+  const args: (NodeJson | null)[][] = [[]];
+  let nested = 0;
+  for (const cell of cells) {
+    const glyph = glyphOf(cell);
+    if (glyph === '(') nested += 1;
+    else if (glyph === ')') nested -= 1;
+    else if (glyph === ',' && nested === 0) {
+      args.push([]);
+      continue;
+    }
+    args[args.length - 1].push(cell);
+  }
+  return args;
+}
+
+/** The caret after a fold at cell `i` of the row at `path`: directly after a
+ *  CLOSED call, inside the □ argument of an unclosed one. */
+export const foldedCaret = (path: Path, i: number, closed: boolean): Caret =>
+  closed ? { kind: 'row', path, index: i + 1 } : { kind: 'row', path: [...path, i], index: 0 };
+
+/** The flat cells an fn argument contributes when a fenced span continues it
+ *  (an expr argument contributes its cells, every other node is one cell). */
+const argCells = (arg: NodeJson | null): (NodeJson | null)[] =>
+  arg === null ? [] : arg.type === 'expr' ? rowArgs(arg) : [arg];
+
+/** The flat cells a call's arguments leave behind when its movable `)` dies:
+ *  every argument back to flat cells, a `,` glyph between them — exactly the
+ *  span a `)` typed later fences again (the inverse of `spanArgs`). An unclosed
+ *  call holds NO content of its own (`close:false` plus one □ argument, the
+ *  shape the `(` press leaves), so the content it fenced has to land as
+ *  siblings: heredity never decides a call's argument span, the parens do. */
+export const unfencedCells = (call: NodeJson): (NodeJson | null)[] => {
+  const cells: (NodeJson | null)[] = [];
+  rowArgs(call).forEach((arg, i) => {
+    if (i > 0) cells.push(glyphJson(','));
+    cells.push(...argCells(arg));
+  });
+  return cells;
+};
+
+/** A symbol grown into a served function name directly before a `(` glyph IS
+ *  that call — the paren span is the call whenever the adjacency arises, not
+ *  only at the `(` press. Null when the grown name forms no call (the caller
+ *  then places the plain symbol cell). Structural: its own undo unit. */
+function foldCallAfter(ctx: Ctx, ref: Ref, grown: string): EditingState | null {
+  const fns = functionSetOf(ctx.state);
+  if (ref.at !== 'cell' || !fns.has(grown)) return null;
+  const row = nodeAt(ctx.env, ref.path);
+  if (row === null || row.type !== 'expr') return null;
+  const cells = [...rowArgs(row)];
+  cells[ref.index] = symFromText(grown);
+  const fold = callFoldAt(cells, ref.index, (name) => fns.has(name));
+  if (fold === null) return null;
+  // An unclosed call keeps the caret inside its □ argument (the `(`-press
+  // reading); a closed one lands directly after the call.
+  return replaceExprCells(ctx, ref.path, fold.cells, foldedCaret(ref.path, ref.index, fold.closed), { structural: true });
+}
 
 /** The operand unit nearest left of seam `i` of the expr's cells — the unit
  *  the structure keys grab (the seam reading: the immediately preceding
@@ -1578,7 +1781,7 @@ function exprT5Convert(ctx: Ctx, exprPath: Path, station: Station): EditingState
   if (station.kind === 'tok') {
     const { node, ref, offset } = station;
     if (ref.at === 'cell' && samePath(ref.path, exprPath) && offset === stationText(station).length &&
-        node.type === 'sym' && knownFunctions(ctx.state).has(tokenText(node))) {
+        node.type === 'sym' && functionSetOf(ctx.state).has(tokenText(node))) {
       headIndex = ref.index;
     }
   } else {
@@ -1587,7 +1790,7 @@ function exprT5Convert(ctx: Ctx, exprPath: Path, station: Station): EditingState
       const unit = leftUnitAt(cells, i);
       if (unit !== null && unit.start + 1 === unit.end) {
         const cell = cells[unit.start];
-        if (cell !== null && cell.type === 'sym' && knownFunctions(ctx.state).has((cell as { name: string }).name)) {
+        if (cell !== null && cell.type === 'sym' && functionSetOf(ctx.state).has((cell as { name: string }).name)) {
           headIndex = unit.start;
         }
       }
@@ -1957,15 +2160,11 @@ function exprTypeToken(ctx: Ctx, exprPath: Path, station: Station, token: TypedT
       if (converted !== null) return converted;
       return exprGlyphKey(ctx, exprPath, station, '(');
     }
-    case 'groupClose': {
-      // An open fn/group ancestor (close = false) completes first — its `)`
-      // is the container's own fence, never a flat glyph; otherwise the ')'
-      // splices as a glyph cell and never mints a fence token (the closeKey
-      // path outside exprs is unchanged).
-      const unclosed = unclosedOf(ctx.env, ctx.caret);
-      if (unclosed !== null) return completeFence(ctx, unclosed);
+    case 'groupClose':
+      // A `)` with a call open to the caret's left (handled ahead of the
+      // dispatch, see typeToken) is the fn's own fence; anywhere else it
+      // splices as a glyph cell and never mints a fence token.
       return exprGlyphKey(ctx, exprPath, station, ')');
-    }
     case 'dot':
       return exprDotKey(ctx, exprPath, station);
     case 'leaf':
@@ -2029,6 +2228,13 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
     );
   }
   const ctx: Ctx = { env, state, caret: state.caret, flagged: state.caret.boundary === true, coalesce: opts.coalesce === true };
+  // A `)` with a call open to the caret's left completes THAT call and fences
+  // in the content standing between — ahead of every station reading, so the
+  // fence never becomes a flat `)` glyph and never fills a □ argument.
+  if (token.t === 'groupClose') {
+    const fenced = closeFence(ctx);
+    if (fenced !== null) return fenced;
+  }
   const station0 = stationOf(env, state.caret);
   // The flat-row surface: a caret directly inside an expr's cells types
   // literal cells (glyphs included).
@@ -2059,7 +2265,7 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
     case 'groupOpen':
       return nonExprOpen(ctx, station0);
     case 'groupClose':
-      return nonExprClose(ctx, station0);
+      return nonExprGlyph(ctx, station0, ')');
     case 'operator':
       return nonExprGlyph(ctx, station0, OP_GLYPH[token.fn]);
     case 'divide':

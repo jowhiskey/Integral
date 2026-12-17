@@ -6,7 +6,45 @@
 // frozen into a pinned scenario.
 import type { Scenario } from '../scenario.js';
 import { scenario as assignFromRow } from './scn-assign-from-row.js';
+import { scenario as functionCloseFencesCommas } from './scn-function-close-fences-commas.js';
+import { scenario as functionCloseFencesSpan } from './scn-function-close-fences-span.js';
+import { scenario as functionGlyphDeathCall } from './scn-function-glyph-death-call.js';
+import { scenario as functionNameCompletion } from './scn-function-name-completion.js';
+import { scenario as functionNameTyping } from './scn-function-name-typing.js';
+import { scenario as functionOpenContentRight } from './scn-function-open-content-right.js';
+import { scenario as functionOpenEmpty } from './scn-function-open-empty.js';
+import { scenario as functionTypedArgument } from './scn-function-typed-argument.js';
+import { scenario as functionUnfenceArgCell } from './scn-function-unfence-arg-cell.js';
+import { scenario as functionUnfenceAppendRefence } from './scn-function-unfence-append-refence.js';
+import { scenario as functionUnfenceBackspace } from './scn-function-unfence-backspace.js';
+import { scenario as functionUnfenceCommas } from './scn-function-unfence-commas.js';
+import { scenario as functionUnfenceCommasRefence } from './scn-function-unfence-commas-refence.js';
+import { scenario as functionUnfenceDelete } from './scn-function-unfence-delete.js';
+import { scenario as functionUnfenceEmpty } from './scn-function-unfence-empty.js';
+import { scenario as functionUnfenceRefenceSpan } from './scn-function-unfence-refence-span.js';
+import { scenario as functionUnfenceSlot } from './scn-function-unfence-slot.js';
 import { scenario as numberSplitGap } from './scn-number-split-gap.js';
 import { scenario as trailingOperator } from './scn-trailing-operator.js';
 
-export const SCENARIOS: readonly Scenario[] = [trailingOperator, numberSplitGap, assignFromRow];
+export const SCENARIOS: readonly Scenario[] = [
+  trailingOperator,
+  numberSplitGap,
+  assignFromRow,
+  functionNameTyping,
+  functionOpenEmpty,
+  functionOpenContentRight,
+  functionCloseFencesSpan,
+  functionCloseFencesCommas,
+  functionNameCompletion,
+  functionGlyphDeathCall,
+  functionTypedArgument,
+  functionUnfenceAppendRefence,
+  functionUnfenceArgCell,
+  functionUnfenceBackspace,
+  functionUnfenceCommas,
+  functionUnfenceCommasRefence,
+  functionUnfenceDelete,
+  functionUnfenceEmpty,
+  functionUnfenceRefenceSpan,
+  functionUnfenceSlot,
+];

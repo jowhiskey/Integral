@@ -44,6 +44,7 @@ import {
   settleUnits,
   typeToken,
   undo,
+  functionSetOf,
   unitSetOf,
   type Caret,
   type EditingState,
@@ -1134,6 +1135,7 @@ export class EditorController {
         ctrl,
         highlighted: confirm,
         units: unitSetOf(this.state),
+        functions: functionSetOf(this.state),
       }),
     );
     if (decision === null) return;

@@ -26,9 +26,9 @@ import {
 } from '../src/ast/index.js';
 
 import { caretAnchor } from '../src/editor/caret-overlay.js';
-import { caretResolvesIn } from '../src/engine/index.js';
+import { caretResolvesIn, envelopeOf, initSession, typeToken } from '../src/engine/index.js';
 import { buildMathML } from '../src/editor/mathml-dom.js';
-import type { Caret } from '../src/engine/index.js';
+import type { Caret, EditingState, TypedToken } from '../src/engine/index.js';
 import { stubRects } from './editor-support.js';
 
 // OA-seam-family (2) seam carrier (2026-12-15 rework: rendered between two
@@ -360,5 +360,51 @@ describe('widened juxtaposition pairing: paren-span-before-X evaluates, like num
     expect(() => sx.toMathNode()).toThrow(/illegal operand juxtaposition/);
     const nn = fromJSON(env(expr(num(5), num(3))))!;
     expect(isEvaluable(nn)).toBe(false);
+  });
+});
+
+// The `)` fence completes an open call by ADOPTING the span it fences. The
+// adopted span can hold anything the user typed — a structure, a leaf, another
+// call — so the fold must survive every shape: no raw throw out of the typing
+// surface (a keystroke is always a defined no-op or an op), and the result must
+// be an envelope the contract still accepts.
+describe('the `)` fence completes a call safely', () => {
+  const key = (name: string): TypedToken => ({ t: 'leaf', node: { type: 'sym', name } });
+  const call = (...keys: TypedToken[]) => keys;
+  const open: TypedToken = { t: 'groupOpen' };
+  const close: TypedToken = { t: 'groupClose' };
+
+  const typed = (seed: Envelope, caret: Caret, keys: readonly TypedToken[]): EditingState =>
+    keys.reduce((state, token) => typeToken(state, token, { coalesce: true }), { ...initSession(seed), caret });
+
+  const cases: readonly (readonly [string, Envelope, Caret, readonly TypedToken[]])[] = [
+    ['a fraction opens the argument before the `)`', env(expr(num(1), glyph('+'), num(2))), { kind: 'row', path: [], index: 0 }, call(key('s'), key('i'), key('n'), open, { t: 'divide' }, close)],
+    ['a power opens the argument before the `)`', env(expr(num(1), glyph('+'), num(2))), { kind: 'row', path: [], index: 0 }, call(key('s'), key('i'), key('n'), open, { t: 'pow' }, close)],
+    ['the open argument already IS a nested call', env(expr({ type: 'fn', name: 'sin', args: [{ type: 'fn', name: 'cos', args: [expr(num(2))] }], close: false }, num(5))), { kind: 'row', path: [], index: 2 }, call(close)],
+    ['the open argument is a structure', env(expr({ type: 'fn', name: 'sin', args: [{ type: 'frac', num: null, den: null }], close: false }, num(5))), { kind: 'row', path: [], index: 2 }, call(close)],
+  ];
+
+  it.each(cases)('%s', (_name, seed, caret, keys) => {
+    const next = typed(seed, caret, keys);
+    const envelope = envelopeOf(next);
+    // The fold must actually HAPPEN: a broken fold is swallowed as a
+    // `contract-rejected` silent no-op, which a legality check alone would pass.
+    expect(JSON.stringify(envelope)).not.toBe(JSON.stringify(seed));
+    expect(caretResolvesIn(envelope, next.caret)).toBe(true);
+    expect(() => fromJSON(envelope)).not.toThrow();
+  });
+
+  it('keeps a nested call whole as a cell of the argument it fences', () => {
+    const [, seed, caret, keys] = cases[2];
+    const envelope = envelopeOf(typed(seed, caret, keys));
+    type Cell = { type: string; name?: string; args?: Cell[]; cells?: Cell[] };
+    const root = envelope.root as { cells: Cell[] };
+    expect(root.cells).toHaveLength(1);
+    expect(root.cells[0].name).toBe('sin');
+    // The inner call stays a call cell — it is never flattened into its args.
+    const arg = root.cells[0].args?.[0];
+    expect(arg?.type).toBe('expr');
+    expect(arg?.cells?.[0].type).toBe('fn');
+    expect(arg?.cells?.[0].name).toBe('cos');
   });
 });
