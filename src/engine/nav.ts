@@ -400,7 +400,7 @@ const isGlyphCell = (node: NodeJson): boolean => node.type === 'glyph';
  *  content (there is none), it owns NO station of its own interior: its single
  *  station is the parent row's gap after the head, so a horizontal walk crosses
  *  the cell like a glyph instead of diving into the empty args row (T5). */
-const isBareHead = (node: NodeJson): boolean =>
+export const isBareHead = (node: NodeJson): boolean =>
   node.type === 'fn' && !containerClosed(node) && rowArgs(node).length === 0;
 
 /** The bare head's single station: the row's gap directly after the cell. A
@@ -516,10 +516,12 @@ function bench(env: Envelope, path: Path, side: Side, registry: NavRegistry): Ca
       }
       const args = rowArgs(node);
       // A bare head that no row holds (a root, a fixed slot) has no interior
-      // station to enter either: its own node is the station, never index 0 of
-      // the empty args row (which the resolver refuses).
+      // station to enter either: its own border is the station, never index 0 of
+      // the empty args row — the resolver refuses that, and a side-less node
+      // caret would read as a seam INSIDE the head. The side makes it the flank
+      // it is, which types as a sibling of the call.
       if (args.length === 0) {
-        return isBareHead(node) ? { kind: 'node', path } : { kind: 'row', path, index: 0 };
+        return isBareHead(node) ? { kind: 'node', path, side } : { kind: 'row', path, index: 0 };
       }
       const i = side === 'left' ? 0 : args.length - 1;
       if (args[i] === null) return { kind: 'row', path, index: i };
@@ -622,7 +624,7 @@ function contentEnd(env: Envelope, path: Path, registry: NavRegistry): Caret | n
       if (args.length === 0) {
         // A bare head holds no content: its end is its own seam — the parent
         // row's gap when a row holds it, the node itself when none does.
-        const bare = isBareHead(node) ? (bareHeadSeam(path) ?? { kind: 'node', path }) : null;
+        const bare = isBareHead(node) ? (bareHeadSeam(path) ?? { kind: 'node', path, side: 'right' }) : null;
         return bare ?? { kind: 'row', path, index: 0 };
       }
       const last = args[args.length - 1];
