@@ -131,7 +131,10 @@ describe('sub label caret: each label is its own station, never the pair seam tw
     const plus = rendered.elementByPath.get('[1]')!;
     stub.set(plus, { left: 0, top: 0, width: 10, height: 14 });
     stub.set(rendered.elementByPath.get('[2]')!, { left: 10, top: 0, width: 28, height: 16 });
-    stub.set(labels.base, { left: 10, top: 0, width: 20, height: 14 });
+    // The base label starts 1px past the glyph's right edge on purpose: the
+    // pair seam's midway (10.5) and the label's own offset 0 (11) are then two
+    // different pixels, so a case asserting one cannot pass on the other.
+    stub.set(labels.base, { left: 11, top: 0, width: 18, height: 14 });
     stub.set(labels.script, { left: 30, top: 6, width: 8, height: 10 });
     return { e, rendered, labels, stub };
   };
@@ -142,11 +145,12 @@ describe('sub label caret: each label is its own station, never the pair seam tw
     expect(labels.script.textContent).toBe('□');
   });
 
-  it('base offset 0 is the sub\'s left edge — the pair seam with the `+` beside it', () => {
+  it('base offset 0 anchors in the base\'s own label — never the pair seam beside the `+`', () => {
     const { e, rendered } = rig();
-    // midway between the glyph's right edge (10) and the sub's left edge (10).
+    // The base's own left edge (11), NOT the midway between the glyph's right
+    // edge and it (10.5): a sub label is no pair-seam twin.
     expect(caretAnchor(e, { kind: 'token', path: [2], index: 0, label: 'base' } satisfies Caret, rendered)).toEqual({
-      x: 10,
+      x: 11,
       y: 0,
       height: 14,
     });

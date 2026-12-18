@@ -5,9 +5,8 @@
 // subscripted text, on the script's own line. Never the sub's own flank box
 // (whose paint sat high and detached from the script it ended), and never a
 // jump straight into the script that skips the boundary.
-import { env, expr, glyph, rw, sub, sym } from '../../demo/builders.js';
+import { env, expr, glyph, sub, sym, tk } from '../../demo/builders.js';
 import type { Scenario } from '../scenario.js';
-import { tk } from '../../demo/builders.js';
 
 const doc = env(
   {

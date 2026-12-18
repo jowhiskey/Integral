@@ -9,9 +9,9 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { env, expr, frac, glyph, nd, num, pow, rw, sym, tk } from '../demo/builders.js';
+import { asg, env, expr, fn, frac, glyph, nd, num, pow, rw, sub, sym, tk, unit } from '../demo/builders.js';
 import { decideBackspace, resolveMove, type Caret } from '../src/engine/index.js';
-import type { Envelope } from '../src/ast/index.js';
+import type { Envelope, NodeJson } from '../src/ast/index.js';
 
 /** One direction of a walk: the carets the presses land on, `null` = no-op. */
 const walk = (envelope: Envelope, from: Caret, dir: 'left' | 'right', steps: number): (Caret | null)[] => {
@@ -101,5 +101,45 @@ describe('a seeded glyph caret answers as the seam in front of it', () => {
     expect(decideBackspace(e, nd([1])).kind).toBe('highlight');
     // and the same key one cell further in is the ordinary left-consume
     expect(decideBackspace(e, nd([2])).kind).not.toBe('highlight');
+  });
+});
+
+// A station is a DRAWN spot: an entry rests on ink — never on a slot that
+// renders nothing, and never on an edge the cell's own rule has retired.
+describe('the entry station is a drawn spot', () => {
+  it('enters a valueless unit at its label, never its empty value slot', () => {
+    // `E = 2·m`: the bare label is the whole unit, so the → entry crosses the
+    // `*` into the label's start — the mirror of the ruled ←.
+    const e = env(asg(expr(sym('E')), expr(num(2), glyph('*'), unit(null, 'm'))));
+    expect(walk(e, tk(['rhs', 0], 1), 'right', 2)).toEqual([tk(['rhs', 2], 0), tk(['rhs', 2], 1)]);
+    expect(walk(e, tk(['rhs', 2], 0), 'left', 2)).toEqual([tk(['rhs', 0], 1), tk(['rhs', 0], 0)]);
+  });
+
+  it('crosses an open head beside a glyph instead of resting on its edge', () => {
+    // T5: the head's single station is the row gap AFTER it. A glyph zone on its
+    // left is crossed — no left flank on the head, never inside its args row.
+    const openSin: NodeJson = { type: 'fn', name: 'sin', args: [], close: false };
+    const e = env(expr(num(2), glyph('*'), openSin));
+    expect(walk(e, tk([0], 1), 'right', 3)).toEqual([rw([], 3)]);
+    expect(walk(e, rw([], 3), 'left', 3)).toEqual([rw([], 2), tk([0], 1), tk([0], 0)]);
+  });
+
+  it('exits a closed call onto its after-call gap beside a glyph', () => {
+    const e = env(expr(fn('sin', sym('y')), glyph('*'), num(2)));
+    expect(walk(e, tk([0, 0], 1), 'right', 4)).toEqual([
+      nd([0], 'right'), // the post-fence station
+      rw([], 1), // the after-call gap: the operand boundary, not a dead press
+      tk([2], 0),
+      tk([2], 1),
+    ]);
+  });
+});
+
+// A no-memory vertical arrival rests at the END of the target region's content;
+// when that content ends WITH a structure, the rest is the seam AFTER it.
+describe('the vertical arrival station', () => {
+  it('lands after a denominator that ends in a subscript', () => {
+    const e = env(frac(num(1), expr(num(2), sub('L', '0'))));
+    expect(resolveMove(e, tk(['num'], 1), 'down')).toEqual(rw(['den'], 2));
   });
 });

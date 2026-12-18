@@ -1,7 +1,7 @@
 // A structure key rests ON the operand it grabs and grabs nothing else: with an
 // operator glyph standing immediately left of the caret there is no operand at
 // the seam, so the key splices an empty template in place and moves nothing.
-import { env, expr, frac, glyph, num, rw, sl, sym } from '../../demo/builders.js';
+import { env, expr, frac, glyph, rw, sl, sym } from '../../demo/builders.js';
 import type { Scenario } from '../scenario.js';
 
 export const scenario: Scenario = {

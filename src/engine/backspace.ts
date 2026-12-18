@@ -852,10 +852,8 @@ function rowSeam(env: Envelope, rowPath: Path, index: number, station: Caret, ct
     // A glyph cell left of the seam is a plain cell: BS takes the character
     // left of the caret — the glyph — and the neighbours bond into whatever
     // seam their own gate gives, the caret at that seam (never on the right
-    // operand's start, which is the pixel the glyph already occupied).
-    if (index > 0 && args[index - 1] !== null && args[index - 1]!.type === 'glyph') {
-      return exprCellDeath(env, { at: 'cell', path: rowPath, index: index - 1 }, 'glyph', ctx.functions);
-    }
+    // operand's start, which is the pixel the glyph already occupied). The
+    // shared tail dispatch makes that call for the glyph cell.
     if (index > 0) return tail(env, [...rowPath, index - 1], station, ctx);
     const ref = refOfPath(rowPath);
     if (ref.at === 'cell') return rowSeam(env, ref.path, ref.index, station, ctx);

@@ -360,6 +360,10 @@ function cellFlank(env: Envelope, cellPath: Path, side: Side): Caret | null {
   const row = nodeAt(env, ref.path);
   const cell = nodeAt(env, cellPath);
   if (row === null || cell === null || !isFlankable(cell)) return null;
+  // A bare head owns no station of its own (T5): it is crossed like a glyph,
+  // its single station being the row's gap AFTER it. A flank there would be a
+  // second rest state on the head's extent edge.
+  if (isBareHead(cell)) return null;
   if (!hasSeparatorAt(row, ref.index, side)) return null;
   if (flankIsTwin(cell, side)) return null;
   return { kind: 'node', path: cellPath, side };
@@ -517,8 +521,9 @@ function crossGlyph(env: Envelope, rowPath: Path, index: number, side: Side, reg
  * leftmost/rightmost rest position of its content.
  * - text tokens: the in-token offset at the entering edge (num/sym; a sub
  *   enters at its base label from the left, its script label from the
- *   right; a unit's label IS its right end, while the value is its left
- *   entry)
+ *   right; a unit's label IS its right end, and a VALUELESS unit's label
+ *   start is its left entry — its empty value slot draws nothing, so it is
+ *   no entry station; a value-bearing unit enters the value)
  * - args row: the first/last cell: filled → dived, a gap (null cell) → the
  *   row caret at its index, an empty row → the insertion point at index 0
  * - slots: the first/last active flow slot: empty → slot caret, filled →
@@ -538,8 +543,12 @@ function bench(env: Envelope, path: Path, side: Side, registry: NavRegistry): Ca
         : { kind: 'token', path, index: subLabelText(node, 'sub').length, label: 'sub' };
     case 'unit': {
       const label = tokenText(node);
-      if (side === 'right' && label.length > 0) return { kind: 'token', path, index: label.length };
-      break; // left entry (or an empty label): the value slot flow below
+      if (label.length === 0) break; // no label: the value slot is the geography
+      if (side === 'right') return { kind: 'token', path, index: label.length };
+      // A valueless unit renders its bare label: the label's offset 0 IS the
+      // left entry, never an invisible station in front of the letters.
+      if (slotValue(node, 'value') === null) return { kind: 'token', path, index: 0 };
+      break; // a value-bearing unit enters its value slot
     }
     default:
       break;
@@ -643,7 +652,8 @@ function edgeTargetSlot(profile: NavProfile, owner: NodeJson, slot: SlotName): S
  * The END of a region's content for VERTICAL arrival with no remembered
  * position ("the caret stops at the first possible resting position") —
  * diving through wrappers but never INTO a fenceless 2D structure: a row
- * whose tail cell is a frac/pow/root rests at the seam RIGHT AFTER it; a
+ * whose tail cell is one (`isFencelessStructure`: frac/pow/root/sub) rests
+ * at the seam RIGHT AFTER it; a
  * bare such structure in a slot lands at its last flow slot's content end
  * (the visual coincidence of its whole end). Tokens end in-token.
  */
@@ -688,8 +698,7 @@ function contentEnd(env: Envelope, path: Path, registry: NavRegistry): Caret | n
       // fenceless 2D structures stop the dive: the seam right after the
       // structure IS the region's end ("first possible resting position");
       // a trailing glyph ends the row past its own drawn width the same way.
-      const t = last.type;
-      if (t === 'frac' || t === 'pow' || t === 'root' || t === 'glyph') {
+      if (isFencelessStructure(last) || last.type === 'glyph') {
         return { kind: 'row', path, index: args.length };
       }
       return contentEnd(env, [...path, args.length - 1], registry);
