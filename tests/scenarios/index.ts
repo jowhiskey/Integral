@@ -43,6 +43,7 @@ import { scenario as glyphBeforeStructure } from './scn-glyph-before-structure.j
 import { scenario as glyphBorderExit } from './scn-glyph-border-exit.js';
 import { scenario as glyphCrossSeam } from './scn-glyph-cross-seam.js';
 import { scenario as numberSplitGap } from './scn-number-split-gap.js';
+import { scenario as structureKeyOperatorSeam } from './scn-structure-key-operator-seam.js';
 import { scenario as trailingOperator } from './scn-trailing-operator.js';
 
 export const SCENARIOS: readonly Scenario[] = [
@@ -85,4 +86,5 @@ export const SCENARIOS: readonly Scenario[] = [
   glyphCrossSeam,
   glyphBeforeStructure,
   glyphBorderExit,
+  structureKeyOperatorSeam,
 ];

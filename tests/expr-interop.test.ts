@@ -86,11 +86,21 @@ describe('chunk 5 — structure keys (/ ^) inside an expr', () => {
     expect(cellsOf(s1)).toEqual([num(2), glyph('+'), frac(expr(num(3)), null)]);
     expect(s1.caret).toEqual(slotc([2], 'den'));
   });
-  it('seam after an operator glyph grabs the operand across the glyph', () => {
+  it('seam after an operator glyph splices the empty template and moves nothing', () => {
     const s1 = typeToken(at(expr(num(2), glyph('+'), num(3)), row([], 2)), { t: 'divide' });
     legal(s1);
-    expect(cellsOf(s1)).toEqual([frac(expr(num(2)), null), glyph('+'), num(3)]);
-    expect(s1.caret).toEqual(slotc([0], 'den'));
+    expect(cellsOf(s1)).toEqual([num(2), glyph('+'), frac(null, null), num(3)]);
+    expect(s1.caret).toEqual(slotc([2], 'num'));
+  });
+  it('the same station under `^` and `_` leaves the operand where it stands', () => {
+    const s1 = typeToken(at(expr(num(2), glyph('+'), num(3)), row([], 2)), { t: 'pow' });
+    legal(s1);
+    expect(cellsOf(s1)).toEqual([num(2), glyph('+'), pow(null, null), num(3)]);
+    expect(s1.caret).toEqual(slotc([2], 'exp'));
+    const s2 = insertSubscript(at(expr(num(2), glyph('+'), num(3)), row([], 2)));
+    legal(s2);
+    expect(cellsOf(s2)).toEqual([num(2), glyph('+'), sub('', ''), num(3)]);
+    expect(s2.caret).toEqual(token([2], 0, 'base'));
   });
   it('row start splices the empty template; caret in the entry slot (num for /, exp for ^)', () => {
     const s1 = typeToken(at(expr(num(2)), row([], 0)), { t: 'divide' });
@@ -140,17 +150,17 @@ describe('chunk 5 — structure keys (/ ^) inside an expr', () => {
     expect(s1.caret).toEqual(slotc([1], 'exp'));
   });
   it('a grabbed structure evaluates through the placeholder splice', () => {
-    const s0 = at(expr(num(5), glyph('+')), row([], 2));
-    const s1 = typeToken(s0, { t: 'divide' }); // 5 + |
+    const s0 = at(expr(num(5), glyph('+'), num(7)), row([], 3));
+    const s1 = typeToken(s0, { t: 'divide' }); // 5 + 7|
     legal(s1);
-    expect(cellsOf(s1)).toEqual([frac(expr(num(5)), null), glyph('+')]);
+    expect(cellsOf(s1)).toEqual([num(5), glyph('+'), frac(expr(num(7)), null)]);
     const s2 = typeToken(s1, digit(3)); // den □ → expr[3] (void wrap, chunk 5)
     legal(s2);
-    expect(cellsOf(s2)).toEqual([frac(expr(num(5)), expr(num(3))), glyph('+')]);
-    const filled = expr(frac(expr(num(5)), expr(num(3))), glyph('+'), num(4));
+    expect(cellsOf(s2)).toEqual([num(5), glyph('+'), frac(expr(num(7)), expr(num(3)))]);
+    const filled = expr(num(5), glyph('+'), frac(expr(num(7)), expr(num(3))));
     expect(isEvaluable(fromJSON(env(filled)))).toBe(true);
     // @ts-expect-error mathjs Node.evaluate takes a scope
-    expect(fromJSON(env(filled))!.toMathNode().evaluate({})).toBeCloseTo(5 / 3 + 4);
+    expect(fromJSON(env(filled))!.toMathNode().evaluate({})).toBeCloseTo(5 + 7 / 3);
   });
 });
 

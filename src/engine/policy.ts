@@ -1830,19 +1830,17 @@ function foldCallAfter(ctx: Ctx, ref: Ref, grown: string): EditingState | null {
   return replaceExprCells(ctx, ref.path, fold.cells, foldedCaret(ref.path, ref.index), { structural: true });
 }
 
-/** The operand unit nearest left of seam `i` of the expr's cells — the unit
- *  the structure keys grab (the seam reading: the immediately preceding
- *  OPERAND, separator/fence glyphs skipped — `2+|` + `/` grabs the 2). A paren
- *  span is atomic and covers its whole cell range. Null when no unit stands
- *  left of the seam (row start, glyphs only). */
+/** The operand unit ENDING at seam `i` of the expr's cells — the unit a
+ *  structure key grabs. A glyph cell standing immediately left of the seam is
+ *  not an operand, so nothing is grabbed across it: `2+|` + `/` splices an
+ *  empty template at the caret and moves NOTHING into it (the structure key
+ *  never restructures something it does not stand on). A paren span is atomic
+ *  and covers its whole cell range. Null when no unit ends at the seam (row
+ *  start, an operator or fence left of it). */
 function leftUnitAt(cells: readonly (NodeJson | null)[], i: number): ExprUnitTokenJson | null {
-  const tokens = exprUnitTokensJson(cells);
-  for (let t = tokens.length - 1; t >= 0; t -= 1) {
-    const tok = tokens[t];
-    if (tok.end > i || tok.kind === 'sep' || tok.kind === 'fence') continue;
-    return tok;
-  }
-  return null;
+  const tok = exprUnitTokensJson(cells).find((t) => t.end === i);
+  if (tok === undefined || tok.kind === 'sep' || tok.kind === 'fence') return null;
+  return tok;
 }
 
 /** The structure node JSON for a structure key. */
@@ -1856,10 +1854,11 @@ const STRUCT_SLOTS: Readonly<Record<'divide' | 'pow', { left: SlotName; right: S
 
 /** Structure key (`/` or `^`) inside an expr: the outside-expr readings
  *  re-expressed on cells. TOKEN interior splits the token into the two
- *  slots; a SEAM grabs the left-adjacent operand unit (a paren span grabs
+ *  slots; a SEAM grabs the operand unit ENDING at it (a paren span grabs
  *  whole — that is the fully-paren-wrapped pow base; a multi-unit base
- *  never arises, and the contract backstop refuses seeded ones); no unit left
- *  of the seam at all (row start, glyphs only) splices the empty template.
+ *  never arises, and the contract backstop refuses seeded ones); no unit
+ *  ending at the seam (row start, a glyph cell left of it) splices the empty
+ *  template and moves nothing.
  *  Slots hold exprs (exprWrap). One place op = one undo unit. */
 function exprStructureKey(ctx: Ctx, exprPath: Path, station: Station, kind: 'divide' | 'pow'): EditingState {
   const slots = STRUCT_SLOTS[kind];
