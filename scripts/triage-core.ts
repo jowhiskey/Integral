@@ -41,7 +41,6 @@ import {
   redo,
   resolveBoundary,
   sameCaret,
-  settleUnits,
   typeToken,
   undo,
   unitSetOf,
@@ -273,19 +272,6 @@ function resolvePendingPowToken(carry: Carry, token: Parameters<typeof typeToken
   return { carry: c, outcome: r.outcome };
 }
 
-/** The S-051 "key leaves the run" predicate (controller keyLeavesRun),
-// re-derived from the raw key fields. */
-function keyLeavesRun(ev: { key: string; ctrlKey: boolean; metaKey: boolean }): boolean {
-  if (ev.key === 'Control' || ev.key === 'Shift' || ev.key === 'Alt' || ev.key === 'Meta') return false;
-  if (ev.ctrlKey || ev.metaKey) {
-    const k = ev.key.toLowerCase();
-    return k !== 'z' && k !== 'y';
-  }
-  const token = KEYMAP[ev.key];
-  if (ev.key.length !== 1 || token === undefined || token.t !== 'leaf') return true;
-  return token.node.type !== 'sym' && token.node.type !== 'num';
-}
-
 /** One arrow key — the controller's moveKey: V2 vertical memory for up/down,
 // the engine move op otherwise, wipe-on-sideways-exit. */
 function applyMoveKey(carry: Carry, dir: NavDir): Carry {
@@ -344,15 +330,12 @@ function applyInput(carry: Carry, entry: TestEntry, resolved: ResolvedState): { 
   if (entry.input.kind === 'click') {
     // Click path: discards the pending dead-^ and the highlight arm. The
     // mapped caret is not derivable without layout; the recorded entry says
-    // which branch the real click took — a recorded tree change is the S-051
-    // click-away settle (replayed as settleUnits, caret NOT placed), otherwise
-    // the click placed the recorded post-caret (adopted, validated).
+    // which branch the real click took — a recorded tree change was the S-051
+    // click-away settle, which the engine no longer has (a label edit is one
+    // cell changing identity, 2026-12-18): nothing to replay, caret NOT
+    // placed, and a recorded tree change now simply fails to reproduce.
     let c: Carry = { ...carry, pendingDeadPow: false, highlighted: null, lastAction: 'other' };
-    if (entry.ast !== undefined) {
-      const settled = settleUnits(c.state);
-      if (settled !== c.state) c = { ...c, state: settled };
-      return { carry: c, outcome: 'tree' };
-    }
+    if (entry.ast !== undefined) return { carry: c, outcome: 'none' };
     const caret = resolved.caret as Caret;
     if (caretResolvesIn(toJSON(c.state.root), caret)) {
       c = { ...c, state: { ...c.state, caret } };
@@ -367,13 +350,8 @@ function applyInput(carry: Carry, entry: TestEntry, resolved: ResolvedState): { 
     const base = deadCompositionBase(input.key);
     return resolvePendingPowToken(carry, base === null || base === '' ? undefined : KEYMAP[base]);
   }
-  // S-051: a key that leaves the run settles first.
-  let c = carry;
-  if (keyLeavesRun(ev)) {
-    const settled = settleUnits(c.state, { extendOpenUnit: c.lastAction === 'typing' });
-    if (settled !== c.state) c = { ...c, state: settled, lastAction: 'other' };
-  }
   // D5: every input disarms the highlight; only BS/Del receive it as confirm.
+  let c = carry;
   const confirm = c.highlighted;
   c = { ...c, highlighted: null };
   if (c.pendingDeadPow && ev.key === 'Process') {
@@ -409,10 +387,10 @@ function applyInput(carry: Carry, entry: TestEntry, resolved: ResolvedState): { 
     case 'boundary':
       return { carry: applyBoundaryKey(c, action.side), outcome: 'caret' };
     case 'commit': {
-      // K2/K3 commit key: the engine-side effect is the blur-settle (the
-      // recorder logs the following 'commit' anchor entry, which re-seeds).
-      const next = c.state.log.length > 0 ? settleUnits(c.state) : c.state;
-      return { carry: { ...c, state: next, lastAction: 'other' }, outcome: next === c.state ? 'none' : 'tree' };
+      // K2/K3 commit key: no engine-side effect since the leave-settle went
+      // (2026-12-18) — the recorder logs the following 'commit' anchor entry,
+      // which re-seeds the replay.
+      return { carry: { ...c, lastAction: 'other' }, outcome: 'none' };
     }
     case 'backspace':
       return applyDeleteKey(c, true, action.ctrl, confirm);
