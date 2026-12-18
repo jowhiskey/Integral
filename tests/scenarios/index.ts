@@ -48,6 +48,7 @@ import { scenario as glyphCellDeleteBondsUnits } from './scn-glyph-cell-delete-b
 import { scenario as glyphCrossSubFlank } from './scn-glyph-cross-sub-flank.js';
 import { scenario as glyphStationCloseParen } from './scn-glyph-station-close-paren.js';
 import { scenario as powBaseInnerStation } from './scn-pow-base-inner-station.js';
+import { scenario as powEndSingleStation } from './scn-pow-end-single-station.js';
 import { scenario as structureKeyOperatorSeam } from './scn-structure-key-operator-seam.js';
 import { scenario as valuelessUnitNoValueSlot } from './scn-valueless-unit-no-value-slot.js';
 import { scenario as trailingOperator } from './scn-trailing-operator.js';
@@ -97,6 +98,7 @@ export const SCENARIOS: readonly Scenario[] = [
   glyphStationCloseParen,
   glyphCrossSubFlank,
   powBaseInnerStation,
+  powEndSingleStation,
   valuelessUnitNoValueSlot,
   glyphCellDeleteBondsUnits,
 ];

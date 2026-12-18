@@ -36,7 +36,7 @@
 import type { Envelope, NodeJson } from '../ast/json.js';
 import { exprSeamIndicesJson } from '../ast/validation.js';
 
-import { isRowNode, nodeAt, rowArgs, subLabelText, tokenText, type Caret, type Path } from '../engine/caret.js';
+import { isRowNode, nodeAt, rowArgs, tokenText, type Caret, type Path } from '../engine/caret.js';
 
 import { fenceRefKey, caretKey, pathKey, type RenderedMath } from './mathml-dom.js';
 
@@ -188,10 +188,10 @@ function pairLegal(l: NodeJson, r: NodeJson): boolean {
  *  otherwise (illegal splits keep both edge stations — no midway paint
  *  there; the wide red gap separates them).
  *
- *  A sub addresses ONE label at a time, so only the base's offset 0 (the
- *  sub's left edge) and the script's end (its right edge) are edge twins: a
- *  script's offset 0 and a base's end stand INSIDE the sub, at the label
- *  boundary — real stations of their own, never the pair seam's twin. */
+ *  A sub's labels are stations of their own on their own line — each label
+ *  anchors in its own element, base on the base line and script one line
+ *  down — so neither label end is a pair seam's edge twin
+ *  (OA-sub-label-stations). */
 function pairSeamGap(env: Envelope, caret: Caret): { readonly rowPath: Path; readonly i: number } | null {
   if (caret.kind === 'token') {
     const ref = refOfPath(caret.path);
@@ -200,20 +200,16 @@ function pairSeamGap(env: Envelope, caret: Caret): { readonly rowPath: Path; rea
     if (row === null || row.type !== 'expr') return null;
     const args = rowArgs(row);
     const node = nodeAt(env, caret.path);
-    if (node === null) return null;
-    const isSub = node.type === 'sub';
-    if (isSub && caret.label !== 'base' && caret.label !== 'sub') return null;
-    const text = isSub ? subLabelText(node, caret.label as 'base' | 'sub') : tokenText(node);
-    const atLeftEdge = caret.index === 0 && (!isSub || caret.label === 'base');
-    const atRightEdge = caret.index === text.length && (!isSub || caret.label === 'sub');
+    if (node === null || node.type === 'sub') return null;
+    const text = tokenText(node);
     if (
-      atLeftEdge && ref.index > 0 && args[ref.index - 1] !== null &&
+      caret.index === 0 && ref.index > 0 && args[ref.index - 1] !== null &&
       pairLegal(args[ref.index - 1] as NodeJson, node)
     ) {
       return { rowPath: ref.path, i: ref.index };
     }
     if (
-      atRightEdge && ref.index + 1 < args.length && args[ref.index + 1] !== null &&
+      caret.index === text.length && ref.index + 1 < args.length && args[ref.index + 1] !== null &&
       pairLegal(node, args[ref.index + 1] as NodeJson)
     ) {
       return { rowPath: ref.path, i: ref.index + 1 };

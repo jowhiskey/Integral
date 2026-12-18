@@ -313,14 +313,42 @@ function hasSeparatorAt(row: NodeJson, i: number, side: Side): boolean {
   return next !== null && isGlyphCell(next);
 }
 
-/** A pow cell's LEFT flank with a bare-token base paints exactly at the
- *  base token's offset 0 (the twin elimination) — the flank is not a
- *  station, the in-token edge stays. A container base keeps the flank:
- *  there the pow's left edge is a distinct pixel (the typing seat). */
-function powLeftFlankIsTwin(cell: NodeJson): boolean {
+/** True iff the row's content starts at the row's own left edge: its first
+ *  cell is a text-like token. A fence or a spreading structure pushes the
+ *  first station inward, off the row's edge. */
+function rowStartsFlush(row: NodeJson): boolean {
+  const first = isRowNode(row) ? rowArgs(row)[0] : null;
+  return first !== null && first !== undefined && claimsGap(first);
+}
+
+/** True iff the structure's LEFT edge IS its own content's start — a power
+ *  whose base is a bare token or a row opening with one (a container or an
+ *  EMPTY base keeps its distinct pixel, left of the fence), a sub's base
+ *  label. The offset-0 station and the structure's edge are one visual spot. */
+function leftEdgeIsContentStart(cell: NodeJson): boolean {
+  if (cell.type === 'sub') return true;
   if (cell.type !== 'pow') return false;
   const base = slotValue(cell, 'base');
-  return base !== null && isTokenNode(base);
+  if (base === null) return false;
+  if (isTokenNode(base)) return true;
+  return rowStartsFlush(base);
+}
+
+/** True iff the structure's RIGHT edge IS its own content's end — a power's
+ *  exponent column, a sub's script. The content-end station is the edge
+ *  there, so a flank or a gap seam painted beside it is a second state on
+ *  one visual spot (the mirror of the base-flank twin). */
+function rightEdgeIsContentEnd(cell: NodeJson): boolean {
+  return cell.type === 'pow' || cell.type === 'sub';
+}
+
+/** True iff the structure owns no flank station on that side: its own
+ *  content's edge is the structure's edge, so the flank would paint on the
+ *  content-end station (OA-visual-trumps — never two rest-states for one
+ *  visual spot). A fraction/root/call owns its flanks: their extent is wider
+ *  than the content it faces. */
+function flankIsTwin(cell: NodeJson, side: Side): boolean {
+  return side === 'left' ? leftEdgeIsContentStart(cell) : rightEdgeIsContentEnd(cell);
 }
 
 /** The side station of the args cell at `cellPath`, when its boundary on
@@ -333,7 +361,7 @@ function cellFlank(env: Envelope, cellPath: Path, side: Side): Caret | null {
   const cell = nodeAt(env, cellPath);
   if (row === null || cell === null || !isFlankable(cell)) return null;
   if (!hasSeparatorAt(row, ref.index, side)) return null;
-  if (side === 'left' && powLeftFlankIsTwin(cell)) return null;
+  if (flankIsTwin(cell, side)) return null;
   return { kind: 'node', path: cellPath, side };
 }
 
@@ -451,7 +479,7 @@ function crossGlyph(env: Envelope, rowPath: Path, index: number, side: Side, reg
       // A power whose base is a bare token starts flush at the pow's own left
       // edge, so its base's offset 0 IS this seam (one visual spot, one state):
       // the entry continues into the base instead of resting on the twin.
-      if (powLeftFlankIsTwin(cell)) return enterFromSide(env, [...rowPath, next], 'left', registry);
+      if (leftEdgeIsContentStart(cell)) return enterFromSide(env, [...rowPath, next], 'left', registry);
       return { kind: 'row', path: rowPath, index: next };
     }
     return cellFlank(env, [...rowPath, next], 'left') ?? enterFromSide(env, [...rowPath, next], 'left', registry);
@@ -465,9 +493,12 @@ function crossGlyph(env: Envelope, rowPath: Path, index: number, side: Side, reg
   // distinct station — the call's after-call gap — not the dive target.
   if (isGlyphCell(cell) || cell.type === 'fn') return { kind: 'row', path: rowPath, index };
   if (isFencelessStructure(cell)) {
-    // the same twin on the way back out: the seam in front of a bare-token-base
-    // power is its base's offset 0
-    if (powLeftFlankIsTwin(cell)) return enterFromSide(env, [...rowPath, prev], 'left', registry);
+    // A flush structure's facing seam IS its own content end (one visual spot,
+    // one state): moving left out of the glyph continues into the content —
+    // a power's exponent, never a jump across the whole structure. A
+    // fraction/root spreads past its content, so the seam in front of it is a
+    // station of its own.
+    if (rightEdgeIsContentEnd(cell)) return enterFromSide(env, [...rowPath, prev], 'right', registry);
     return { kind: 'row', path: rowPath, index };
   }
   return cellFlank(env, [...rowPath, prev], 'right') ?? enterFromSide(env, [...rowPath, prev], 'right', registry);
@@ -556,7 +587,7 @@ function bench(env: Envelope, path: Path, side: Side, registry: NavRegistry): Ca
       // A glyph border cell owns no station: the row's own border seam is the
       // station it paints at, its far side is the row's content.
       if (isGlyphCell(borderCell)) return { kind: 'row', path, index: side === 'left' ? 0 : args.length };
-      if (path.length > 0 && isFlankable(borderCell) && !(side === 'left' && powLeftFlankIsTwin(borderCell))) {
+      if (path.length > 0 && isFlankable(borderCell) && !flankIsTwin(borderCell, side)) {
         return { kind: 'node', path: [...path, i], side };
       }
       // the crossing into a structure cell honors its enterRight interface
@@ -683,7 +714,9 @@ export function rowEndStation(
   const cell = args[i];
   if (cell === null) return { kind: 'row', path: ownerPath, index: i };
   // twin collapse: a text-like/unit border cell's in-token edge IS the row's
-  // border spot — collapse onto it.
+  // border spot — collapse onto it. A structure keeps the seam: at the row's
+  // end it is the only position after it (N4's exit, the D5 seat), and a flush
+  // structure has no flank to stand in for it.
   if (textLikeEnd(cell) || cell.type === 'unit') {
     return bench(env, [...ownerPath, i], dir, registry);
   }
@@ -781,12 +814,18 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
         if (isGlyphCell(border)) {
           return rowEndStation(env, ownerPath, dir === 'right' ? 'right' : 'left', registry);
         }
-        // A pow border cell's left flank with a bare-token base is the base@0
-        // pixel-twin — skipped here too (← from the base@0 used to rest a
-        // second station on the same spot).
-        if (isFlankable(border) && !(dir === 'left' && powLeftFlankIsTwin(border))) {
+        // A flush structure's facing flank is the content-end pixel-twin
+        // (skipped in both directions).
+        if (isFlankable(border) && !flankIsTwin(border, dir)) {
           const borderFlank: Caret = { kind: 'node', path: [...ownerPath, step], side: dir };
           if (origin === undefined || !sameCaret(origin, borderFlank)) return borderFlank;
+        }
+        // The flank skipped as a twin leaves the structure's after-station to
+        // the row's own border seam — the N4 exit a following cell would
+        // otherwise stand in for (without it the exit, and the typing seat it
+        // carries, would be the no-op).
+        if (dir === 'right' && isFlankable(border) && flankIsTwin(border, 'right')) {
+          return { kind: 'row', path: ownerPath, index: args.length };
         }
       }
       // Leaving an FN row horizontally crosses its closing fence — the
@@ -806,11 +845,15 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
     // that gap, so it keeps the dive.
     const exited = args[step];
     const entered = args[next];
-    // A power whose base is a bare token stands flush against this gap: its
-    // base's offset 0 paints exactly here, so the gap is not a second station.
-    const frontCell = dir === 'right' ? entered : exited;
-    const flushStructure = frontCell !== null && powLeftFlankIsTwin(frontCell);
-    if (!flushStructure && exited !== null && !claimsGap(exited) && !claimsGap(entered)) {
+    // A structure whose facing edge IS its own content's edge stands flush
+    // against this gap: that content edge paints exactly here, so the gap is
+    // not a second station on the same spot (either side of the gap counts).
+    const gapLeft = dir === 'right' ? exited : entered;
+    const gapRight = dir === 'right' ? entered : exited;
+    const flushGap =
+      (gapLeft !== null && rightEdgeIsContentEnd(gapLeft)) ||
+      (gapRight !== null && leftEdgeIsContentStart(gapRight));
+    if (!flushGap && exited !== null && !claimsGap(exited) && !claimsGap(entered)) {
       return { kind: 'row', path: ownerPath, index: dir === 'right' ? next : step };
     }
     // A glyph cell owns no station: with the gap's stations settled above, the
@@ -964,7 +1007,10 @@ function rowStep(
   }
   const flankR = cellFlank(env, [...caret.path, prev], 'right');
   if (flankR !== null) return flankR;
-  if (caret.path.length > 0 && caret.index >= args.length && isFlankable(args[prev] as NodeJson)) {
+  if (
+    caret.path.length > 0 && caret.index >= args.length && isFlankable(args[prev] as NodeJson) &&
+    !flankIsTwin(args[prev] as NodeJson, 'right')
+  ) {
     return { kind: 'node', path: [...caret.path, prev], side: 'right' };
   }
   return enterFromSide(env, [...caret.path, prev], 'right', registry);

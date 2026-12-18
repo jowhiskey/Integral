@@ -164,8 +164,8 @@ describe('sub label caret: each label is its own station, never the pair seam tw
   });
 });
 
-describe('sub script end: the node\'s right edge is the pair seam twin', () => {
-  it('a following glyph claims the end twin midway, at the sub\'s own height', () => {
+describe('sub script end: a station of its own, on the script line', () => {
+  it('anchors at the script label, never the pair seam midway beside it', () => {
     const e = env(expr({ type: 'sub', base: 'L', sub: '0' } as NodeJson, glyph('*'), sym('x')));
     const rendered = buildMathML(fromJSON(e)!, document);
     const stub = stubRects();
@@ -174,12 +174,13 @@ describe('sub script end: the node\'s right edge is the pair seam twin', () => {
     stub.set(labels.base, { left: 10, top: 0, width: 20, height: 14 });
     stub.set(labels.script, { left: 30, top: 6, width: 8, height: 10 });
     stub.set(rendered.elementByPath.get('[1]')!, { left: 44, top: 0, width: 14, height: 14 });
-    // midway between the sub's extent right (38) and the next cell's left (44),
-    // at the LEFT cell's height (the seam-height rule).
+    // `L_0|` — the end of the subscripted text, on the script's own line and at
+    // its size (NOT the seam midway at x 41 nor the sub's 16px box height: the
+    // sub's labels are stations of their own).
     expect(caretAnchor(e, { kind: 'token', path: [0], index: 1, label: 'sub' } satisfies Caret, rendered)).toEqual({
-      x: 41,
-      y: 0,
-      height: 16,
+      x: 38,
+      y: 6,
+      height: 10,
     });
   });
 });
