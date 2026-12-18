@@ -355,11 +355,11 @@ export class EditorController {
   }
 
   /** The variable name under the pointer (null = none): the deepest
-   *  uid-carrying element's node, resolved to its variable name. Any name
-   *  that is neither a unit, a constant, nor a function qualifies — defined
-   *  variables AND undefined ones (same-name undefined variables
-   *  cross-highlight on hover too). Units/constants/functions never
-   *  qualify. */
+   *  uid-carrying element's node, resolved to its variable name. Defined
+   *  variables AND undefined ones qualify (same-name undefined variables
+   *  cross-highlight on hover too) — a `sym` that spells a unit name is an
+   *  ordinary variable here as everywhere (the AST decides what a unit is).
+   *  Constants and functions never qualify. */
   private variableNameAt(event: MouseEvent): string | null {
     if (this.rendered === null) return null;
     const target = event.target;
@@ -378,7 +378,7 @@ export class EditorController {
     }
     if (name === null) return null;
     const vocab = this.state.vocabulary ?? defaultStaticVocabulary;
-    if (vocab.units.includes(name) || vocab.constants.includes(name) || vocab.functions.includes(name)) return null;
+    if (vocab.constants.includes(name) || vocab.functions.includes(name)) return null;
     return name;
   }
 

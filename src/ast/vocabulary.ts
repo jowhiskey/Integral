@@ -57,10 +57,12 @@ export function isParserShadowed(name: string): boolean {
  *  single symbol), not the reserved `_i<n>` placeholder
  *  prefix (the expr→mathjs splice addresses structure cells as `_i<n>` symbols),
  *  and not a name the expression parser resolves as a function or constant
- *  first. Unit-named runs are NOT refused here — they autoconvert to a
- *  valueless unit at the typing layer (`m` alone stays a symbol, mathjs
- *  parity). The identifier pattern + reservation are enforced at fromJSON
- *  for expr-cell syms; the full predicate is the typing-layer gate.
+ *  first. Unit-named runs are NOT refused here — a run that spells a unit
+ *  name is an ordinary symbol until the suggestion band's confirm replaces it
+ *  with a unit node (typing never converts; the AST alone decides what a unit
+ *  is, owner ruling 2026-12-18, AST lock). The identifier pattern +
+ *  reservation are enforced at fromJSON for expr-cell syms; the full
+ *  predicate is the typing-layer gate.
  */
 export function isSymNameLegal(name: string): boolean {
   return SYM_NAME_PATTERN.test(name) && !PLACEHOLDER_NAME_PATTERN.test(name) && !isParserShadowed(name);

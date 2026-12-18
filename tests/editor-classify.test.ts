@@ -47,25 +47,44 @@ describe('buildClassifier + buildMathML: glyph classes (attributes only)', () =>
 
 
 
-  it('a pow whose base is a unit-named SYM (the HARD-RULE split base) carries the unit class on the whole msup', () => {
-    const r = buildMathML(fromJSON({ v: 2, root: { type: 'pow', base: { type: 'sym', name: 'mm' }, exp: { type: 'num', value: 2 } } }), document, {
+  it('owner ruling 2026-12-18 (AST lock): a sym that merely SPELLS a unit name is never a unit — not bare, not as a pow base', () => {
+    // Bare: settled → UNDEFINED (danger red) even though `mm` is in the
+    // vocabulary units; a unit paints here only as a `unit` NODE.
+    const bare = buildMathML(fromJSON({ v: 2, root: { type: 'sym', name: 'mm' } }), document, {
       classify: buildClassifier({ contextual: NAMES }),
     });
-    expect(r.elementByPath.get(pathKey([]))!.tagName.toLowerCase()).toBe('msup');
-    expect(r.elementByPath.get(pathKey([]))!.getAttribute('class')).toBe(UNIT_CLASS);
+    expect(bare.elementByPath.get(pathKey([]))!.getAttribute('class')).toBe(UNDEFINED_CLASS);
+    // Defined → a variable, as any other defined name.
+    const defined = buildMathML(fromJSON({ v: 2, root: { type: 'sym', name: 'mm' } }), document, {
+      classify: buildClassifier({ contextual: { names: ['mm'] } }),
+    });
+    expect(defined.elementByPath.get(pathKey([]))!.getAttribute('class')).toBe(VARIABLE_CLASS);
+    // The unit NODE with the same label IS a unit.
+    const node = buildMathML(fromJSON({ v: 2, root: { type: 'unit', unit: 'mm' } }), document, {
+      classify: buildClassifier({ contextual: NAMES }),
+    });
+    expect(node.elementByPath.get(pathKey([]))!.getAttribute('class')).toBe(UNIT_CLASS);
+    // As a pow base: a power of an undefined variable (one red glyph group).
+    const powered = buildMathML(fromJSON({ v: 2, root: { type: 'pow', base: { type: 'sym', name: 'mm' }, exp: { type: 'num', value: 2 } } }), document, {
+      classify: buildClassifier({ contextual: NAMES }),
+    });
+    expect(powered.elementByPath.get(pathKey([]))!.tagName.toLowerCase()).toBe('msup');
+    expect(powered.elementByPath.get(pathKey([]))!.getAttribute('class')).toBe(UNDEFINED_CLASS);
   });
 
-  it('paintNames:false (a live editor): name paint is off — no variable/undefined/wash on syms or subs; unit-named syms and units still paint', () => {
+  it('paintNames:false (a live editor): name paint is off — no variable/undefined/wash on syms or subs; a unit NODE still paints', () => {
     const r = buildMathML(fromJSON(ENV), document, { classify: buildClassifier({ contextual: NAMES, washed: 'x', paintNames: false }) });
     expect(r.elementByPath.get(pathKey([0]))!.getAttribute('class')).toBeNull(); // x: no variable paint mid-typing
     expect(r.elementByPath.get(pathKey([7]))!.getAttribute('class')).toBeNull(); // y: no undefined paint mid-typing
     expect(r.elementByPath.get(pathKey([9]))!.getAttribute('class')).toBeNull(); // x_max sub: none
     expect(r.elementByPath.get(pathKey([3]))!.getAttribute('class')).toBe(UNIT_CLASS); // unit label still paints
     expect(r.elementByPath.get(pathKey([11]))!.getAttribute('class')).toBe(UNIT_CLASS); // pow(unit) still paints
+    // A sym spelling a unit name paints nothing mid-typing (it is a name, and
+    // names wait for the settle) — it is never a unit.
     const powSym = buildMathML(fromJSON({ v: 2, root: { type: 'pow', base: { type: 'sym', name: 'mm' }, exp: { type: 'num', value: 2 } } }), document, {
       classify: buildClassifier({ paintNames: false }),
     });
-    expect(powSym.elementByPath.get(pathKey([]))!.getAttribute('class')).toBe(UNIT_CLASS); // pow of a unit-named sym paints even live
+    expect(powSym.elementByPath.get(pathKey([]))!.getAttribute('class')).toBeNull();
     // constants still paint; functions stay plain
     expect(r.elementByPath.get(pathKey([5]))!.getAttribute('class')).toBe(CONSTANT_CLASS);
     const fn = buildMathML(fromJSON({ v: 2, root: { type: 'sym', name: 'sin' } }), document, { classify: buildClassifier({}) });
@@ -105,12 +124,12 @@ describe('buildClassifier + buildMathML: glyph classes (attributes only)', () =>
     }
   });
 
-  it('a DEFINED unit-named sym is a VARIABLE (pow base included); an undefined one still paints as a unit', () => {
+  it('a DEFINED unit-named sym is a VARIABLE (pow base included); an undefined one paints UNDEFINED — never a unit', () => {
     const powered = { v: 2, root: { type: 'pow', base: { type: 'sym', name: 'mm' }, exp: { type: 'num', value: 2 } } } as const;
     const withName = buildMathML(fromJSON(powered as never), document, { classify: buildClassifier({ contextual: { names: ['mm'] } }) });
     expect(withName.elementByPath.get(pathKey([]))!.getAttribute('class')).toBe(VARIABLE_CLASS);
     const undefinedName = buildMathML(fromJSON(powered as never), document, { classify: buildClassifier({ contextual: NAMES }) });
-    expect(undefinedName.elementByPath.get(pathKey([]))!.getAttribute('class')).toBe(UNIT_CLASS);
+    expect(undefinedName.elementByPath.get(pathKey([]))!.getAttribute('class')).toBe(UNDEFINED_CLASS);
   });
 
   it('the unit class carries weight 600 (colour alone does not separate a unit from a variable)', () => {
