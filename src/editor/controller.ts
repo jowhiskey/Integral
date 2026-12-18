@@ -60,7 +60,7 @@ import { buildClassifier, buildJsonClassifier, CLASSIFY_CSS, variableNameOfJson,
 import { caretFromHit, hitFromMouseEvent } from './click.js';
 import { charFromCode, classifyKey, deadComposedBase, deadCompositionBase, isTypingToken, KEYMAP } from './keys.js';
 import { buildMathML, fenceRefKey, pathKey, type RenderedMath } from './mathml-dom.js';
-import { candidatesFor, paintSuggestBand, paintSuggestBox, SUGGEST_CSS, suggestionPrefix, type Suggestion, type SuggestUIState } from './suggest.js';
+import { candidatesFor, directUnitConversion, paintSuggestBand, paintSuggestBox, SUGGEST_CSS, suggestionPrefix, type Suggestion, type SuggestUIState } from './suggest.js';
 import { applyVerticalKey, wipeSideways, type VerticalMemory } from './vertical-memory.js';
 
 /** A typing op rejected by the reducer's fromJSON gate: classified + reported
@@ -273,18 +273,18 @@ export class EditorController {
   /** Set by a confirm so the post-insert render does not immediately reopen
    *  the band on the fresh token's own text; consumed by the next refresh. */
   private suppressSuggest = false;
-  /** The band opens ONLY from a text edit (typing/Backspace/Delete) whose
-   *  caret still sits in the symbol token that edit session is in.
-   *  `editCarry` is set by the editing key handlers and consumed by the
-   *  next refresh (a placement clears it); `suggestToken` is the path-key
-   *  of that token, `suggestFresh` records that the caret has not left it
-   *  since — any placement away from it burns it. Consequences: a caret
-   *  click placement NEVER opens the band, and a Backspace reopens it only
-   *  while the caret never left the symbol (typing mmi then backspacing to
-   *  mm opens; leaving and returning does not). */
+  /** The band opens from a text edit (typing/Backspace/Delete) — the list,
+   *  MIN_PREFIX onward — and from a CARET ENTRY into an existing unit-named
+   *  symbol — the direct conversion only. `editCarry` is set by the editing
+   *  key handlers and consumed by the next refresh (a placement clears it).
+   *  A caret entry needs no carry: the offer is derived from (tree, caret),
+   *  so re-entering the symbol re-opens it. */
   private editCarry = false;
-  private suggestToken: string | null = null;
-  private suggestFresh = false;
+  /** The caret station whose entry offer Esc dismissed (its path key) — the
+   *  band stays closed there until the caret leaves the token or a fresh edit
+   *  happens in it. Never burns the symbol itself (owner ruling 2026-12-18:
+   *  leaving and returning, or a click on it, re-opens the offer). */
+  private entryDismissed: string | null = null;
 
   constructor(container: HTMLElement, options: EditorControllerOptions = {}) {
     this.container = container;
@@ -329,6 +329,9 @@ export class EditorController {
     // mouseover — a stationary mouse never re-asserts its row over a keyboard
     // selection, and a repaint's element replacement fires no event.
     this.boxDiv.addEventListener('mousemove', this.handleSuggestRowHover);
+    // The MOUNT seed is not a caret entry: a document whose initial caret rests
+    // in a unit-named symbol must not open the band on its own.
+    this.suppressSuggest = true;
     this.render();
   }
 
@@ -482,10 +485,13 @@ export class EditorController {
   }
 
   /** Recompute the suggestion state from (tree, caret) — called after every
-   *  render and every caret placement. Closes the UI when the change was not
-   *  a text edit in a still-fresh symbol token (only typing/Backspace can
-   *  open the band, never a caret placement), when there is no
-   *  ≥MIN_PREFIX-char symbol prefix, or when there is no match. */
+   *  render and every caret placement. Two triggers, two offers:
+   *  - a TEXT EDIT in a still-current symbol token → the LIST (MIN_PREFIX
+   *    onward, several matches open the box);
+   *  - a CARET ENTRY into an existing unit-named symbol that names exactly one
+   *    vocabulary unit → the DIRECT conversion alone (never a list, never a
+   *    mutation). No exact name = no offer.
+   *  Closes the UI when neither holds. */
   private refreshSuggestions(): void {
     if (this.suppressSuggest) {
       this.suppressSuggest = false;
@@ -496,24 +502,27 @@ export class EditorController {
     this.editCarry = false;
     const caret = this.state.caret;
     const tokenKey = caret.kind === 'token' && caret.label === undefined ? pathKey(caret.path) : null;
-    if (!fromEdit) {
-      this.closeSuggest(); // clicks / arrows / Home-End / seed never open the band
-      return;
-    }
     if (tokenKey === null) {
-      this.suggestToken = null;
-      this.suggestFresh = false;
       this.closeSuggest();
       return;
     }
-    if (this.suggestToken !== tokenKey) {
-      this.suggestToken = tokenKey;
-      this.suggestFresh = true;
-    }
-    if (!this.suggestFresh) {
-      this.closeSuggest(); // the caret left the symbol since the last edit there
+    if (!fromEdit) {
+      // CARET ENTRY: the offer waits for Tab — entering never mutates.
+      const name = this.caretSymbolName(caret);
+      const direct =
+        name === null
+          ? null
+          : directUnitConversion(name, this.state.vocabulary ?? defaultStaticVocabulary, this.effectiveContextual());
+      if (name === null || direct === null || this.entryDismissed === tokenKey) {
+        this.closeSuggest();
+        return;
+      }
+      this.suggest = { prefix: name, matches: [direct], boxOpen: false, selected: 0 };
+      this.paintSuggest();
       return;
     }
+    // A fresh edit re-arms the station an Esc dismissed.
+    this.entryDismissed = null;
     const prefix = suggestionPrefix(toJSON(this.state.root), caret);
     if (prefix === null) {
       this.closeSuggest();
@@ -532,6 +541,16 @@ export class EditorController {
       selected: prev !== null && prev.prefix === prefix ? Math.min(prev.selected, matches.length - 1) : 0,
     };
     this.paintSuggest();
+  }
+
+  /** The symbol NAME the caret's token holds — null for a non-token caret, a
+   *  sub label, and anything under an assignment's LHS (a definition is never
+   *  a unit reference). */
+  private caretSymbolName(caret: Caret): string | null {
+    if (caret.kind !== 'token' || caret.label !== undefined) return null;
+    if (caret.path[0] === 'lhs') return null;
+    const node = nodeAt(toJSON(this.state.root), caret.path);
+    return node !== null && node.type === 'sym' ? node.name : null;
   }
 
   private closeSuggest(): void {
@@ -595,6 +614,10 @@ export class EditorController {
     const key = event.key;
     if (key === 'Escape') {
       event.preventDefault();
+      // Esc dismisses the offer for THIS caret station only: the symbol is
+      // never burned — leaving the token or a fresh edit re-opens it.
+      const caret = this.state.caret;
+      this.entryDismissed = caret.kind === 'token' && caret.label === undefined ? pathKey(caret.path) : null;
       this.closeSuggest();
       return true;
     }
@@ -732,22 +755,24 @@ export class EditorController {
   }
 
   /** Placement bookkeeping, shared by setCaretState and the direct move path:
-   *  a placement never opens the band (it supersedes any pending edit carry),
-   *  and leaving the band-eligible token burns it until the caret re-enters
-   *  via a fresh edit. */
+   *  a placement supersedes any pending edit carry (the LIST never opens from
+   *  a placement — only a caret ENTRY offer can), and it clears the Esc
+   *  dismissal of the station the caret just left. */
   private notePlacement(caret: Caret): void {
     this.editCarry = false;
     // A placement drops the insert force-paint (the node paints normally once
     // the caret is out).
     this.forcePaint = new Set();
+    // An Esc dismissal holds for the station it was made in — leaving the
+    // token clears it, so a return to the symbol offers the conversion again.
     const key = caret.kind === 'token' && caret.label === undefined ? pathKey(caret.path) : null;
-    if (key !== this.suggestToken) this.suggestFresh = false;
+    if (key !== this.entryDismissed) this.entryDismissed = null;
   }
 
   /** Pure caret placement (movement/clicks): no log entry, overlay
-   *  re-anchor only (no MathML rebuild), notify. A placement never opens
-   *  the suggestion band, and it burns the band-eligible token when the
-   *  caret leaves it. */
+   *  re-anchor only (no MathML rebuild), notify. A placement never opens the
+   *  LIST — a caret entry into a unit-named symbol opens the direct-offer
+   *  band, and nothing else. */
   private setCaretState(caret: Caret): void {
     this.notePlacement(caret);
     const prev = this.state.caret;
@@ -874,10 +899,9 @@ export class EditorController {
     this.vmem = new Map();
     this.lastAction = 'other';
     this.lastRejection = null;
-    this.suppressSuggest = false;
+    this.suppressSuggest = true; // the reseeded caret is not a caret entry
     this.editCarry = false;
-    this.suggestToken = null;
-    this.suggestFresh = false;
+    this.entryDismissed = null;
     this.closeSuggest();
     this.commitState(next);
   }
@@ -1202,6 +1226,7 @@ export class EditorController {
     const hit = hitFromMouseEvent(event, this.rendered);
     const caret = caretFromHit(toJSON(this.state.root), hit);
     this.pendingDeadPow = false; // the click discards the pending (one-shot)
+    this.entryDismissed = null; // a click on the symbol is a re-entry: it re-offers
     this.placeCaret(caret);
   };
 
@@ -1447,12 +1472,13 @@ export class EditorController {
       if (dir === 'left' || dir === 'right') {
         this.vmem = wipeSideways(toJSON(this.state.root), caret, next.caret, this.vmem);
       }
-      this.notePlacement(next.caret); // a move is a placement: it never opens the band
+      this.notePlacement(next.caret); // a move drops the pending edit carry
       this.state = next;
       this.updateCaret();
       this.repaintNamesAround(caret); // name paint follows the caret surgically
       this.refreshFencePaint(); // fence paint follows the caret surgically too
       this.refreshFenceHover(); // the hover wash heals the same surgical wipe
+      this.refreshSuggestions(); // navigating INTO a unit-named symbol offers it
       this.onCaretChange?.(next.caret);
       this.onStateChange?.(this.state);
     } else {

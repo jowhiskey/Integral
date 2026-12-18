@@ -375,7 +375,10 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         msup.appendChild(slotChild(path, 'exp', pow.exp));
         // Like the sub's msub: the pow's class (delegated from its base —
         // unit/variable/wash) goes on the WHOLE <msup> — one continuous
-        // wash behind base+exponent, never a per-glyph pair.
+        // wash behind base+exponent, never a per-glyph pair. A UNIT base
+        // delegates only where the exponent names a unit (`mm²`, `mm³`); any
+        // other exponent classifies the pow as null and the base label paints
+        // itself (`mm⁴`, `mm^x`).
         classed(msup, node, path);
         return own(path, [msup], msup);
       }

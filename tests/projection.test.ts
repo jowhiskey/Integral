@@ -194,6 +194,28 @@ describe('powered units: one unit in mathjs, one structure in the tree', () => {
     expect(value.equals(parse('50 mm^2').evaluate({}))).toBe(true);
   });
 
+  it('only surface and volume fold: 2 and 3 are one unit value, any other exponent stays a power', () => {
+    // The fold is not "any literal exponent" — mm^4 is not a unit anyone
+    // writes. A fold projects as ONE constant node; anything else as a pow.
+    const powered = (exponent: number): NodeJson => ({
+      type: 'pow',
+      base: expr({ type: 'unit', unit: 'mm' }),
+      exp: num(exponent),
+    });
+    for (const [exponent, folds] of [[2, true], [3, true], [4, false], [1, false], [-2, false]] as const) {
+      expect(fromJSON({ v: 2, root: powered(exponent) })!.toMathNode().type).toBe(
+        folds ? 'ConstantNode' : 'OperatorNode',
+      );
+    }
+    // Same value either way for the exponents that do name a unit.
+    const cube = fromJSON({ v: 2, root: powered(3) })!.toMathNode().evaluate({}) as Unit;
+    expect(String(cube)).toBe('mm^3');
+    // …and mm^4 keeps its unit: the power runs over the unit VALUE.
+    const fourth = fromJSON({ v: 2, root: powered(4) })!.toMathNode().evaluate({}) as Unit;
+    expect(fourth.isUnit).toBe(true);
+    expect(String(fourth)).toBe('mm^4');
+  });
+
   it('a unit label projects to a unit VALUE — a scope variable of the same name cannot shadow it', () => {
     // The bug the value carrier closes: mathjs resolves an unresolved symbol
     // through the unit tables, so `2 mm` with `mm = 50` in scope read 100.

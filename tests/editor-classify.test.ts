@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { fromJSON } from '../src/ast/index.js';
-import { buildClassifier, buildJsonClassifier, CONSTANT_CLASS, UNDEFINED_CLASS, UNIT_CLASS, VARIABLE_CLASS, WASHED_CLASS, variableNameOfJson } from '../src/editor/classify.js';
+import { buildClassifier, buildJsonClassifier, CLASSIFY_CSS, CONSTANT_CLASS, UNDEFINED_CLASS, UNIT_CLASS, VARIABLE_CLASS, WASHED_CLASS, variableNameOfJson } from '../src/editor/classify.js';
 import { EditorController, ensureCaretStyles } from '../src/editor/controller.js';
 import { buildMathML, pathKey } from '../src/editor/mathml-dom.js';
 import { shape, stubRects } from './editor-support.js';
@@ -85,6 +85,36 @@ describe('buildClassifier + buildMathML: glyph classes (attributes only)', () =>
       classify: buildClassifier({ contextual: NAMES }),
     });
     expect(plain.elementByPath.get(pathKey([]))!.getAttribute('class')).toBeNull();
+  });
+
+  it('owner ruling 2026-12-18 (msup): only a unit EXPONENT (², ³) paints the whole msup — mm⁴ and mm^x backfill the label alone', () => {
+    const pow = (base: unknown, exp: unknown) => ({ v: 2, root: { type: 'pow', base, exp } }) as const;
+    const mm = { type: 'unit', unit: 'mm' } as const;
+    const cls = (env: { v: number; root: unknown }, p: (number | string)[]) => {
+      const r = buildMathML(fromJSON(env as never), document, { classify: buildClassifier({ contextual: NAMES }) });
+      return r.elementByPath.get(pathKey(p))!.getAttribute('class');
+    };
+    // ² and ³ ARE the unit: one glyph group, exponent included.
+    expect(cls(pow(mm, { type: 'num', value: 2 }), [])).toBe(UNIT_CLASS);
+    expect(cls(pow(mm, { type: 'num', value: 3 }), [])).toBe(UNIT_CLASS);
+    // Any other exponent is an ordinary power: the label paints, the msup does not.
+    for (const exp of [{ type: 'num', value: 4 }, { type: 'sym', name: 'x' }]) {
+      expect(cls(pow(mm, exp), [])).toBeNull();
+      expect(cls(pow(mm, exp), ['base'])).toBe(UNIT_CLASS);
+      expect(cls(pow(mm, exp), ['exp'])).not.toBe(UNIT_CLASS);
+    }
+  });
+
+  it('a DEFINED unit-named sym is a VARIABLE (pow base included); an undefined one still paints as a unit', () => {
+    const powered = { v: 2, root: { type: 'pow', base: { type: 'sym', name: 'mm' }, exp: { type: 'num', value: 2 } } } as const;
+    const withName = buildMathML(fromJSON(powered as never), document, { classify: buildClassifier({ contextual: { names: ['mm'] } }) });
+    expect(withName.elementByPath.get(pathKey([]))!.getAttribute('class')).toBe(VARIABLE_CLASS);
+    const undefinedName = buildMathML(fromJSON(powered as never), document, { classify: buildClassifier({ contextual: NAMES }) });
+    expect(undefinedName.elementByPath.get(pathKey([]))!.getAttribute('class')).toBe(UNIT_CLASS);
+  });
+
+  it('the unit class carries weight 600 (colour alone does not separate a unit from a variable)', () => {
+    expect(CLASSIFY_CSS).toMatch(new RegExp(`\\.${UNIT_CLASS} \\{[^}]*font-weight: 600`));
   });
 
   it('no classifier → no class attributes anywhere (the pre-seam render)', () => {

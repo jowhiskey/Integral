@@ -25,6 +25,124 @@ function make(envelope: unknown): { controller: EditorController; container: HTM
   return { controller, container };
 }
 
+function press(container: HTMLElement, key: string, opts: { ctrl?: boolean } = {}): void {
+  container.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ctrlKey: !!opts.ctrl }));
+}
+
+describe('suggestion band: two triggers, two offers (owner ruling 2026-12-18)', () => {
+
+  const unit = (u: string) => ({ type: 'unit', unit: u }) as const;
+  const assign = (lhs: unknown, rhs: unknown) => ({ type: 'assign', lhs, rhs }) as const;
+  const bandText = (container: HTMLElement): string => container.querySelector('.integral-suggest-band')?.textContent ?? '';
+  const boxRows = (container: HTMLElement): number => container.querySelectorAll('.integral-suggest-box .integral-suggest-entry').length;
+
+  it('CARET ENTRY into an existing unit-named symbol offers the direct conversion ONLY — no list, no mutation, even with sibling candidates (mm next to mmol)', () => {
+    const { controller, container } = make({ v: 2, root: expr(sym('mm')) });
+    container.focus();
+    expect(controller.getRendered()!.math.querySelector('.integral-suggest-band')).toBeDefined();
+    controller.placeCaret({ kind: 'token', path: [0], index: 1 });
+    expect(controller.suggestionOpen()).toBe(true);
+    expect(controller.suggestionBoxOpen()).toBe(false); // one direct offer, never the picker
+    expect(bandText(container)).toContain('mm');
+    expect(boxRows(container)).toBe(0);
+    // entering NEVER mutates: the symbol stays a symbol until a confirm
+    expect(controller.getEnvelope().root).toEqual(expr(sym('mm')));
+    expect(controller.getState().log.length).toBe(0);
+  });
+
+  it('Tab on the entry offer converts in ONE op; undo restores the symbol', () => {
+    const { controller, container } = make({ v: 2, root: expr(sym('mm')) });
+    container.focus();
+    controller.placeCaret({ kind: 'token', path: [0], index: 2 });
+    press(container, 'Tab');
+    expect(controller.getEnvelope().root).toEqual(expr(unit('mm')));
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 2 });
+    expect(controller.getState().log.length).toBe(1);
+    expect(controller.suggestionOpen()).toBe(false);
+    press(container, 'z', { ctrl: true });
+    expect(controller.getEnvelope().root).toEqual(expr(sym('mm')));
+  });
+
+  it('TYPING is the list path: the same two letters open the band with several matches, Tab opens the box (no confirm)', () => {
+    const { controller, container } = make({ v: 2, root: null });
+    container.focus();
+    press(container, 'm');
+    expect(controller.suggestionOpen()).toBe(false); // below MIN_PREFIX
+    press(container, 'm');
+    expect(controller.suggestionOpen()).toBe(true);
+    expect(controller.suggestionBoxOpen()).toBe(false);
+    expect(boxRows(container)).toBe(0);
+    press(container, 'Tab');
+    expect(controller.suggestionBoxOpen()).toBe(true);
+    expect(boxRows(container)).toBeGreaterThan(1);
+    expect(controller.getEnvelope().root).toEqual(expr(sym('mm'))); // still unconverted
+  });
+
+  it('exempt: a DEFINED unit-named symbol, an assignment LHS, and a prefix-only name (no exact unit) never offer on entry', () => {
+    const defined = make({ v: 2, root: expr(sym('mm')) });
+    defined.container.focus();
+    defined.controller.setContextual({ names: ['mm'] });
+    defined.controller.placeCaret({ kind: 'token', path: [0], index: 1 });
+    expect(defined.controller.suggestionOpen()).toBe(false);
+    const lhs = make({ v: 2, root: assign(sym('mm'), num(5)) });
+    lhs.container.focus();
+    lhs.controller.placeCaret({ kind: 'token', path: ['lhs'], index: 1 });
+    expect(lhs.controller.suggestionOpen()).toBe(false); // a definition is never a reference
+    const prefixOnly = make({ v: 2, root: expr(sym('met')) }); // `meter` starts with it; no unit IS `met`
+    prefixOnly.container.focus();
+    prefixOnly.controller.placeCaret({ kind: 'token', path: [0], index: 2 });
+    expect(prefixOnly.controller.suggestionOpen()).toBe(false);
+  });
+
+  it('the MOUNT seed is not an entry: a document seeded on a unit-named symbol opens nothing', () => {
+    const { controller, container } = make({ v: 2, root: expr(sym('mm')) });
+    container.focus();
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 2 });
+    expect(controller.suggestionOpen()).toBe(false);
+    const reseeded = make({ v: 2, root: expr(sym('a')) });
+    reseeded.container.focus();
+    reseeded.controller.reset({ v: 2, root: expr(sym('mm')) });
+    expect(reseeded.controller.suggestionOpen()).toBe(false);
+  });
+
+  it('an already-unit token offers nothing on entry (nothing to convert)', () => {
+    const { controller, container } = make({ v: 2, root: expr(unit('mm')) });
+    container.focus();
+    controller.placeCaret({ kind: 'token', path: [0], index: 1 });
+    expect(controller.suggestionOpen()).toBe(false);
+  });
+
+  it('navigating INTO the symbol opens the offer (the arrow path, not only a placement)', () => {
+    const { controller, container } = make({ v: 2, root: expr(sym('mm'), glyph('+'), num(5)) });
+    container.focus();
+    controller.placeCaret({ kind: 'token', path: [2], index: 1 });
+    expect(controller.suggestionOpen()).toBe(false);
+    press(container, 'ArrowLeft'); // out of the number's start…
+    press(container, 'ArrowLeft'); // …across the + into mm's end
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 2 });
+    expect(controller.suggestionOpen()).toBe(true);
+  });
+
+  it('Esc closes the offer for that station; leaving and returning re-opens it, and a fresh edit re-arms it', () => {
+    const { controller, container } = make({ v: 2, root: expr(sym('mm'), glyph('+'), num(5)) });
+    container.focus();
+    controller.placeCaret({ kind: 'token', path: [0], index: 2 });
+    expect(controller.suggestionOpen()).toBe(true);
+    press(container, 'Escape');
+    expect(controller.suggestionOpen()).toBe(false);
+    controller.placeCaret({ kind: 'row', path: [], index: 1 }); // leave the token
+    expect(controller.suggestionOpen()).toBe(false);
+    controller.placeCaret({ kind: 'token', path: [0], index: 2 }); // come back
+    expect(controller.suggestionOpen()).toBe(true); // never burned
+    press(container, 'Escape');
+    expect(controller.suggestionOpen()).toBe(false);
+    press(container, 'x'); // 'mmx' — a fresh text edit
+    press(container, 'Backspace'); // back to 'mm'
+    expect(controller.suggestionOpen()).toBe(true); // the edit re-armed the station
+    expect(controller.getEnvelope().root).toEqual(expr(sym('mm'), glyph('+'), num(5)));
+  });
+});
+
 describe('EditorController: full rebuild per tree change', () => {
 
   it('caret-only placement does not rebuild the MathML and never logs', () => {

@@ -214,6 +214,35 @@ export function candidatesFor(
   return unique;
 }
 
+/** The DIRECT conversion a caret ENTERING an existing unit-named symbol offers
+ *  (owner ruling 2026-12-18): the unit whose own vocabulary name is exactly
+ *  the symbol's text — ONE candidate, no list, even when sibling candidates
+ *  share the prefix (`mm` next to `mmol` still offers `mm` alone). Null when
+ *  no unit carries that exact name (a prefix-only match has no unambiguous
+ *  conversion — typing is the path to the list), when the name is a defined
+ *  variable (a defined name is a variable everywhere), and for the
+ *  digit-suffixed names units never offer. The offer never touches the tree;
+ *  the insert happens only on a confirm. */
+export function directUnitConversion(
+  text: string,
+  vocabulary: StaticVocabulary = defaultStaticVocabulary,
+  contextual?: ContextualVocabulary,
+): Suggestion | null {
+  if (!vocabulary.units.includes(text)) return null;
+  if (/\d$/u.test(text)) return null; // the m2/m3 convention is never a unit
+  if ((contextual?.names ?? []).includes(text)) return null;
+  const group = unitGroups(vocabulary.units).get(text);
+  if (group === undefined) return null;
+  return {
+    kind: 'unit',
+    // The offer names the unit it WILL INSERT (the group's canonical symbol),
+    // not the group's long name — the band reads "Tab for mm" on the symbol.
+    label: group.canonical,
+    node: { type: 'unit', unit: group.canonical },
+    caret: { at: 'token-end' },
+  };
+}
+
 /** The live suggestion-UI state the painters render. */
 export interface SuggestUIState {
   readonly prefix: string;

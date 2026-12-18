@@ -48,8 +48,9 @@ const unitConstant = (unit: string): MathJsNode =>
 
 /** The unit name a slot node names as a BARE unit — the node itself, or a
  *  one-cell expr holding it (structure slots hold exprs). Null otherwise: a
- *  valued quantity, a structure and a multi-cell row are no unit base. */
-function bareUnitName(node: MathNode | null): string | null {
+ *  valued quantity, a structure and a multi-cell row are no unit base. The
+ *  classifier reads it too, so a unit power paints by the same test it folds. */
+export function bareUnitName(node: MathNode | null): string | null {
   if (node === null) return null;
   if (node.type === 'expr') {
     const cells = (node as ExprNode).cells;
@@ -62,21 +63,25 @@ function bareUnitName(node: MathNode | null): string | null {
   return null;
 }
 
-/** A plain decimal literal's text (the only exponent shape a unit power can
- *  fold into one unit string), or null for any other number. */
-const DECIMAL_LITERAL = /^-?\d+(?:\.\d+)?$/;
+/** The exponents that name ONE unit: surface (²) and volume (³) tie a length
+ *  straight into the units built on it — `mm^2`, `mm^3`. Every other exponent
+ *  is an ordinary power over the unit VALUE: `mm^4` is not a unit anyone
+ *  writes, and a variable exponent (`mm^x`) keeps a unit's exponent drivable
+ *  by a variable. */
+const UNIT_POWERS = new Set(['2', '3']);
 
-/** The literal number a slot node is, as its unit-power text, or null: a
- *  number, or a one-cell expr around one (structure slots hold exprs). */
-function literalExponent(node: MathNode | null): string | null {
+/** The exponent a unit power folds on — '2' or '3', else null. A plain number
+ *  only, or a one-cell expr around one (structure slots hold exprs); any other
+ *  number or shape is null, so it stays a power over the unit value. */
+export function unitPowerExponent(node: MathNode | null): string | null {
   if (node === null) return null;
   if (node.type === 'expr') {
     const cells = (node as ExprNode).cells;
-    return cells.length === 1 ? literalExponent(cells[0]) : null;
+    return cells.length === 1 ? unitPowerExponent(cells[0]) : null;
   }
   if (node.type !== 'num') return null;
   const text = String((node as NumberNode).value);
-  return DECIMAL_LITERAL.test(text) ? text : null;
+  return UNIT_POWERS.has(text) ? text : null;
 }
 
 // ——— MathML Core rendering (visual-first: display, not evaluation) ———
@@ -301,13 +306,13 @@ export class PowerNode extends MathNode {
   toMathNode(): MathJsNode {
     if (this.base === null || this.exp === null) throw incomplete('power slot is empty');
     // A power over a BARE UNIT is one unit in mathjs and one node in the tree:
-    // a literal exponent folds the label into a single unit value (`mm^2` →
-    // Unit(null,'mm^2'), which mathjs itself reports equal to
-    // pow(Unit(null,'mm'),2)). Any other exponent — a variable above all —
+    // a unit exponent (2, surface or 3, volume) folds the label into a single
+    // unit value (`mm^2` → Unit(null,'mm^2'), which mathjs itself reports equal
+    // to pow(Unit(null,'mm'),2)). Any other exponent — a variable above all —
     // stays a power over the unit VALUE, so a unit's exponent can be driven by
     // a variable by design.
     const unit = bareUnitName(this.base);
-    const exp = literalExponent(this.exp);
+    const exp = unitPowerExponent(this.exp);
     if (unit !== null && exp !== null) return unitConstant(`${unit}^${exp}`);
     return new MathOperatorNode('^', 'pow', [this.base.toMathNode(), this.exp.toMathNode()]);
   }

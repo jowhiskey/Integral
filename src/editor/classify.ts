@@ -7,7 +7,15 @@
 // untouched.
 
 import type { NodeJson } from '../ast/json.js';
-import { MathNode, PowerNode, SubscriptNode, SymbolNode, UnitNode } from '../ast/nodes.js';
+import {
+  bareUnitName,
+  MathNode,
+  PowerNode,
+  SubscriptNode,
+  SymbolNode,
+  UnitNode,
+  unitPowerExponent,
+} from '../ast/nodes.js';
 import { defaultStaticVocabulary, type ContextualVocabulary, type StaticVocabulary } from '../ast/vocabulary.js';
 import type { Path } from '../engine/caret.js';
 
@@ -65,10 +73,11 @@ export type NodeClassifier = (node: MathNode, path: Path) => string | null;
  * alike — the cross-highlight wash covers both).
  * A sub's class lands on the whole <msub> element (buildMathML stamps the
  * node's own element for subs), so the wash is one continuous background
- * behind base+script — never a per-glyph pair. The same holds for a pow: its
- * class lands on the whole <msup> element, delegated from the base (a unit
- * base → UNIT_CLASS, a variable base → the variable class/wash) — mm² tints
- * as one glyph group, exponent included.
+ * behind base+script — never a per-glyph pair. A pow delegates its base's
+ * class to the whole <msup> element (a variable base → the variable class/wash)
+ * — but a UNIT base only when the exponent names a unit too: `mm²` and `mm³`
+ * tint as one glyph group, while `mm⁴` or `mm^x` backfill the label alone and
+ * the exponent paints as itself (owner ruling 2026-12-18).
  * `paintNames: false` (a live editor) suppresses the name-based classes
  * (variable/undefined/wash) — names paint on blur/settle, when the resting
  * render takes over. `activePath` (the caret's path key) suppresses the name
@@ -114,6 +123,15 @@ export function buildClassifier(ctx: ClassifyContext): NodeClassifier {
     if (paint) return undefinedClass(name);
     return null;
   };
+  /** The unit name a pow's base names — a unit node (bare, or one-cell expr
+   *  around one) or an UNDEFINED unit-named sym — else null (a defined name is
+   *  a variable everywhere, a pow over one included). The pow paints as one
+   *  glyph group only when the exponent names a unit too (the same 2/3 test
+   *  the projection folds on). */
+  const unitBaseName = (node: MathNode | null): string | null => {
+    if (node instanceof SymbolNode) return units.has(node.name) && !names.has(node.name) ? node.name : null;
+    return bareUnitName(node);
+  };
   const classifyNode = (node: MathNode, path: Path): string | null => {
     if (node instanceof SymbolNode) return classifyName(node.name, path);
     if (node instanceof UnitNode) return UNIT_CLASS;
@@ -125,7 +143,16 @@ export function buildClassifier(ctx: ClassifyContext): NodeClassifier {
     // continuous wash behind base+exponent, like the msub). The pow's own
     // path drives the suppression: a caret in the exponent suppresses
     // the base's name paint too (the msup is one glyph group).
-    if (node instanceof PowerNode) return node.base === null ? null : classifyNode(node.base, path);
+    if (node instanceof PowerNode) {
+      if (unitBaseName(node.base) !== null) {
+        // A powered unit backfills as ONE glyph group only where the exponent
+        // names a unit — surface (²) and volume (³). Any other exponent is an
+        // ordinary power: the label alone carries the unit class and the
+        // exponent paints as itself (`mm^x`: only `mm` backfills).
+        return unitPowerExponent(node.exp) === null ? null : UNIT_CLASS;
+      }
+      return node.base === null ? null : classifyNode(node.base, path);
+    }
     return classifyNode(node, path);
   };
 }
@@ -170,12 +197,13 @@ export function variableNameOfJson(node: NodeJson | null): string | null {
 /** The classifier stylesheet (injected with the caret styles). Colors come from
  *  the host's CSS custom properties with Integral's fallbacks inlined. The
  *  wash + the glyph-local hover share the tint; units get a local hover tint
- *  only (no wash — units never cross-highlight). Undefined variables are
- *  danger-red and wash with the danger tint. */
+ *  only (no wash — units never cross-highlight) and carry their identity in
+ *  weight as well as colour (600 — a unit label is a unit at a glance).
+ *  Undefined variables are danger-red and wash with the danger tint. */
 export const CLASSIFY_CSS = `
 .${VARIABLE_CLASS} { color: ${cssVar('variable-text')}; }
 .${VARIABLE_CLASS}:hover, .${VARIABLE_CLASS}.${WASHED_CLASS} { background: ${cssVar('variable-tint')}; border-radius: 2px; }
-.${UNIT_CLASS} { color: ${cssVar('unit-text')}; }
+.${UNIT_CLASS} { color: ${cssVar('unit-text')}; font-weight: 600; }
 .${UNIT_CLASS}:hover { background: ${cssVar('unit-tint')}; border-radius: 2px; }
 .${CONSTANT_CLASS} { color: ${cssVar('constant-text')}; }
 .${UNDEFINED_CLASS} { color: ${cssVar('danger-text')}; }
