@@ -849,6 +849,13 @@ function rowSeam(env: Envelope, rowPath: Path, index: number, station: Caret, ct
   // At the row start a cell-hosted expr defers to the parent row's seam at
   // its cell; a root/slot expr falls through to the shared region-start rules.
   if (row.type === 'expr') {
+    // A glyph cell left of the seam is a plain cell: BS takes the character
+    // left of the caret — the glyph — and the neighbours bond into whatever
+    // seam their own gate gives, the caret at that seam (never on the right
+    // operand's start, which is the pixel the glyph already occupied).
+    if (index > 0 && args[index - 1] !== null && args[index - 1]!.type === 'glyph') {
+      return exprCellDeath(env, { at: 'cell', path: rowPath, index: index - 1 }, 'glyph', ctx.functions);
+    }
     if (index > 0) return tail(env, [...rowPath, index - 1], station, ctx);
     const ref = refOfPath(rowPath);
     if (ref.at === 'cell') return rowSeam(env, ref.path, ref.index, station, ctx);
@@ -911,6 +918,12 @@ function stationLeftOf(env: Envelope, caret: Caret, ctx: BsCtx): BackspaceDecisi
       // BS at the rhs start (a token's offset 0 landing here) is the `=`
       // glyph zone — the glyph rule fires.
       return assignGlyphDelete(env, ref.path, ctx.functions);
+    }
+    if (parent.type === 'unit' && ref.slot === 'value') {
+      // A unit's value starts flush at the unit's own left edge: BS there is the
+      // row seam's rule (the binding glyph / the gap), never a dead key.
+      const unitRef = refOfPath(ref.path);
+      if (unitRef.at === 'cell') return rowSeam(env, unitRef.path, unitRef.index, caret, ctx);
     }
     if (parent.type === 'pow' && ref.slot === 'base') {
       // The base token's offset-0 edge (this function is only reached at a

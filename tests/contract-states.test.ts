@@ -210,12 +210,15 @@ describe('expr juxtaposition: legal pairs render glyph-less and evaluate; illega
     expect(asStruct.toMathNode().evaluate(scope)).toBe(2.5);
   });
 
-  it('structure-before-X is a LEGAL pair in v2 (span/fn/unit/frac are structures): evaluates, no marker', () => {
+  it('a fenced/fenceless structure before X is a LEGAL pair; a UNIT before X seams', () => {
     const fnFirst = fromJSON(env(expr(fnJson('sqrt', [num(4)]), sym('x'))))!;
     expect(isEvaluable(fnFirst)).toBe(true);
     expect(fnFirst.toMathNode().evaluate({ x: 3 })).toBe(6);
     expect(mathOf(expr(fnJson('sin', [num(1)]), sym('x')))).not.toContain('integral-seam');
-    expect(mathOf(expr(unit(num(5), 'mm'), sym('x')))).not.toContain('integral-seam');
+    // A quantity never multiplies what follows it implicitly: `5 mm x` is a
+    // wide red seam and refuses evaluation.
+    expect(mathOf(expr(unit(num(5), 'mm'), sym('x')))).toContain('integral-seam');
+    expect(isEvaluable(fromJSON(env(expr(unit(num(5), 'mm'), sym('x'))))!)).toBe(false);
     // number before a function call evaluates; number before a UNIT cell refuses
     // at the parse (a unit cell stringifies inline as `5 mm`, and `2 5 mm` does not parse)
     const beforeFn = fromJSON(env(expr(num(2), fnJson('sqrt', [num(4)]))))!;

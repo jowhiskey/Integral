@@ -489,13 +489,16 @@ export class GlyphNode extends MathNode {
 }
 
 /** The operand-unit kinds of the pairwise seam gate: num; sym (sym + sub —
- *  both project to one flat symbol); structure (frac/pow/root/fn/unit and
- *  any other non-leaf cell); span (a paren span, atomic). */
-export type ExprOperandKind = 'num' | 'sym' | 'structure' | 'span';
+ *  both project to one flat symbol); unit (a value/label quantity token, which
+ *  never juxtaposes from the left — `10 kohm 100 nF` is a wide red seam);
+ *  structure (frac/pow/root/fn and any other non-leaf cell); span (a paren
+ *  span, atomic). */
+export type ExprOperandKind = 'num' | 'sym' | 'unit' | 'structure' | 'span';
 
 /** The pairwise seam rule over operand units: a juxtaposed pair is legal iff
  *  the left unit is a number, a paren span, or a structure cell AND the right
- *  unit is not a number. Fences never seam. */
+ *  unit is not a number. Fences never seam. A UNIT on the left is never legal:
+ *  a quantity cannot implicitly multiply what follows it. */
 export function exprSeamLegal(left: ExprOperandKind, right: ExprOperandKind): boolean {
   return (left === 'num' || left === 'span' || left === 'structure') && right !== 'num';
 }
@@ -507,6 +510,8 @@ function exprCellUnitKind(cell: MathNode): ExprOperandKind | null {
     case 'sym':
     case 'sub':
       return 'sym';
+    case 'unit':
+      return 'unit';
     case 'glyph':
       return null;
     default:

@@ -66,11 +66,13 @@ function isGlyphJson(value: unknown, glyph?: string): boolean {
 export type ExprUnitTokenJson = ExprUnitToken;
 
 /** The operand-unit kind of a non-glyph raw cell (mirrors nodes.ts
- *  exprCellUnitKind: num; sym + sub; every other node is a structure cell). */
+ *  exprCellUnitKind: num; sym + sub; unit; every other node is a structure
+ *  cell). */
 function exprCellKindJson(cell: unknown): ExprOperandKind {
   const t = (cell as { type?: unknown }).type;
   if (t === 'num') return 'num';
   if (t === 'sym' || t === 'sub') return 'sym';
+  if (t === 'unit') return 'unit';
   return 'structure';
 }
 
