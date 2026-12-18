@@ -220,6 +220,16 @@ function pairSeamGap(env: Envelope, caret: Caret): { readonly rowPath: Path; rea
     const row = nodeAt(env, caret.path);
     if (row === null || row.type !== 'expr') return null;
     const args = rowArgs(row);
+    // The midway paint belongs to the EDGE-TWIN family: the gap and both
+    // cells' content ends are one spot, so all of them paint at the midpoint
+    // and at the left cell's height. A flush structure's content end is a
+    // station of its own INSIDE its box (a sub's script, a power's exponent
+    // column), so the gap beside it is not that family — borrowing the midway
+    // painted it one pixel from the content end at the box's full height (a
+    // jitter, not a move). Left to the seam rules below, it anchors at the
+    // separator glyph on its right, at the glyph's own height.
+    const left = args[caret.index - 1];
+    if (left !== null && left !== undefined && (left.type === 'sub' || left.type === 'pow')) return null;
     if (
       caret.index > 0 && caret.index < args.length &&
       args[caret.index - 1] !== null && args[caret.index] !== null &&

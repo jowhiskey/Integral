@@ -406,6 +406,16 @@ function textLikeEnd(node: NodeJson): boolean {
  *  the text-like tokens: its label is its right end. */
 const claimsGap = (node: NodeJson): boolean => textLikeEnd(node) || node.type === 'unit';
 
+/** True iff the node's own drawn edge IS its content's edge on that side, so
+ *  the row gap beside it is the same visual spot (a station there paints
+ *  twice). Left: a token's own entry, a flush structure's content start.
+ *  Right: a token's in-token end, a unit's label — but NOT a sub: its script
+ *  ends inside its own element, on the script line, so the gap beside it is a
+ *  distinct spot (the operand boundary the delete/highlight rules fire from,
+ *  and the state the walk must be able to rest on). */
+const startsAtOwnEdge = (node: NodeJson): boolean => claimsGap(node) || leftEdgeIsContentStart(node);
+const endsAtOwnEdge = (node: NodeJson): boolean => claimsGap(node) && node.type !== 'sub';
+
 /** Entering a slot whose content is a flankable container rests at the
  *  container's slot-boundary flank first when that flank is a distinct visual
  *  spot (the pre-/post-fence spots are rested at in each walk direction; the
@@ -450,9 +460,10 @@ function bareHeadSeam(path: Path): Caret | null {
 
 /** True iff the node is a fenceless 2D structure: its rendered extent is
  *  wider than its content, so the seam in front of it is a distinct spot from
- *  the content a dive would reach (the station `OA-visual-trumps` owes). */
+ *  the content a dive would reach (the station `OA-visual-trumps` owes). A
+ *  sub joins them: its script ends inside the box's own width. */
 const isFencelessStructure = (node: NodeJson): boolean =>
-  node.type === 'frac' || node.type === 'pow' || node.type === 'root';
+  node.type === 'frac' || node.type === 'pow' || node.type === 'root' || node.type === 'sub';
 
 /**
  * The station on the FAR side of the glyph cell at `index` of `rowPath`: a
@@ -488,17 +499,14 @@ function crossGlyph(env: Envelope, rowPath: Path, index: number, side: Side, reg
   if (prev < 0) return rowEndStation(env, rowPath, 'left', registry);
   const cell = args[prev];
   if (cell === null) return { kind: 'row', path: rowPath, index: prev };
-  // A fenced call left of the glyph is the mirror of the fenceless structure:
+  // A fenced call left of the glyph is the mirror of a fenceless structure:
   // its content end lives INSIDE the fence, so the gap before the glyph is a
-  // distinct station — the call's after-call gap — not the dive target.
-  if (isGlyphCell(cell) || cell.type === 'fn') return { kind: 'row', path: rowPath, index };
-  if (isFencelessStructure(cell)) {
-    // A flush structure's facing seam IS its own content end (one visual spot,
-    // one state): moving left out of the glyph continues into the content —
-    // a power's exponent, never a jump across the whole structure. A
-    // fraction/root spreads past its content, so the seam in front of it is a
-    // station of its own.
-    if (rightEdgeIsContentEnd(cell)) return enterFromSide(env, [...rowPath, prev], 'right', registry);
+  // distinct station — the call's after-call gap, not the dive target. The
+  // same holds for a fenceless structure: its content end is inside it, so the
+  // gap between the two is the operand boundary (the delete seat) — resting
+  // there is what makes the seam reachable at all, and the next inward press
+  // enters the content.
+  if (isGlyphCell(cell) || cell.type === 'fn' || isFencelessStructure(cell)) {
     return { kind: 'row', path: rowPath, index };
   }
   return cellFlank(env, [...rowPath, prev], 'right') ?? enterFromSide(env, [...rowPath, prev], 'right', registry);
@@ -845,15 +853,16 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
     // that gap, so it keeps the dive.
     const exited = args[step];
     const entered = args[next];
-    // A structure whose facing edge IS its own content's edge stands flush
-    // against this gap: that content edge paints exactly here, so the gap is
-    // not a second station on the same spot (either side of the gap counts).
+    // A cell whose own drawn edge IS the gap stands flush against it: that
+    // edge paints exactly here, so the gap is not a second station on the
+    // same spot (either side of the gap counts). A sub's script edge is NOT
+    // the gap's spot, so a gap beside a sub keeps its station.
     const gapLeft = dir === 'right' ? exited : entered;
     const gapRight = dir === 'right' ? entered : exited;
-    const flushGap =
-      (gapLeft !== null && rightEdgeIsContentEnd(gapLeft)) ||
-      (gapRight !== null && leftEdgeIsContentStart(gapRight));
-    if (!flushGap && exited !== null && !claimsGap(exited) && !claimsGap(entered)) {
+    const gapTwin =
+      (gapLeft !== null && endsAtOwnEdge(gapLeft)) ||
+      (gapRight !== null && startsAtOwnEdge(gapRight));
+    if (!gapTwin && exited !== null && entered !== null) {
       return { kind: 'row', path: ownerPath, index: dir === 'right' ? next : step };
     }
     // A glyph cell owns no station: with the gap's stations settled above, the

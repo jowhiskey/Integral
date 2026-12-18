@@ -448,8 +448,13 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
         caret = { kind: 'token', path: hit.path, index: tokenIndex(hit.fraction, tokenText(node).length) };
         break;
       }
-      if (node.type === 'glyph' && (node.glyph === '(' || node.glyph === ')')) {
-        // a paren glyph cell: the shared gaps flanking the glyph
+      if (node.type === 'glyph') {
+        // A glyph cell is one drawn character with no interior, so it owns no
+        // station of its own: its two shared gaps flanking it are the
+        // stations (the walk crosses the glyph and rests on either seam). A
+        // click leans to the gap on its clicked half — so a click in the void
+        // right of a formula ending in an operator lands on the formula's own
+        // end seam, not on the gap in front of the glyph.
         const last = hit.path.length > 0 ? hit.path[hit.path.length - 1] : null;
         caret =
           typeof last === 'number'
