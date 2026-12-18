@@ -50,6 +50,7 @@ import { scenario as glyphStationCloseParen } from './scn-glyph-station-close-pa
 import { scenario as powBaseInnerStation } from './scn-pow-base-inner-station.js';
 import { scenario as powEndSingleStation } from './scn-pow-end-single-station.js';
 import { scenario as structureKeyOperatorSeam } from './scn-structure-key-operator-seam.js';
+import { scenario as rowValuedUnitLabelDeath } from './scn-row-valued-unit-label-death.js';
 import { scenario as valuelessUnitNoValueSlot } from './scn-valueless-unit-no-value-slot.js';
 import { scenario as trailingOperator } from './scn-trailing-operator.js';
 
@@ -99,6 +100,7 @@ export const SCENARIOS: readonly Scenario[] = [
   glyphCrossSubFlank,
   powBaseInnerStation,
   powEndSingleStation,
+  rowValuedUnitLabelDeath,
   valuelessUnitNoValueSlot,
   glyphCellDeleteBondsUnits,
 ];

@@ -351,6 +351,39 @@ function flankIsTwin(cell: NodeJson, side: Side): boolean {
   return side === 'left' ? leftEdgeIsContentStart(cell) : rightEdgeIsContentEnd(cell);
 }
 
+/** The value/label seam of a unit is ONE station, whatever shape the value
+ *  has. For a TOKEN value the seam IS the label's offset 0 and the value's
+ *  own offsets keep their in-token rules; for a ROW value the row's LAST cell
+ *  carries the two seam-face stations: its last interior offset (→ the seam)
+ *  and its end offset (the seam's twin — the value's right edge, same pixel
+ *  and height as the seam a couple of pixels on, never a rest of its own:
+ *  the flagged double station after `1−5` inside a unit). Returns the unit's
+ *  path, its label length and which of the two the caret sits on; null for
+ *  every other caret. */
+function rowValueSeam(
+  env: Envelope,
+  caret: Caret,
+): { readonly unit: Path; readonly llen: number; readonly at: 'last' | 'end' } | null {
+  if (caret.kind !== 'token') return null;
+  const at = refOfPath(caret.path);
+  if (at.at !== 'cell') return null;
+  const owner = refOfPath(at.path);
+  if (owner.at !== 'slot' || owner.slot !== 'value') return null;
+  const unit = nodeAt(env, owner.path);
+  if (unit === null || unit.type !== 'unit') return null;
+  const row = nodeAt(env, at.path);
+  if (row === null || row.type !== 'expr') return null;
+  const cells = rowArgs(row);
+  const last = at.index === cells.length - 1 ? cells[at.index] : null;
+  // Only the value's LAST cell faces the seam: a cell end inside the row is
+  // an ordinary in-row station.
+  if (last === null || !isTokenNode(last)) return null;
+  const len = tokenText(last).length;
+  const side = caret.index === len ? 'end' : caret.index === len - 1 ? 'last' : null;
+  const llen = tokenText(unit).length;
+  return side !== null && llen > 0 ? { unit: owner.path, llen, at: side } : null;
+}
+
 /** The side station of the args cell at `cellPath`, when its boundary on
  *  `side` carries a visible separator (the mid-row glyph zone); null
  *  otherwise (the row border keeps its seam station). */
@@ -1178,6 +1211,13 @@ export function resolveMove(
             if (caret.index === len - 1) return { kind: 'token', path: ref.path, index: 0 };
           }
         }
+        // The same pair for a ROW-valued unit: the last cell's last interior
+        // offset rests ON the seam, its end offset steps past it to the label.
+        const rowSeam = rowValueSeam(env, caret);
+        if (rowSeam !== null && rowSeam.at === 'end') {
+          return { kind: 'token', path: rowSeam.unit, index: Math.min(1, rowSeam.llen) };
+        }
+        if (rowSeam !== null) return { kind: 'token', path: rowSeam.unit, index: 0 };
       }
       if (dir === 'left') {
         if (caret.index > 0) return { kind: 'token', path: caret.path, index: caret.index - 1 };
@@ -1196,7 +1236,12 @@ export function resolveMove(
           // slot draws nothing, so it is not a station — the walk continues out.
           if (value === null) return climb(env, caret.path, 'left', registry, caret);
           const into = bench(env, [...caret.path, 'value'], 'right', registry);
-          if (into !== null) return into;
+          if (into !== null) {
+            // A row value's END is that same seam twin: step to its last
+            // interior station instead of resting on the seam twice.
+            if (rowValueSeam(env, into)?.at === 'end') return resolveMove(env, into, 'left', registry) ?? into;
+            return into;
+          }
         }
         return climb(env, caret.path, 'left', registry, caret);
       }

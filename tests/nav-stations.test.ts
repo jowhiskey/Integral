@@ -143,3 +143,35 @@ describe('the vertical arrival station', () => {
     expect(resolveMove(e, tk(['num'], 1), 'down')).toEqual(rw(['den'], 2));
   });
 });
+
+// The value/label seam of a unit is ONE station whatever shape the value has:
+// a row value's own end is the seam's twin (the same pixel, the same height),
+// so the walk never rests on both — `1−5| m` then `1−5|m` was the flagged
+// double station (1.9 px apart, nothing but the label channel between them).
+describe('a row-valued unit keeps one value/label seam', () => {
+  const rowValue = () => env(expr(unit(expr(num(1), glyph('-'), num(5)), 'm')));
+
+  it('steps from the value’s last interior onto the seam, then the label', () => {
+    const e = rowValue();
+    expect(walk(e, tk([0, 'value', 2], 0), 'right', 4)).toEqual([
+      tk([0], 0), // the seam itself (the label's offset 0) — no value-end rest
+      tk([0], 1), // the label's end: the formula end, where the next press no-ops
+    ]);
+  });
+
+  it('and back: the seam steps into the value’s last interior, not its end', () => {
+    const e = rowValue();
+    expect(walk(e, tk([0], 0), 'left', 3)).toEqual([
+      tk([0, 'value', 2], 0), // the `5`'s left edge
+      tk([0, 'value', 0], 1), // crossing the `−`: the `1`'s right edge
+      tk([0, 'value', 0], 0), // the formula start
+    ]);
+  });
+
+  it('a value-end caret (a typing artifact) still steps past the seam', () => {
+    // the seam's twin is a legal caret — the typer leaves the value's end
+    // behind — but the walk never makes it a second rest.
+    const e = rowValue();
+    expect(walk(e, tk([0, 'value', 2], 1), 'right', 2)).toEqual([tk([0], 1)]);
+  });
+});

@@ -89,6 +89,43 @@ describe('a shrunk label run reverts to the flat pair', () => {
   });
 });
 
+// The same refusal, one shape further out: a unit whose VALUE is an expr row.
+// Emptying its label promotes that row, and the plain placement asked for an
+// expr cell inside an expr row — contract-illegal, so the key died silently
+// and the value could only be deleted cell by cell until the label had a
+// single token in front of it (flagged 2026-12-18: `5m` → ←← → `1-` → the
+// label's end could not be deleted at all). The promoted row splices into the
+// row the unit sat in, exactly like the pair reversion.
+describe('a row-valued unit promotes its row as cells', () => {
+  const rowValue = unit(expr(num(1), glyph('-'), num(5)), 'm');
+
+  it('at the label’s end, splicing the value into the row it sat in', () => {
+    const root = expr(rowValue);
+    const at = tk([0], 1);
+    const state = applied(root, at, decideBackspace(env(root), at).ops);
+    expect(envelopeOf(state).root).toEqual(expr(num(1), glyph('-'), num(5)));
+    expect(state.caret).toEqual(rw([], 3)); // the seam the dead label faced
+  });
+
+  it('and in the middle of a longer row, the neighbours stay put', () => {
+    const root = asg(expr(sym('q')), expr(num(2), glyph('*'), rowValue, glyph('+'), num(7)));
+    const at = tk(['rhs', 2], 1);
+    const state = applied(root, at, decideBackspace(env(root), at).ops);
+    expect(envelopeOf(state).root).toEqual(
+      asg(expr(sym('q')), expr(num(2), glyph('*'), num(1), glyph('-'), num(5), glyph('+'), num(7))),
+    );
+    expect(state.caret).toEqual(rw(['rhs'], 5));
+  });
+
+  it('in a fixed slot the row IS the node (no splice needed)', () => {
+    const root = frac(rowValue, num(2));
+    const at = tk(['num'], 1);
+    const state = applied(root, at, decideBackspace(env(root), at).ops);
+    expect(envelopeOf(state).root).toEqual(frac(expr(num(1), glyph('-'), num(5)), num(2)));
+    expect(state.caret).toEqual(tk(['num', 2], 1)); // the promoted row's end, as for a token value
+  });
+});
+
 describe('the mirrors revert the same way', () => {
   const root = asg(expr(sym('U')), expr(kohm));
 
@@ -141,6 +178,10 @@ describe('every station around a unit yields a legal tree', () => {
     ['between two operands', asg(expr(sym('U')), expr(num(2), kohm, num(3)))],
     ['as a fraction numerator', frac(kohm, num(2))],
     ['as a function argument', fn('sin', kohm)],
+    // a row-valued unit: its label's end promotes the whole row (the cells
+    // splice — an expr may never land as a cell inside an expr)
+    ['a row value at the root', unit(expr(num(1), glyph('-'), num(5)), 'kohm')],
+    ['a row value in a row', asg(expr(sym('U')), expr(unit(expr(num(1), glyph('-'), num(5)), 'kohm')))],
   ];
 
   /** The stations a unit owns or neighbours: the row seams on both sides, the

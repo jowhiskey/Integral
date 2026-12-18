@@ -271,7 +271,10 @@ function d5Gate(
  *  an empty label is not a stable deletion state (the reversion with an empty
  *  run has no symbol half left). The value promotes bare at the unit's
  *  position, the caret at the splice side facing the dead label (right of the
- *  value); a valueless unit dies whole. One op. */
+ *  value); a valueless unit dies whole. One op. A value that is itself an expr
+ *  row splices in as the enclosing row's own CELLS (`unit{1−5, m}` + BS →
+ *  `1−5`): an expr never becomes a cell inside an expr, and the nested shape
+ *  the plain placement asked for was a contract refusal — a silent dead key. */
 function unitStrip(env: Envelope, path: Path, functions: ReadonlySet<string>): BackspaceDecision {
   const ref = refOfPath(path);
   const value = (nodeAt(env, path) as { value: NodeJson | null }).value;
@@ -280,6 +283,8 @@ function unitStrip(env: Envelope, path: Path, functions: ReadonlySet<string>): B
     // left neighbor keeps dangling).
     return outrightDeath(env, path, 'unwrap', functions);
   }
+  const spliced = ref.at === 'cell' ? splicePromote(env, ref, value, 'right') : null;
+  if (spliced !== null) return { kind: 'unwrap', ops: spliced.ops, caret: spliced.caret };
   const after = withRefSet(env, ref, value);
   const to = spliceStation(after, ref, 'right'); // the label stood right of the value
   return { kind: 'unwrap', ops: [{ op: 'place', node: value, at: replacePosOfRef(ref), to }], caret: to };
@@ -299,7 +304,9 @@ const unitRetype = (value: NodeJson | null, run: string, units: ReadonlySet<stri
  *  rejects it), so inside an expr row the pair SPLICES into the row at the
  *  unit's index and the caret addresses the run's cell where it now sits; at a
  *  root, a slot or an args cell the pair node IS the replacement (the run's
- *  cell is index 1 there). A valueless unit reverts to the bare run. One op. */
+ *  cell is the last one there). A ROW-valued unit contributes its own cells —
+ *  the pair is a flat adjacency row, never a row nested in the pair. A
+ *  valueless unit reverts to the bare run. One op. */
 function unitRevert(
   env: Envelope,
   ref: Ref,
@@ -311,16 +318,18 @@ function unitRevert(
     const to: Caret = { kind: 'token', path: pathOfRef(ref), index };
     return { ops: [{ op: 'place', node: symOf(run), at: replacePosOfRef(ref), to }], caret: to };
   }
+  const valueCells = sideCells(value);
+  const runCell = valueCells.length;
   const row = ref.at === 'cell' ? nodeAt(env, ref.path) : null;
   if (ref.at === 'cell' && row !== null && row.type === 'expr') {
     const cells = [...rowArgs(row)];
-    cells.splice(ref.index, 1, value, symOf(run)); // adjacency is the juxtaposition
-    const to: Caret = { kind: 'token', path: [...ref.path, ref.index + 1], index };
+    cells.splice(ref.index, 1, ...valueCells, symOf(run)); // adjacency is the juxtaposition
+    const to: Caret = { kind: 'token', path: [...ref.path, ref.index + runCell], index };
     const node = { type: 'expr', cells } as NodeJson;
     return { ops: [{ op: 'place', node, at: replacePosOfRef(refOfPath(ref.path)), to }], caret: to };
   }
-  const to: Caret = { kind: 'token', path: [...pathOfRef(ref), 1], index };
-  const pair = { type: 'expr', cells: [value, symOf(run)] } as NodeJson;
+  const to: Caret = { kind: 'token', path: [...pathOfRef(ref), runCell], index };
+  const pair = { type: 'expr', cells: [...valueCells, symOf(run)] } as NodeJson;
   return { ops: [{ op: 'place', node: pair, at: replacePosOfRef(ref), to }], caret: to };
 }
 
@@ -1054,15 +1063,39 @@ function slotStation(env: Envelope, caret: Extract<Caret, { kind: 'slot' }>, fun
   }
 }
 
-/** The cells a surviving slot content contributes when the structure it sat in
+/** The cells a surviving content contributes when the structure it sat in
  *  stood as a CELL of an expr row. Null when the plain node placement is the
- *  legal shape already (a non-expr sibling, an fn argument cell — an args row
+ *  legal shape already (a non-expr content, an fn argument cell — an args row
  *  holds exprs as arguments — or a root/slot ref). */
-function promoteCells(env: Envelope, ref: Extract<Ref, { at: 'cell' }>, sibling: NodeJson): (NodeJson | null)[] | null {
-  if (sibling.type !== 'expr') return null;
+function promoteCells(env: Envelope, ref: Extract<Ref, { at: 'cell' }>, content: NodeJson): (NodeJson | null)[] | null {
+  if (content.type !== 'expr') return null;
   const row = nodeAt(env, ref.path);
   if (row === null || row.type !== 'expr') return null;
-  return rowArgs(sibling);
+  return rowArgs(content);
+}
+
+/** The promotion as the enclosing row's own CELLS — one place op rebuilding
+ *  the row: the cells left of the dead structure, the promoted content, the
+ *  cells right of it; the caret lands at the splice seam on the `facing` side
+ *  of the promoted cells. Null when the plain node placement is the legal
+ *  shape already: an expr never becomes a cell inside an expr, and the
+ *  refusal of that nested shape is the silent death of the key (flagged
+ *  2026-12-17; the row-valued unit label hit the same hole on 2026-12-18). */
+function splicePromote(
+  env: Envelope,
+  ref: Extract<Ref, { at: 'cell' }>,
+  content: NodeJson,
+  facing: 'left' | 'right',
+): { readonly ops: readonly Op[]; readonly caret: Caret } | null {
+  const promoted = promoteCells(env, ref, content);
+  if (promoted === null) return null;
+  const cells = rowArgs(nodeAt(env, ref.path) as NodeJson);
+  const newCells = [...cells.slice(0, ref.index), ...promoted, ...cells.slice(ref.index + 1)];
+  const to: Caret = { kind: 'row', path: ref.path, index: ref.index + (facing === 'left' ? 0 : promoted.length) };
+  return {
+    ops: [{ op: 'place', node: { type: 'expr', cells: newCells } as NodeJson, at: replacePosOfRef(refOfPath(ref.path)), to }],
+    caret: to,
+  };
 }
 
 /** BS at a □ slot of a fenceless structure — the structure dies and the
@@ -1085,19 +1118,8 @@ function unwrap(env: Envelope, parentPath: Path, parent: NodeJson, station: Care
     return outrightDeath(env, parentPath, 'unwrap', functions);
   }
   const facing = SLOT_PROMOTE_SIDE[slot] ?? 'left'; // the DELETED slot's side
-  const promoted = ref.at === 'cell' ? promoteCells(env, ref, sibling) : null;
-  if (ref.at === 'cell' && promoted !== null) {
-    // One place op rebuilds the row: the cells left of the structure, the
-    // promoted content, the cells right of it.
-    const cells = rowArgs(nodeAt(env, ref.path) as NodeJson);
-    const newCells = [...cells.slice(0, ref.index), ...promoted, ...cells.slice(ref.index + 1)];
-    const to: Caret = { kind: 'row', path: ref.path, index: ref.index + (facing === 'left' ? 0 : promoted.length) };
-    return {
-      kind: 'unwrap',
-      ops: [{ op: 'place', node: { type: 'expr', cells: newCells } as NodeJson, at: replacePosOfRef(refOfPath(ref.path)), to }],
-      caret: to,
-    };
-  }
+  const spliced = ref.at === 'cell' ? splicePromote(env, ref, sibling, facing) : null;
+  if (spliced !== null) return { kind: 'unwrap', ops: spliced.ops, caret: spliced.caret };
   const after = withRefSet(env, ref, sibling);
   const to = spliceStation(after, ref, facing);
   return { kind: 'unwrap', ops: [{ op: 'place', node: sibling, at: replacePosOfRef(ref), to }], caret: to };
