@@ -299,12 +299,18 @@ function loneRootBorder(node: NodeJson, dir: Side): Caret | null {
     : null;
 }
 
-/** True iff the args row draws a separator at the boundary on `side` of
- *  cell `i` (fn commas; the row borders have none). */
+/** True iff the row draws a separator at the boundary on `side` of cell `i`:
+ *  an fn's commas (the row borders carry none), or — on a flat expr row — a
+ *  glyph cell standing on that side (the glyphs ARE the separators there). */
 function hasSeparatorAt(row: NodeJson, i: number, side: Side): boolean {
-  if (row.type !== 'fn') return false;
   const args = rowArgs(row);
-  return side === 'left' ? i > 0 && i < args.length : i >= 0 && i < args.length - 1;
+  if (row.type === 'fn') {
+    return side === 'left' ? i > 0 && i < args.length : i >= 0 && i < args.length - 1;
+  }
+  if (row.type !== 'expr') return false;
+  const j = side === 'left' ? i - 1 : i + 1;
+  const next = j >= 0 && j < args.length ? args[j] : null;
+  return next !== null && isGlyphCell(next);
 }
 
 /** A pow cell's LEFT flank with a bare-token base paints exactly at the
@@ -440,7 +446,12 @@ function crossGlyph(env: Envelope, rowPath: Path, index: number, side: Side, reg
     const next = index + 1;
     if (next >= args.length) return rowEndStation(env, rowPath, 'right', registry);
     const cell = args[next];
-    if (cell === null || isGlyphCell(cell) || isFencelessStructure(cell)) {
+    if (cell === null || isGlyphCell(cell)) return { kind: 'row', path: rowPath, index: next };
+    if (isFencelessStructure(cell)) {
+      // A power whose base is a bare token starts flush at the pow's own left
+      // edge, so its base's offset 0 IS this seam (one visual spot, one state):
+      // the entry continues into the base instead of resting on the twin.
+      if (powLeftFlankIsTwin(cell)) return enterFromSide(env, [...rowPath, next], 'left', registry);
       return { kind: 'row', path: rowPath, index: next };
     }
     return cellFlank(env, [...rowPath, next], 'left') ?? enterFromSide(env, [...rowPath, next], 'left', registry);
@@ -452,7 +463,13 @@ function crossGlyph(env: Envelope, rowPath: Path, index: number, side: Side, reg
   // A fenced call left of the glyph is the mirror of the fenceless structure:
   // its content end lives INSIDE the fence, so the gap before the glyph is a
   // distinct station — the call's after-call gap — not the dive target.
-  if (isGlyphCell(cell) || isFencelessStructure(cell) || cell.type === 'fn') return { kind: 'row', path: rowPath, index };
+  if (isGlyphCell(cell) || cell.type === 'fn') return { kind: 'row', path: rowPath, index };
+  if (isFencelessStructure(cell)) {
+    // the same twin on the way back out: the seam in front of a bare-token-base
+    // power is its base's offset 0
+    if (powLeftFlankIsTwin(cell)) return enterFromSide(env, [...rowPath, prev], 'left', registry);
+    return { kind: 'row', path: rowPath, index };
+  }
   return cellFlank(env, [...rowPath, prev], 'right') ?? enterFromSide(env, [...rowPath, prev], 'right', registry);
 }
 
@@ -789,8 +806,18 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
     // that gap, so it keeps the dive.
     const exited = args[step];
     const entered = args[next];
-    if (exited !== null && !claimsGap(exited) && !claimsGap(entered)) {
+    // A power whose base is a bare token stands flush against this gap: its
+    // base's offset 0 paints exactly here, so the gap is not a second station.
+    const frontCell = dir === 'right' ? entered : exited;
+    const flushStructure = frontCell !== null && powLeftFlankIsTwin(frontCell);
+    if (!flushStructure && exited !== null && !claimsGap(exited) && !claimsGap(entered)) {
       return { kind: 'row', path: ownerPath, index: dir === 'right' ? next : step };
+    }
+    // A glyph cell owns no station: with the gap's stations settled above, the
+    // walk crosses the character to the far seam instead of resting on it.
+    if (entered !== null && isGlyphCell(entered)) {
+      const crossed = crossGlyph(env, ownerPath, next, dir === 'right' ? 'left' : 'right', registry);
+      if (crossed !== null) return crossed;
     }
     // Crossing the separator glyph INTO a whole container cell rests at its
     // flank — the station directly against the structure's edge (typing
@@ -892,6 +919,11 @@ function rowStep(
   if (dir === 'right') {
     if (caret.index >= args.length) return climb(env, caret.path, dir, registry, caret);
     if (args[caret.index] !== null) {
+      const cell = args[caret.index] as NodeJson;
+      if (isGlyphCell(cell)) {
+        const crossed = crossGlyph(env, caret.path, caret.index, 'left', registry);
+        if (crossed !== null) return crossed;
+      }
       return bench(env, [...caret.path, caret.index], 'left', registry);
     }
     // The caret sits IN the empty cell at its index: moving right leaves
@@ -925,6 +957,11 @@ function rowStep(
   // the bare-head crossing is checked BEFORE the flank, which in an args row
   // would otherwise claim that pixel.
   if (isBareHead(args[prev] as NodeJson)) return { kind: 'row', path: caret.path, index: prev };
+  // A glyph left of the seam owns no station either: cross it to the far seam.
+  if (isGlyphCell(args[prev] as NodeJson)) {
+    const crossed = crossGlyph(env, caret.path, prev, 'right', registry);
+    if (crossed !== null) return crossed;
+  }
   const flankR = cellFlank(env, [...caret.path, prev], 'right');
   if (flankR !== null) return flankR;
   if (caret.path.length > 0 && caret.index >= args.length && isFlankable(args[prev] as NodeJson)) {
@@ -966,6 +1003,12 @@ export function resolveMove(
         }
         if (dir === 'right') return bench(env, caret.path, 'left', registry);
         return caret.path.length === 0 ? null : climb(env, caret.path, 'left', registry, caret);
+      }
+      if ((dir === 'left' || dir === 'right') && isGlyphCell(node)) {
+        const ref = refOfPath(caret.path);
+        if (ref.at === 'cell') {
+          return rowStep(env, { kind: 'row', path: ref.path, index: ref.index }, dir, registry);
+        }
       }
       const profile = profileFor(registry, node);
       if (dir === 'left' || dir === 'right') {
@@ -1085,7 +1128,9 @@ export function resolveMove(
             const vlen = tokenText(value).length;
             return { kind: 'token', path: [...caret.path, 'value'], index: Math.max(vlen - 1, 0) };
           }
-          if (value === null) return { kind: 'slot', path: caret.path, slot: 'value' };
+          // A valueless unit renders the bare label (no □): its empty value
+          // slot draws nothing, so it is not a station — the walk continues out.
+          if (value === null) return climb(env, caret.path, 'left', registry, caret);
           const into = bench(env, [...caret.path, 'value'], 'right', registry);
           if (into !== null) return into;
         }
