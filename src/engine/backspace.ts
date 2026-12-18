@@ -206,13 +206,15 @@ const dfltUnits = (): ReadonlySet<string> => new Set(defaultStaticVocabulary.uni
 
 const dfltFunctions = (): ReadonlySet<string> => new Set(defaultStaticVocabulary.functions);
 
-/** The geometric side a fixed slot occupies on its structure. The splice
- *  caret's facing follows the DELETED slot's side, not declaration order — a
- *  root's index is drawn LEFT of the radicand, so the index-□ promotes the
- *  radicand with the caret in front of it. */
-const SLOT_SIDE: Readonly<Partial<Record<SlotName, 'left' | 'right'>>> = {
+/** The side of the promoted content the caret lands on after a □-slot unwrap:
+ *  the side the DELETED slot faces, not declaration order — a root's index is
+ *  drawn LEFT of the radicand, so the index-□ promotes the radicand with the
+ *  caret in front of it. The denominator is the exception: its □ promotes the
+ *  numerator with the caret IN FRONT (`x = Test/□` + BS → `x = |Test`), because
+ *  the content that comes up out of the structure is what the next key edits. */
+const SLOT_PROMOTE_SIDE: Readonly<Partial<Record<SlotName, 'left' | 'right'>>> = {
   num: 'left',
-  den: 'right',
+  den: 'left',
   base: 'left',
   exp: 'right',
   radicand: 'right',
@@ -1041,10 +1043,23 @@ function slotStation(env: Envelope, caret: Extract<Caret, { kind: 'slot' }>, fun
   }
 }
 
+/** The cells a surviving slot content contributes when the structure it sat in
+ *  stood as a CELL of an expr row. Null when the plain node placement is the
+ *  legal shape already (a non-expr sibling, an fn argument cell — an args row
+ *  holds exprs as arguments — or a root/slot ref). */
+function promoteCells(env: Envelope, ref: Extract<Ref, { at: 'cell' }>, sibling: NodeJson): (NodeJson | null)[] | null {
+  if (sibling.type !== 'expr') return null;
+  const row = nodeAt(env, ref.path);
+  if (row === null || row.type !== 'expr') return null;
+  return rowArgs(sibling);
+}
+
 /** BS at a □ slot of a fenceless structure — the structure dies and the
- *  surviving sibling splices inline at its position, caret at the deleted
- *  slot's side of the promoted content; an empty sibling means outright
- *  death. */
+ *  surviving sibling splices inline at its position, caret on the side the
+ *  deleted slot faces; an empty sibling means outright death. Content that is
+ *  itself an expr row splices in as the enclosing row's own CELLS: an expr
+ *  never becomes a cell inside an expr, and the refusal of that nested shape
+ *  was the flagged silent death of the key. */
 function unwrap(env: Envelope, parentPath: Path, parent: NodeJson, station: Caret, functions: ReadonlySet<string>): BackspaceDecision {
   if (station.kind !== 'slot') return noopDecision(station);
   const slot = station.slot;
@@ -1058,7 +1073,20 @@ function unwrap(env: Envelope, parentPath: Path, parent: NodeJson, station: Care
     // at an args cell (x + sqrt(□) → x+, ONLY the root structure dies).
     return outrightDeath(env, parentPath, 'unwrap', functions);
   }
-  const facing = SLOT_SIDE[slot] ?? 'left'; // the DELETED slot's geometric side
+  const facing = SLOT_PROMOTE_SIDE[slot] ?? 'left'; // the DELETED slot's side
+  const promoted = ref.at === 'cell' ? promoteCells(env, ref, sibling) : null;
+  if (ref.at === 'cell' && promoted !== null) {
+    // One place op rebuilds the row: the cells left of the structure, the
+    // promoted content, the cells right of it.
+    const cells = rowArgs(nodeAt(env, ref.path) as NodeJson);
+    const newCells = [...cells.slice(0, ref.index), ...promoted, ...cells.slice(ref.index + 1)];
+    const to: Caret = { kind: 'row', path: ref.path, index: ref.index + (facing === 'left' ? 0 : promoted.length) };
+    return {
+      kind: 'unwrap',
+      ops: [{ op: 'place', node: { type: 'expr', cells: newCells } as NodeJson, at: replacePosOfRef(refOfPath(ref.path)), to }],
+      caret: to,
+    };
+  }
   const after = withRefSet(env, ref, sibling);
   const to = spliceStation(after, ref, facing);
   return { kind: 'unwrap', ops: [{ op: 'place', node: sibling, at: replacePosOfRef(ref), to }], caret: to };

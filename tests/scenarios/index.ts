@@ -6,6 +6,7 @@
 // frozen into a pinned scenario.
 import type { Scenario } from '../scenario.js';
 import { scenario as assignFromRow } from './scn-assign-from-row.js';
+import { scenario as denSlotUnwrapPromotes } from './scn-den-slot-unwrap-promotes.js';
 import { scenario as functionAfterCallGap } from './scn-function-after-call-gap.js';
 import { scenario as functionCloseFencesAtCaret } from './scn-function-close-fences-at-caret.js';
 import { scenario as functionCloseFencesCommas } from './scn-function-close-fences-commas.js';
@@ -87,4 +88,5 @@ export const SCENARIOS: readonly Scenario[] = [
   glyphBeforeStructure,
   glyphBorderExit,
   structureKeyOperatorSeam,
+  denSlotUnwrapPromotes,
 ];
