@@ -27,7 +27,7 @@ describe('node classes', () => {
       [new RootNode(new NumberNode(16)), { type: 'root', index: null }],
       [new RootNode(new NumberNode(16), new NumberNode(3)), { type: 'root' }],
       [new SubscriptNode('x', 'max'), { type: 'sub', base: 'x', sub: 'max' }],
-      [new UnitNode(new NumberNode(50), 'mm'), { type: 'unit', unit: 'mm' }],
+      [new UnitNode('mm'), { type: 'unit', unit: 'mm' }],
       [new AssignNode(new SymbolNode('x'), new NumberNode(5)), { type: 'assign' }],
     ];
     for (const [node, expected] of nodes) {
@@ -42,7 +42,6 @@ describe('node classes', () => {
     expect(new FractionNode(null, null).num).toBeNull();
     expect(new PowerNode(new NumberNode(2), null).exp).toBeNull();
     expect(new RootNode(null).radicand).toBeNull();
-    expect(new UnitNode(null, 'mm').value).toBeNull();
     expect(new AssignNode(null, null).lhs).toBeNull();
   });
 

@@ -24,7 +24,8 @@ const ENV = {
   root: expr(
     { type: 'sym', name: 'x' },
     glyph('+'),
-    { type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm' },
+    { type: 'num', value: 5 },
+    { type: 'unit', unit: 'mm' },
     glyph('+'),
     { type: 'sym', name: 'pi' },
     glyph('+'),
@@ -32,7 +33,7 @@ const ENV = {
     glyph('+'),
     { type: 'sub', base: 'x', sub: 'max' },
     glyph('+'),
-    { type: 'pow', base: { type: 'unit', value: null, unit: 'mm' }, exp: { type: 'num', value: 2 } },
+    { type: 'pow', base: { type: 'unit', unit: 'mm' }, exp: { type: 'num', value: 2 } },
     glyph('+'),
     { type: 'pow', base: { type: 'sym', name: 'x' }, exp: { type: 'num', value: 2 } },
   ),
@@ -57,28 +58,28 @@ describe('buildClassifier + buildMathML: glyph classes (attributes only)', () =>
   it('paintNames:false (a live editor): name paint is off — no variable/undefined/wash on syms or subs; unit-named syms and units still paint', () => {
     const r = buildMathML(fromJSON(ENV), document, { classify: buildClassifier({ contextual: NAMES, washed: 'x', paintNames: false }) });
     expect(r.elementByPath.get(pathKey([0]))!.getAttribute('class')).toBeNull(); // x: no variable paint mid-typing
-    expect(r.elementByPath.get(pathKey([6]))!.getAttribute('class')).toBeNull(); // y: no undefined paint mid-typing
-    expect(r.elementByPath.get(pathKey([8]))!.getAttribute('class')).toBeNull(); // x_max sub: none
-    expect(r.elementByPath.get(pathKey([2]))!.getAttribute('class')).toBe(UNIT_CLASS); // unit node still paints
-    expect(r.elementByPath.get(pathKey([10]))!.getAttribute('class')).toBe(UNIT_CLASS); // pow(unit) still paints
+    expect(r.elementByPath.get(pathKey([7]))!.getAttribute('class')).toBeNull(); // y: no undefined paint mid-typing
+    expect(r.elementByPath.get(pathKey([9]))!.getAttribute('class')).toBeNull(); // x_max sub: none
+    expect(r.elementByPath.get(pathKey([3]))!.getAttribute('class')).toBe(UNIT_CLASS); // unit label still paints
+    expect(r.elementByPath.get(pathKey([11]))!.getAttribute('class')).toBe(UNIT_CLASS); // pow(unit) still paints
     const powSym = buildMathML(fromJSON({ v: 2, root: { type: 'pow', base: { type: 'sym', name: 'mm' }, exp: { type: 'num', value: 2 } } }), document, {
       classify: buildClassifier({ paintNames: false }),
     });
     expect(powSym.elementByPath.get(pathKey([]))!.getAttribute('class')).toBe(UNIT_CLASS); // pow of a unit-named sym paints even live
     // constants still paint; functions stay plain
-    expect(r.elementByPath.get(pathKey([4]))!.getAttribute('class')).toBe(CONSTANT_CLASS);
+    expect(r.elementByPath.get(pathKey([5]))!.getAttribute('class')).toBe(CONSTANT_CLASS);
     const fn = buildMathML(fromJSON({ v: 2, root: { type: 'sym', name: 'sin' } }), document, { classify: buildClassifier({}) });
     expect(fn.elementByPath.get(pathKey([]))!.getAttribute('class')).toBeNull();
   });
 
   it('owner ruling 2026-12-12 (msup): a pow carries its base class on the WHOLE <msup> — pow(unit) → unit class, pow(variable) → variable/wash; the exponent glyph carries none', () => {
     const r = build();
-    expect(r.elementByPath.get(pathKey([10]))!.tagName.toLowerCase()).toBe('msup');
-    expect(r.elementByPath.get(pathKey([10]))!.getAttribute('class')).toBe(UNIT_CLASS);
-    expect(r.elementByPath.get(pathKey([10, 'exp']))!.getAttribute('class')).toBeNull();
-    expect(r.elementByPath.get(pathKey([12]))!.getAttribute('class')).toBe(VARIABLE_CLASS);
+    expect(r.elementByPath.get(pathKey([11]))!.tagName.toLowerCase()).toBe('msup');
+    expect(r.elementByPath.get(pathKey([11]))!.getAttribute('class')).toBe(UNIT_CLASS);
+    expect(r.elementByPath.get(pathKey([11, 'exp']))!.getAttribute('class')).toBeNull();
+    expect(r.elementByPath.get(pathKey([13]))!.getAttribute('class')).toBe(VARIABLE_CLASS);
     const rw = build('x');
-    expect(rw.elementByPath.get(pathKey([12]))!.getAttribute('class')).toBe(`${VARIABLE_CLASS} ${WASHED_CLASS}`);
+    expect(rw.elementByPath.get(pathKey([13]))!.getAttribute('class')).toBe(`${VARIABLE_CLASS} ${WASHED_CLASS}`);
     // a pow of a non-classifying base (num) gets no class
     const plain = buildMathML(fromJSON({ v: 2, root: { type: 'pow', base: { type: 'num', value: 2 }, exp: { type: 'num', value: 3 } } }), document, {
       classify: buildClassifier({ contextual: NAMES }),
@@ -96,9 +97,9 @@ describe('buildClassifier + buildMathML: glyph classes (attributes only)', () =>
     expect(variableNameOfJson({ type: 'sym', name: 'x' })).toBe('x');
     expect(variableNameOfJson({ type: 'sub', base: 'x', sub: 'max' })).toBe('x_max');
     expect(variableNameOfJson({ type: 'pow', base: { type: 'sym', name: 'x' }, exp: { type: 'num', value: 2 } })).toBe('x');
-    expect(variableNameOfJson({ type: 'pow', base: { type: 'unit', value: null, unit: 'mm' }, exp: { type: 'num', value: 2 } })).toBeNull();
+    expect(variableNameOfJson({ type: 'pow', base: { type: 'unit', unit: 'mm' }, exp: { type: 'num', value: 2 } })).toBeNull();
     expect(variableNameOfJson({ type: 'num', value: 5 })).toBeNull();
-    expect(variableNameOfJson({ type: 'unit', value: null, unit: 'mm' })).toBeNull();
+    expect(variableNameOfJson({ type: 'unit', unit: 'mm' })).toBeNull();
     expect(variableNameOfJson(null)).toBeNull();
   });
 });

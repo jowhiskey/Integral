@@ -143,7 +143,7 @@ export function buildJsonClassifier(ctx: ClassifyContext): (node: NodeJson, path
       case 'sub':
         return new SubscriptNode(node.base, node.sub);
       case 'unit':
-        return new UnitNode(null, node.unit);
+        return new UnitNode(node.unit);
       case 'pow':
         return new PowerNode(node.base === null ? null : lift(node.base), node.exp === null ? null : lift(node.exp));
       default:

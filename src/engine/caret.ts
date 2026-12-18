@@ -12,7 +12,7 @@
 import { numText, type Envelope, type NodeJson } from '../ast/json.js';
 
 /** Fixed-arity child slots by their JSON field name. */
-export type SlotName = 'num' | 'den' | 'base' | 'exp' | 'radicand' | 'index' | 'value' | 'lhs' | 'rhs';
+export type SlotName = 'num' | 'den' | 'base' | 'exp' | 'radicand' | 'index' | 'lhs' | 'rhs';
 
 /** One step down the tree: an args-row index (number) or a slot name (string). */
 export type Step = number | SlotName;
@@ -30,7 +30,8 @@ const SLOTS: Readonly<Record<NodeJson['type'], readonly SlotName[]>> = {
   pow: ['base', 'exp'],
   root: ['radicand', 'index'],
   sub: [],
-  unit: ['value'],
+  // a unit label is a leaf: its text is addressed in-token, it owns no slot
+  unit: [],
   // assign (the `=` key): lhs/rhs slots, each any single node or null
   assign: ['lhs', 'rhs'],
   // expr/glyph: an expr's cells are addressed by numeric steps (like an args
@@ -65,15 +66,15 @@ const SLOTS: Readonly<Record<NodeJson['type'], readonly SlotName[]>> = {
  *               offset `index` (0..len of the addressed text). Numbers and
  *               symbols glue/split at any caret offset; the trailing decimal
  *               dot of a `dot`-flagged number is part of the text. A unit's
- *               LABEL is letter-wise addressable exactly like a symbol name
- *               — attached units are granular. A `sub` node's two label
- *               strings are addressable one at a time: a token caret on a
- *               `sub` carries `label` choosing the string `index` addresses
- *               ('base' | 'sub' — additive field, present exactly for sub
- *               nodes; its absence addresses the plain token text of
- *               num/sym/unit). Function heads stay atomic.
+ *               label is letter-wise addressable exactly like a symbol name.
+ *               A `sub` node's two label strings are addressable one at a
+ *               time: a token caret on a `sub` carries `label` choosing the
+ *               string `index` addresses ('base' | 'sub' — additive field,
+ *               present exactly for sub nodes; its absence addresses the
+ *               plain token text of num/sym/unit). Function heads stay
+ *               atomic.
  * - `boundary` — pure additive flag (on every non-empty kind): armed by the
- *               Space key at a SLOT token edge (unit value, sub labels);
+ *               Space key at a SLOT token edge (sub labels);
  *               at root/row-cell edges and row seams the Space key splices
  *               the gap cell eagerly instead; the NEXT same-type input
  *               starts a new node instead of gluing; no visible mark, never
@@ -110,8 +111,7 @@ export function sameCaret(a: Caret, b: Caret): boolean {
  * The rendered text of a number or symbol token (what the editor shows and
  * what the in-token offset addresses). A number's text is the text it was
  * typed with (`50.0` stays `50.0`) plus an in-progress trailing decimal point
- * (`5.` has length 2) — see `numText`. A unit's text is its
- * LABEL string (attached units are granular — the label is addressed
+ * (`5.` has length 2) — see `numText`. A unit's text is its label (addressed
  * exactly like a symbol name). A `sub` node's text depends on which label a
  * specific caret carries — see `subLabelText`; plain `tokenText` does not
  * address sub. Everything else is not an in-token token (0).

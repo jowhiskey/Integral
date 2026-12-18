@@ -55,7 +55,9 @@ const glyph = (g: ExprGlyph): NodeJson => ({ type: 'glyph', glyph: g });
 const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
 const frac = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'frac', num: n, den: d });
 const rootN = (r: NodeJson | null): NodeJson => ({ type: 'root', radicand: r });
-const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
+/** A quantity row: the number cell beside the unit-label cell. */
+const unit = (value: NodeJson | null, u: string): NodeJson =>
+  value === null ? { type: 'unit', unit: u } : expr(value, { type: 'unit', unit: u });
 const asg = (lhs: NodeJson | null, rhs: NodeJson | null): NodeJson => ({ type: 'assign', lhs, rhs });
 const sub = (base: string, s: string): NodeJson => ({ type: 'sub', base, sub: s });
 

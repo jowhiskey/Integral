@@ -137,7 +137,7 @@ describe('a loaded number is not a trap', () => {
     { label: 'root number', root: num(0.02), path: [], text: '0.02' },
     { label: 'row cell', root: expr(num(2), glyph('+'), num(0.02)), path: [2], text: '0.02' },
     { label: 'lit in a row', root: expr(num(50, '50.0')), path: [0], text: '50.0' },
-    { label: 'unit value', root: expr(unit(num(4.7, '4.70'), 'kohm')), path: [0, 'value'], text: '4.70' },
+    { label: 'beside a unit label', root: expr(num(4.7, '4.70'), unit(null, 'kohm')), path: [0], text: '4.70' },
     { label: 'assign rhs', root: asg(expr(sym('U')), expr(num(10, '10.0'))), path: ['rhs', 0], text: '10.0' },
     { label: 'fraction slot', root: frac(num(1.5, '1.500'), num(2)), path: ['num'], text: '1.500' },
   ];

@@ -11,6 +11,7 @@ import {
   FunctionNode as MathFunctionNode,
   OperatorNode as MathOperatorNode,
   SymbolNode as MathSymbolNode,
+  Unit as MathUnit,
   parse as mathParse,
 } from 'mathjs';
 
@@ -23,6 +24,60 @@ export const NODE_TAGS = [
 export type NodeTag = (typeof NODE_TAGS)[number];
 
 const incomplete = (what: string): Error => new Error(`toMathNode: incomplete tree (${what})`);
+
+/**
+ * A valueless mathjs unit value — what a unit label projects to, and what a
+ * power over one folds to. `Unit`'s constructor types its value as a number,
+ * but null IS the valueless form mathjs itself builds for a bare unit name;
+ * the cast states exactly that. The value (never a symbol) is the carrier:
+ * a bare `SymbolNode('mm')` would be shadowed by a scope variable named `mm`,
+ * a unit VALUE is not.
+ */
+const valuelessUnit = (unit: string): MathUnit => new MathUnit(null as unknown as number, unit);
+
+/**
+ * A unit VALUE as a projection node. mathjs's `ConstantNode` typing does not
+ * list Unit among its value types (its own parser reaches a unit through a
+ * SymbolNode), but a Unit IS a constant value at runtime — it formats,
+ * multiplies, powers and compares like one. The cast states that one fact;
+ * the choice of a unit VALUE over a symbol is the whole point (a unit value
+ * cannot be shadowed by a scope variable, a `SymbolNode('mm')` can).
+ */
+const unitConstant = (unit: string): MathJsNode =>
+  new MathConstantNode(valuelessUnit(unit) as unknown as number);
+
+/** The unit name a slot node names as a BARE unit — the node itself, or a
+ *  one-cell expr holding it (structure slots hold exprs). Null otherwise: a
+ *  valued quantity, a structure and a multi-cell row are no unit base. */
+function bareUnitName(node: MathNode | null): string | null {
+  if (node === null) return null;
+  if (node.type === 'expr') {
+    const cells = (node as ExprNode).cells;
+    return cells.length === 1 ? bareUnitName(cells[0]) : null;
+  }
+  if (node.type === 'unit') {
+    const unit = (node as UnitNode).unit;
+    return unit === '' ? null : unit;
+  }
+  return null;
+}
+
+/** A plain decimal literal's text (the only exponent shape a unit power can
+ *  fold into one unit string), or null for any other number. */
+const DECIMAL_LITERAL = /^-?\d+(?:\.\d+)?$/;
+
+/** The literal number a slot node is, as its unit-power text, or null: a
+ *  number, or a one-cell expr around one (structure slots hold exprs). */
+function literalExponent(node: MathNode | null): string | null {
+  if (node === null) return null;
+  if (node.type === 'expr') {
+    const cells = (node as ExprNode).cells;
+    return cells.length === 1 ? literalExponent(cells[0]) : null;
+  }
+  if (node.type !== 'num') return null;
+  const text = String((node as NumberNode).value);
+  return DECIMAL_LITERAL.test(text) ? text : null;
+}
 
 // ——— MathML Core rendering (visual-first: display, not evaluation) ———
 //
@@ -50,17 +105,14 @@ const EMPTY_SLOT = '<mi>□</mi>';
 const SEAM_MARKER =
   '<mspace class="integral-seam" width="0.5em" height="0.75em" depth="0.2em" style="background:#c62828"/>';
 
-/** Thin space between a unit's value and its symbol (MathML Core mspace, ~0.167em). */
-const UNIT_SPACE = '<mspace width="0.1667em"/>';
-
 /** XML-escape text content — sym/fn names and unit strings are host-provided. */
 const escapeMathml = (text: string): string =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /**
  * True when the fragment is exactly one balanced top-level element: the math
- * wrapper stays bare in that case and gains an mrow otherwise (a UnitNode
- * renders value + mspace + unit symbol — loose siblings at the top level).
+ * wrapper stays bare in that case and gains an mrow otherwise (a flat row
+ * renders its cells as loose siblings at the top level).
  */
 function isSingleMathmlElement(fragment: string): boolean {
   let depth = 0;
@@ -111,9 +163,9 @@ export abstract class MathNode {
 
   /**
    * Render a child into a fixed-arity slot (<mfrac>, <msup>, <msqrt>, <mroot>):
-   * null = empty slot → visible placeholder. A multi-element fragment (a
-   * UnitNode renders value + mspace + unit label as loose siblings) is wrapped
-   * in a single mrow, so the slot always holds exactly one child element.
+   * null = empty slot → visible placeholder. A multi-element fragment (an expr
+   * row renders its cells as loose siblings) is wrapped in a single mrow, so
+   * the slot always holds exactly one child element.
    */
   protected slotMathml(child: MathNode | null): string {
     if (child === null) return EMPTY_SLOT;
@@ -248,6 +300,15 @@ export class PowerNode extends MathNode {
   }
   toMathNode(): MathJsNode {
     if (this.base === null || this.exp === null) throw incomplete('power slot is empty');
+    // A power over a BARE UNIT is one unit in mathjs and one node in the tree:
+    // a literal exponent folds the label into a single unit value (`mm^2` →
+    // Unit(null,'mm^2'), which mathjs itself reports equal to
+    // pow(Unit(null,'mm'),2)). Any other exponent — a variable above all —
+    // stays a power over the unit VALUE, so a unit's exponent can be driven by
+    // a variable by design.
+    const unit = bareUnitName(this.base);
+    const exp = literalExponent(this.exp);
+    if (unit !== null && exp !== null) return unitConstant(`${unit}^${exp}`);
     return new MathOperatorNode('^', 'pow', [this.base.toMathNode(), this.exp.toMathNode()]);
   }
   protected mathmlContent(): string {
@@ -358,36 +419,29 @@ export function assignLhsName(node: MathNode | null): string | null {
   return null;
 }
 
-/** `unit` is a mathjs unit syntax string (e.g. 'mm'). */
+/**
+ * A unit label: one unit NAME of the session vocabulary (e.g. 'mm'), a flat
+ * identifier. A power over a unit is a `pow` node — never part of the string —
+ * and the number a unit belongs to is the cell BESIDE it: a unit carries no
+ * value of its own, so it is closed under hovering, typing and re-labelling
+ * exactly like a symbol, and projects to one mathjs unit VALUE.
+ */
 export class UnitNode extends MathNode {
   readonly type = 'unit' as const;
-  constructor(readonly value: MathNode | null, readonly unit: string) {
+  constructor(readonly unit: string) {
     super();
   }
   toJSON(): NodeJson {
-    return { type: 'unit', value: jsonOrNull(this.value), unit: this.unit };
+    return { type: 'unit', unit: this.unit };
   }
   toMathNode(): MathJsNode {
-    if (this.value === null) throw incomplete('unit value is empty');
     if (this.unit === '') throw incomplete('unit name is empty');
-    // The unit-bearing construct: implicit multiply with a unit symbol
-    // evaluates to a mathjs Unit (identical to what math.parse produces for '50 mm').
-    return new MathOperatorNode('*', 'multiply', [this.value.toMathNode(), new MathSymbolNode(this.unit)], true);
+    return unitConstant(this.unit);
   }
   protected mathmlContent(): string {
-    // Engineering convention: the unit symbol is upright, separated from the
-    // value by a thin mspace (implicit multiply, no × glyph). An empty unit
-    // string is the incomplete state — empty upright mi, and no separator
-    // (nothing to separate). A NULL value renders the BARE label — no □
-    // placeholder (the valueless state carries it; a dangling unit
-    // declines evaluation).
-    if (this.unit === '') {
-      return `${this.value === null ? '' : this.childMathml(this.value)}<mi mathvariant="normal"></mi>`;
-    }
-    if (this.value === null) {
-      return `<mi mathvariant="normal">${escapeMathml(this.unit)}</mi>`;
-    }
-    return `${this.childMathml(this.value)}${UNIT_SPACE}<mi mathvariant="normal">${escapeMathml(this.unit)}</mi>`;
+    // Engineering convention: the unit symbol is upright. An empty unit
+    // string is the incomplete state — an empty upright mi.
+    return `<mi mathvariant="normal">${escapeMathml(this.unit)}</mi>`;
   }
 }
 
@@ -621,12 +675,13 @@ export function exprGatePasses(cells: readonly MathNode[]): boolean {
 /**
  * Stringify one cell into the mathjs source text of the enclosing expr:
  * num as the text it addresses (`5.` parses as 5, `50.0` as 50), sym name,
- * glyph token, sub via
- * its projected name (`x_max`), unit as
- * `50 mm` (a valueless unit as the bare unit name). Structure cells
- * (frac/pow/root/fn — and any hand-built non-leaf cell) stringify as a
- * parenthesized `_i<n>` placeholder and are recorded in `structureCells`; the
- * parens make the spliced subtree bind as one unit inside the parsed row.
+ * glyph token, sub via its projected name (`x_max`). Structure cells
+ * (frac/pow/root/fn, a unit label — and any hand-built non-leaf cell)
+ * stringify as a parenthesized `_i<n>` placeholder and are recorded in
+ * `structureCells`; the parens make the spliced subtree bind as one unit
+ * inside the parsed row. A unit label is a structure cell on purpose: spliced
+ * as a unit VALUE it juxtaposes like the quantity it is, while the bare name
+ * would read as a symbol and could be shadowed by a scope variable.
  */
 function exprCellString(cell: MathNode, structureCells: MathNode[]): string {
   switch (cell.type) {
@@ -644,11 +699,6 @@ function exprCellString(cell: MathNode, structureCells: MathNode[]): string {
       const sub = cell as SubscriptNode;
       if (sub.base === '' || sub.sub === '') throw incomplete('subscript label is empty');
       return sub.projectedName;
-    }
-    case 'unit': {
-      const unit = cell as UnitNode;
-      if (unit.unit === '') throw incomplete('unit name is empty');
-      return unit.value === null ? unit.unit : `${exprCellString(unit.value, structureCells)} ${unit.unit}`;
     }
     default: {
       const index = structureCells.length;

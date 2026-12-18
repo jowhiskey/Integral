@@ -80,7 +80,7 @@ describe('default units match what the expression parser actually resolves', () 
     expect(defaultStaticVocabulary.units).not.toContain(name);
     expect(defaultStaticVocabulary.functions).toContain(name);
     expect(() =>
-      fromJSON({ v: 2, root: { type: 'unit', value: { type: 'num', value: 5 }, unit: name } }),
+      fromJSON({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }, { type: 'unit', unit: name }] } }),
     ).toThrow(/not a unit in the vocabulary/);
   });
 
@@ -139,7 +139,7 @@ describe('default units match what the expression parser actually resolves', () 
     expect(defaultStaticVocabulary.units).toContain('mmH2O');
     expect(defaultStaticVocabulary.units).toContain('mm');
     // the fromJSON default gate follows the same list: a flat mm2 unit label is rejected
-    expect(() => fromJSON({ v: 2, root: { type: 'unit', value: { type: 'num', value: 5 }, unit: 'mm2' } })).toThrow(
+    expect(() => fromJSON({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }, { type: 'unit', unit: 'mm2' }] } })).toThrow(
       /not a unit in the vocabulary/,
     );
   });
@@ -185,13 +185,13 @@ describe('unit gate integrity (ported pins)', () => {
     ['constructor key', 'constructor'],
   ])('fromJSON rejects %s in the unit channel', (_label, unit) => {
     expect(() =>
-      fromJSON({ v: 2, root: { type: 'unit', value: { type: 'num', value: 5 }, unit } }),
+      fromJSON({ v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }, { type: 'unit', unit: unit }] } }),
     ).toThrow();
   });
 });
 
 describe('defineUnits — host compound units (units & exponents hardening, chunk 3, 2026-12-13)', () => {
-  const NM_ENV: Envelope = { v: 2, root: { type: 'unit', value: { type: 'num', value: 5 }, unit: 'Nm' } };
+  const NM_ENV: Envelope = { v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }, { type: 'unit', unit: 'Nm' }] } };
   const NM_VOCAB: StaticVocabulary = { constants: [], units: ['Nm', 'nm'], functions: [] };
 
   it('registers a compound unit on the evaluating mathjs instance: 5 Nm folds via toMathNode and evaluates equal to 5 N*m', () => {
@@ -213,7 +213,7 @@ describe('defineUnits — host compound units (units & exponents hardening, chun
   it('matching is case-sensitive, aligning with mathjs: Nm (torque) is not nm (nanometer), nM is no unit', () => {
     expect(Unit.isValuelessUnit('nm')).toBe(true); // stock nanometer — a distinct entry
     expect(Unit.isValuelessUnit('nM')).toBe(false);
-    const nmEnv: Envelope = { v: 2, root: { type: 'unit', value: { type: 'num', value: 5 }, unit: 'nm' } };
+    const nmEnv: Envelope = { v: 2, root: { type: 'expr', cells: [{ type: 'num', value: 5 }, { type: 'unit', unit: 'nm' }] } };
     const nmValue = fromJSON(nmEnv, NM_VOCAB)!.toMathNode().evaluate({}) as Unit;
     expect(nmValue.toNumber('m')).toBeCloseTo(5e-9, 12);
     const nmTokValue = fromJSON(NM_ENV, NM_VOCAB)!.toMathNode().evaluate({}) as Unit;

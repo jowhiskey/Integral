@@ -19,7 +19,9 @@ const expr = (...cells: unknown[]) => ({ type: 'expr', cells }) as const;
 const glyph = (g: string) => ({ type: 'glyph', glyph: g }) as const;
 const frac = (n: unknown, d: unknown) => ({ type: 'frac', num: n, den: d }) as const;
 const fn = (name: string, ...args: unknown[]) => ({ type: 'fn', name, args }) as const;
-const unit = (value: unknown, u: string) => ({ type: 'unit', value, unit: u }) as const;
+/** A quantity row: the number cell beside the unit-label cell. */
+const unit = (value: unknown, u: string) =>
+  (value === null ? { type: 'unit', unit: u } : expr(value, { type: 'unit', unit: u })) as const;
 const j = (x: unknown): string => JSON.stringify(x);
 const tok = (path: (number | string)[], index: number): Caret => ({ kind: 'token', path, index });
 const rowc = (path: (number | string)[], index: number): Caret => ({ kind: 'row', path, index });
@@ -166,16 +168,16 @@ describe('session 5 — U1: run closers + a plain typing-run undo/redo walk', ()
     expect(controller.getState().redo.length).toBe(0);
   });
 
-  it('the S-051 settle on a leaving key joins the open run (U1/U6): `50mm` + `+`', () => {
+  it('`50mm` + `+` types as two runs and a glyph — nothing converts on typing', () => {
     const { controller, container } = make({ v: 2, root: null });
     container.focus();
     for (const ch of ['5', '0', 'm', 'm']) press(container, ch);
     expect(controller.getState().log.length).toBe(2); // U1 pair-birth break: [50 run], [mm run]
     expect(controller.getState().log.map((e) => e.ops.length)).toEqual([2, 2]);
-    press(container, '+'); // settle collapses 50·mm → unit cell, joining the open mm run; + splices a glyph cell
+    press(container, '+'); // no leave-settle: the run stays a symbol; + splices a glyph cell
     expect(controller.getState().log.length).toBe(3);
-    expect(controller.getState().log.map((e) => e.ops.length)).toEqual([2, 3, 1]);
-    expect(j(controller.getEnvelope().root)).toBe(j(expr(unit(num(50), 'mm'), glyph('+'))));
+    expect(controller.getState().log.map((e) => e.ops.length)).toEqual([2, 2, 1]);
+    expect(j(controller.getEnvelope().root)).toBe(j(expr(num(50), sym('mm'), glyph('+'))));
   });
 
   it('U2 re-pin through the keyboard: one undo unwinds the `/` structure creation incl. the node-grab (S-083)', () => {

@@ -73,7 +73,7 @@ export function withRefSet(env: Envelope, ref: Ref, node: NodeJson | null): Enve
 
 export const symOf = (name: string): NodeJson => ({ type: 'sym', name }) as NodeJson;
 
-export const unitOf = (value: NodeJson | null, unit: string): NodeJson => ({ type: 'unit', value, unit }) as NodeJson;
+export const unitOf = (unit: string): NodeJson => ({ type: 'unit', unit }) as NodeJson;
 
 export const subOf = (base: string, sub: string): NodeJson => ({ type: 'sub', base, sub }) as NodeJson;
 

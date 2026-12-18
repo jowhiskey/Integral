@@ -10,6 +10,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   AST_LIMITS,
+  ExprNode,
   SubscriptNode,
   UnitNode,
   ValidationError,
@@ -28,7 +29,8 @@ const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
 
 const unitEnvelope = (unit: string) => ({
   v: 2 as const,
-  root: { type: 'unit', value: { type: 'num', value: 5 }, unit },
+  // A quantity is the row: the number cell, then the unit label cell.
+  root: { type: 'expr', cells: [num(5), { type: 'unit', unit }] },
 });
 
 describe('fromJSON rejects non-finite numbers (persistence-cycle contract)', () => {
@@ -124,9 +126,11 @@ describe('fromJSON pow-base rule (ruling 8: replaces the v1 operand hard rules)'
     expect(() => fromJSON({ v: 2, root })).toThrow(/a pow base must be a single node/);
   });
 
-  it('rejects a valued unit as a pow base (the value is a separate factor: 50mm^2 is 50·mm²)', () => {
-    const root = { type: 'pow', base: { type: 'unit', value: num(50), unit: 'mm' }, exp: num(2) };
-    expect(() => fromJSON({ v: 2, root })).toThrow(/valued unit/);
+  it('accepts a unit label as a pow base (a unit IS one operand unit)', () => {
+    // No valued-unit exception is needed any more: a unit carries no value, so
+    // `50 mm` + `^` reads 50·mm² by construction and the base is one operand.
+    const ast = fromJSON({ v: 2, root: { type: 'pow', base: { type: 'unit', unit: 'mm' }, exp: num(2) } });
+    expect(ast).not.toBeNull();
   });
 
   it('accepts a fully paren-wrapped multi-cell expr base and a single-cell expr base', () => {
@@ -216,8 +220,14 @@ describe('custom-vocabulary contract (format gate, no silent default fallback)',
     // unknown strings are the host's declaration; evaluation agreement is
     // the host's createUnit responsibility.
     const loose: StaticVocabulary = { constants: [], units: ['banana'], functions: [] };
-    const ast = fromJSON(unitEnvelope('banana'), loose) as UnitNode;
-    expect(isEvaluable(ast)).toBe(true);
+    const ast = fromJSON(unitEnvelope('banana'), loose) as ExprNode;
+    expect(ast.cells[1]).toBeInstanceOf(UnitNode);
+    // Storable on the host's word, but not projectable until the host has
+    // actually registered the name (defineUnits / createUnit on Integral's
+    // mathjs instance): a unit projects to a unit VALUE, so mathjs itself
+    // has to know it. The gate is structural — this is a projection refusal,
+    // not a validation error.
+    expect(isEvaluable(ast)).toBe(false);
   });
 
   it('a provided vocabulary with units omitted means no units (no default fallback)', () => {
@@ -227,7 +237,8 @@ describe('custom-vocabulary contract (format gate, no silent default fallback)',
 
   it('a custom unit list fully replaces the default gate', () => {
     const custom: StaticVocabulary = { constants: [], units: ['widgets'], functions: [] };
-    expect(fromJSON(unitEnvelope('widgets'), custom)).toBeInstanceOf(UnitNode);
+    const quantity = fromJSON(unitEnvelope('widgets'), custom) as ExprNode;
+    expect(quantity.cells[1]).toBeInstanceOf(UnitNode);
     expect(() => fromJSON(unitEnvelope('mm'), custom)).toThrow(/not a unit in the vocabulary/);
   });
 

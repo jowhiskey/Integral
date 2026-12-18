@@ -41,7 +41,6 @@ import {
   pathOfRef,
   refOfPath,
   rowArgs,
-  slotValue,
   subLabelText,
   tokenText,
   type Caret,
@@ -707,28 +706,21 @@ function fnSeamSplice(ctx: Ctx, station: SeamStation, cell: NodeJson): EditingSt
   return place(ctx, wrapped, { at: 'row', path: station.path, index: station.index }, to);
 }
 
-// ——— Unit label runs on a standalone unit (v2 reversion) ———
+// ——— Unit label runs ———
 
-/** A standalone unit's grown label: a still-known run stays attached; an
- *  unknown run reverts to the flat [value, sym] cells wrapped in ONE expr
- *  (v2); a valueless unit's unknown run reverts to a bare sym in place. */
-function unitGrowV2(
+/** A grown unit label: a still-known run stays a unit; an unknown run is an
+ *  ordinary symbol again (the label and a symbol name are one text channel).
+ *  An illegal name (identifier pattern, `_i<n>` reservation) is a silent
+ *  no-op — the fromJSON gate would reject the op. */
+function unitGrow(
   ctx: Ctx,
-  target: { readonly node: NodeJson | null; readonly path: Path },
+  ref: Ref,
   grown: string,
-  toKept: Caret,
-  toReverted: Caret,
+  to: Caret,
 ): EditingState {
-  const value = (target.node as { value: NodeJson | null }).value;
-  if (unitSetOf(ctx.state).has(grown)) {
-    return place(ctx, unitJson(value, grown), replacePosOfRef(refOfPath(target.path)), toKept);
-  }
-  if (value === null) {
-    if (!isSymNameLegal(grown)) return ctx.state;
-    return place(ctx, symFromText(grown), replacePosOfRef(refOfPath(target.path)), toKept);
-  }
+  if (unitSetOf(ctx.state).has(grown)) return place(ctx, unitJson(grown), replacePosOfRef(ref), to);
   if (!isSymNameLegal(grown)) return ctx.state;
-  return place(ctx, exprPair(value, symFromText(grown)), replacePosOfRef(refOfPath(target.path)), toReverted);
+  return place(ctx, symFromText(grown), replacePosOfRef(ref), to);
 }
 
 // ——— The non-expr typing surface (v2: stations outside expr rows are voids,
@@ -755,11 +747,7 @@ function nonExprLeaf(ctx: Ctx, station: Station, tok: NodeJson, text: string): E
       }
       if (node.type === 'unit' && !ctx.flagged) {
         const grown = label.slice(0, offset) + text + label.slice(offset);
-        return unitGrowV2(ctx, { node, path: station.path }, grown, {
-          kind: 'token', path: station.path, index: offset + text.length,
-        }, {
-          kind: 'token', path: [...pathOfRef(ref), 1], index: offset + text.length,
-        });
+        return unitGrow(ctx, ref, grown, { kind: 'token', path: station.path, index: offset + text.length });
       }
       if (node.type === 'sub' && !ctx.flagged && station.label !== undefined) {
         const grown = label.slice(0, offset) + text + label.slice(offset);
@@ -794,17 +782,6 @@ function nonExprDot(ctx: Ctx, station: Station): EditingState {
       const next = numFromText(text.slice(0, offset) + '.' + text.slice(offset));
       if (next === null) return ctx.state;
       return place(ctx, next, replacePosOfRef(ref), { kind: 'token', path: station.path, index: offset + 1 });
-    }
-    if (node.type === 'unit' && !ctx.flagged && (offset === 0 || offset === text.length)) {
-      const value = slotValue(node, 'value');
-      if (value !== null && value.type === 'num' && !tokenText(value).includes('.')) {
-        const joined = numFromText(tokenText(value) + '.');
-        if (joined !== null) {
-          return place(ctx, unitJson(joined, text), replacePosOfRef(ref), {
-            kind: 'token', path: [...pathOfRef(ref), 'value'], index: tokenText(joined).length,
-          });
-        }
-      }
     }
     return juxtaposeToken(ctx, station, dotted, juxtaposeSide(offset, text.length));
   }
@@ -1118,26 +1095,6 @@ function commaKey(ctx: Ctx): EditingState {
 
 // ——— Structure keys outside exprs (re-expressed for v2: slots hold exprs) ———
 
-/** HARD RULE: a valued unit grabbed as the pow's base splits — the value
- *  stays a preceding cell, the base is the valueless unit (`50mm^2` → 50·mm²,
- *  never (50mm)²). Null when the base needs no split. */
-function powBaseSplit(base: NodeJson): { readonly value: NodeJson; readonly label: string } | null {
-  if (base.type !== 'unit' || base.value === null || base.unit === '') return null;
-  return { value: base.value, label: base.unit };
-}
-
-/** Place a pow whose valued-unit base split: [value, pow] as one expr. */
-function placeSplitPow(
-  ctx: Ctx,
-  split: { readonly value: NodeJson; readonly label: string },
-  exp: NodeJson | null,
-  baseRef: Ref,
-): EditingState {
-  const powNode = { type: 'pow', base: exprWrap([unitJson(null, split.label)]), exp } as NodeJson;
-  const expCaret = (powPath: Path): Caret => ({ kind: 'slot', path: powPath, slot: 'exp' });
-  return place(ctx, exprPair(split.value, powNode), replacePosOfRef(baseRef), expCaret([...pathOfRef(baseRef), 1]));
-}
-
 function nonExprStructureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow'): EditingState {
   const mk = (a: NodeJson | null, b: NodeJson | null): NodeJson => structJsonOf(kind, a, b);
   const { left: leftSlot, right: rightSlot, entry: entrySlot } = STRUCT_SLOTS[kind];
@@ -1149,11 +1106,6 @@ function nonExprStructureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow')
     case 'tok': {
       const { node, ref, offset } = station;
       const text = stationText(station);
-      // A valued unit grabbed as the pow base splits (value out, bare unit base).
-      if (kind === 'pow' && offset === text.length && node.type === 'unit') {
-        const split = powBaseSplit(node);
-        if (split !== null) return placeSplitPow(ctx, split, null, ref);
-      }
       if ((node.type === 'unit' || node.type === 'sub') && (offset === 0 || offset === text.length)) {
         // whole-node grab at the edges; slots hold exprs (exprWrap)
         const structPath = pathOfRef(ref);
@@ -1172,10 +1124,6 @@ function nonExprStructureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow')
       return place(ctx, mk(exprWrap(halves.left === null ? [] : [halves.left]), exprWrap(halves.right === null ? [] : [halves.right])), replacePosOfRef(ref), to);
     }
     case 'after': {
-      if (!station.before && kind === 'pow' && station.node.type === 'unit') {
-        const split = powBaseSplit(station.node);
-        if (split !== null) return placeSplitPow(ctx, split, null, station.ref);
-      }
       return station.before
         ? place(ctx, mk(null, exprWrap([station.node])), replacePosOfRef(station.ref), {
             kind: 'slot', path: pathOfRef(station.ref), slot: leftSlot,
@@ -1413,30 +1361,10 @@ export function insertSubscript(state: EditingState): EditingState {
  *  fn's first argument, a sub label, or the whole-structure after-station. */
 export type SuggestionCaret =
   | { readonly at: 'token-end' }
-  | { readonly at: 'slot'; readonly slot: SlotName; /** Descend into this slot first (a pow's base unit's value slot). */ readonly via?: SlotName }
+  | { readonly at: 'slot'; readonly slot: SlotName }
   | { readonly at: 'arg' }
   | { readonly at: 'label'; readonly label: SubLabel; readonly index?: number }
   | { readonly at: 'node-end' };
-
-/** A valueless-unit suggestion confirmed on a sym cell right of a num cell
- *  inside an expr merges rather than splicing: the adjacent [num, sym] cells
- *  collapse into ONE unit cell (one whole-expr place op). */
-function exprUnitMerge(ctx: Ctx, station: TokenStation, node: NodeJson): EditingState | null {
-  const ref = station.ref;
-  if (ref.at !== 'cell' || station.label !== undefined || station.node.type !== 'sym') return null;
-  const row = nodeAt(ctx.env, ref.path);
-  if (row === null || row.type !== 'expr') return null;
-  const cells = rowArgs(row);
-  if (ref.index < 1) return null;
-  const left = cells[ref.index - 1];
-  if (left === null || left.type !== 'num') return null;
-  if (node.type === 'unit' && node.value === null && node.unit !== '') {
-    const unitNode = { type: 'unit', value: left, unit: node.unit } as NodeJson;
-    const newCells = [...cells.slice(0, ref.index - 1), unitNode, ...cells.slice(ref.index + 1)];
-    return replaceExprCells(ctx, ref.path, newCells, { kind: 'token', path: [...ref.path, ref.index - 1], index: node.unit.length });
-  }
-  return null;
-}
 
 /**
  * Suggestion insertion (the keyboard path's confirm): the typed prefix
@@ -1455,7 +1383,7 @@ export function insertSuggestion(state: EditingState, node: NodeJson, caret: Sug
       case 'token-end':
         return { kind: 'token', path: base, index: tokenText(node).length };
       case 'slot':
-        return { kind: 'slot', path: caret.via !== undefined ? [...base, caret.via] : base, slot: caret.slot };
+        return { kind: 'slot', path: base, slot: caret.slot };
       case 'arg':
         // The fn node IS its args row — the first argument cell is index 0 OF
         // the node itself.
@@ -1468,10 +1396,9 @@ export function insertSuggestion(state: EditingState, node: NodeJson, caret: Sug
   };
   switch (station.kind) {
     case 'tok': {
-      // A valueless-unit confirm right of a num cell inside an expr merges
-      // the [num, sym] cells into one unit cell (in one op).
-      const merged = exprUnitMerge(ctx, station, node);
-      if (merged !== null) return merged;
+      // The confirm REPLACES the token under the caret — the conversion is
+      // one cell changing identity, never a reshape of its neighbors (the
+      // number beside a unit label stays the separate cell it is).
       return place(ctx, node, replacePosOfRef(station.ref), caretAt(station.path));
     }
     case 'void': {
@@ -1562,63 +1489,32 @@ const replaceExprCells = (
 ): EditingState =>
   place(ctx, { type: 'expr', cells: newCells } as NodeJson, replacePosOfRef(refOfPath(exprPath)), to, opts);
 
-/** Place a grown symbol name as an expr cell: a run exactly matching a unit
- *  AUTOCONVERTS to a valueless unit; an illegal name (identifier pattern,
- *  `_i<n>` reservation) is a silent no-op — the fromJSON gate would reject
- *  the op. A served function name is legal, and completing one directly
- *  before a `(` glyph forms the call. */
+/** Place a grown symbol name as an expr cell: the run stays an ordinary
+ *  SYMBOL — typing never converts a name into a unit (a unit appears only
+ *  through the suggestion confirm, one cell changing identity in one op). An
+ *  illegal name (identifier pattern, `_i<n>` reservation) is a silent no-op —
+ *  the fromJSON gate would reject the op. A served function name is legal,
+ *  and completing one directly before a `(` glyph forms the call. */
 function placeExprSymCell(ctx: Ctx, ref: Ref, grown: string, to: Caret): EditingState {
-  if (unitSetOf(ctx.state).has(grown)) {
-    return place(ctx, unitJson(null, grown), replacePosOfRef(ref), to);
-  }
   if (!legalTypedSym(ctx.state, grown)) return ctx.state;
   const folded = foldCallAfter(ctx, ref, grown);
   if (folded !== null) return folded;
   return place(ctx, symFromText(grown), replacePosOfRef(ref), to);
 }
 
-/** Splice a fresh symbol cell at seam `at` (unit-autoconvert + legality gate
- *  applied to the fresh run, same as a grown one). */
+/** Splice a fresh symbol cell at seam `at` (the legality gate applies to the
+ *  fresh run exactly as to a grown one). */
 function spliceExprSym(ctx: Ctx, exprPath: Path, at: number, letters: string): EditingState {
-  const cell = unitSetOf(ctx.state).has(letters)
-    ? unitJson(null, letters)
-    : legalTypedSym(ctx.state, letters)
-      ? symFromText(letters)
-      : null;
-  if (cell === null) return ctx.state;
+  if (!legalTypedSym(ctx.state, letters)) return ctx.state;
+  const cell = symFromText(letters);
   return spliceExprCell(ctx, exprPath, at, cell, freshCellCaret(exprPath, at, cell));
 }
 
-/** Grow a unit cell's label run: a still-known label stays an attached
- *  unit (one replaceCell); an unknown label reverts to the flat
- *  [value, sym] cell pair (a whole-expr rebuild — exprs have no implicit
- *  rows). */
-function exprUnitGrow(
-  ctx: Ctx,
-  exprPath: Path,
-  cellIndex: number,
-  grown: string,
-  toKept: Caret,
-  toReverted: Caret,
-): EditingState {
-  const unitNode = nodeAt(ctx.env, [...exprPath, cellIndex]) as (NodeJson & { value?: NodeJson | null }) | null;
-  const value = unitNode?.value ?? null;
-  const cellRef = refOfPath([...exprPath, cellIndex]);
-  if (unitSetOf(ctx.state).has(grown)) {
-    return place(ctx, unitJson(value, grown), replacePosOfRef(cellRef), toKept);
-  }
-  if (value === null) {
-    // a valueless unit whose grown label is unknown reverts to a bare sym cell
-    // IN PLACE (same cell index — the caret stays on the cell, `toKept`)
-    if (!isSymNameLegal(grown)) return ctx.state;
-    return place(ctx, symFromText(grown), replacePosOfRef(cellRef), toKept);
-  }
-  // a grown label that is not a legal sym name (e.g. a digit at the label's
-  // offset 0: `50|mm` + `7` → `7mm`) is a silent no-op, never a ValidationError
-  if (!isSymNameLegal(grown)) return ctx.state;
-  const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
-  const newCells = [...cells.slice(0, cellIndex), value, symFromText(grown), ...cells.slice(cellIndex + 1)];
-  return replaceExprCells(ctx, exprPath, newCells, toReverted);
+/** Grow a unit cell's label run: a still-known label stays a unit; an unknown
+ *  label is an ordinary symbol again — in place, same cell index (the caret
+ *  stays on the cell), so the identity change never reshapes the row. */
+function exprUnitGrow(ctx: Ctx, exprPath: Path, cellIndex: number, grown: string, to: Caret): EditingState {
+  return unitGrow(ctx, refOfPath([...exprPath, cellIndex]), grown, to);
 }
 
 /** The seam index a station reads as inside the expr row: a row seam is its
@@ -1902,22 +1798,10 @@ function exprStructureKey(ctx: Ctx, exprPath: Path, station: Station, kind: 'div
     });
   }
   const grabbed = cells.slice(unit.start, unit.end) as NodeJson[];
-  if (kind === 'pow' && unit.start + 1 === unit.end) {
-    // HARD RULE (the unit case): a valued unit grabbed as the pow base
-    // splits — the value stays a preceding cell, the base is the valueless
-    // unit (`50mm^2` → 50·mm², never (50mm)²).
-    const cell = grabbed[0];
-    if (cell.type === 'unit' && cell.value !== null && cell.unit !== '') {
-      const split = { value: cell.value as NodeJson, label: cell.unit };
-      const powCell = structJsonOf('pow', exprWrap([unitJson(null, split.label)]), null);
-      const newCells = [...cells.slice(0, unit.start), split.value, powCell, ...cells.slice(unit.end)];
-      return replaceExprCells(ctx, exprPath, newCells, {
-        kind: 'slot', path: [...exprPath, unit.start + 1], slot: slots.right,
-      });
-    }
-  }
-  // The grabbed unit becomes the left slot (an expr); the right slot is the
-  // fresh □; the rest of the row stays right of the structure cell.
+  // A unit label IS one operand unit, so it grabs whole like any other — no
+  // value is ever inside it (`50 mm` + `^` reads 50·mm², never (50mm)²). The
+  // grabbed unit becomes the left slot (an expr); the right slot is the fresh
+  // □; the rest of the row stays right of the structure cell.
   const struct = structJsonOf(kind, exprWrap(grabbed), null);
   const newCells = [...cells.slice(0, unit.start), struct, ...cells.slice(unit.end)];
   return replaceExprCells(ctx, exprPath, newCells, {
@@ -2169,12 +2053,12 @@ function exprDigitKey(ctx: Ctx, exprPath: Path, station: Station, digits: string
       return spliceExprCell(ctx, exprPath, at, num, freshCellCaret(exprPath, at, num));
     }
     if (node.type === 'unit' && !ctx.flagged) {
-      // The granular label: the run re-validates at the edit (a digit
-      // adding an unknown label reverts to the [value, sym] cells).
+      // The label re-validates at the edit (a digit making an unknown label
+      // turns the cell back into that symbol).
       const grown = text.slice(0, offset) + digits + text.slice(offset);
-      const kept: Caret = { kind: 'token', path: station.path, index: offset + digits.length };
-      const reverted: Caret = { kind: 'token', path: [...exprPath, ref.index + 1], index: offset + digits.length };
-      return exprUnitGrow(ctx, exprPath, ref.index, grown, kept, reverted);
+      return exprUnitGrow(ctx, exprPath, ref.index, grown, {
+        kind: 'token', path: station.path, index: offset + digits.length,
+      });
     }
     const at = offset === 0 ? ref.index : ref.index + 1;
     return spliceExprCell(ctx, exprPath, at, num, freshCellCaret(exprPath, at, num));
@@ -2199,7 +2083,7 @@ function exprDigitKey(ctx: Ctx, exprPath: Path, station: Station, digits: string
       }
     }
     if (left.type === 'unit') {
-      return exprUnitGrow(ctx, exprPath, i - 1, tokenText(left) + digits, ctx.caret, ctx.caret);
+      return exprUnitGrow(ctx, exprPath, i - 1, tokenText(left) + digits, ctx.caret);
     }
   }
   if (right !== null && right.type === 'num') {
@@ -2228,11 +2112,9 @@ function exprLetterKey(ctx: Ctx, exprPath: Path, station: Station, letters: stri
     }
     if (node.type === 'unit' && !ctx.flagged) {
       const grown = text.slice(0, offset) + letters + text.slice(offset);
-      return exprUnitGrow(
-        ctx, exprPath, ref.index, grown,
-        { kind: 'token', path: station.path, index: offset + letters.length },
-        { kind: 'token', path: [...exprPath, ref.index + 1], index: offset + letters.length },
-      );
+      return exprUnitGrow(ctx, exprPath, ref.index, grown, {
+        kind: 'token', path: station.path, index: offset + letters.length,
+      });
     }
     if (node.type === 'num') {
       // In the flat row: at the edges a fresh sym cell splices in; interior
@@ -2270,12 +2152,10 @@ function exprLetterKey(ctx: Ctx, exprPath: Path, station: Station, letters: stri
   }
   if (!ctx.flagged && right !== null && right.type === 'unit') {
     const grown = letters + tokenText(right);
-    return exprUnitGrow(ctx, exprPath, i, grown, {
-      kind: 'token', path: [...exprPath, i], index: letters.length,
-    }, { kind: 'token', path: [...exprPath, i + 1], index: letters.length });
+    return exprUnitGrow(ctx, exprPath, i, grown, { kind: 'token', path: [...exprPath, i], index: letters.length });
   }
   if (!ctx.flagged && left !== null && left.type === 'unit') {
-    return exprUnitGrow(ctx, exprPath, i - 1, tokenText(left) + letters, ctx.caret, ctx.caret);
+    return exprUnitGrow(ctx, exprPath, i - 1, tokenText(left) + letters, ctx.caret);
   }
   // plain adjacency: splice a fresh sym cell at the seam
   return spliceExprSym(ctx, exprPath, i, letters);
@@ -2295,17 +2175,6 @@ function exprDotKey(ctx: Ctx, exprPath: Path, station: Station): EditingState {
       const next = numFromText(text.slice(0, offset) + '.' + text.slice(offset));
       if (next === null) return ctx.state;
       return place(ctx, next, replacePosOfRef(ref), { kind: 'token', path: station.path, index: offset + 1 });
-    }
-    if (node.type === 'unit' && !ctx.flagged && (offset === 0 || offset === text.length)) {
-      const value = slotValue(node, 'value');
-      if (value !== null && value.type === 'num' && !tokenText(value).includes('.')) {
-        const joined = numFromText(tokenText(value) + '.');
-        if (joined !== null) {
-          return place(ctx, unitJson(joined, text), replacePosOfRef(ref), {
-            kind: 'token', path: [...pathOfRef(ref), 'value'], index: tokenText(joined).length,
-          });
-        }
-      }
     }
     const at = offset === 0 ? ref.index : ref.index + 1;
     return spliceExprCell(ctx, exprPath, at, dotted, { kind: 'token', path: [...exprPath, at], index: 2 });

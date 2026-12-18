@@ -41,7 +41,6 @@ import {
   resolveBoundary,
   sameCaret,
   serializeOpLog,
-  settleUnits,
   typeToken,
   undo,
   functionSetOf,
@@ -807,13 +806,12 @@ export class EditorController {
   }
 
   /** Step the history back one unit and rebuild — a pure op-log walkback: no
-   *  caret-based unit check, no settle, no unlogged edit. The unit
-   *  granularity lives IN the log: a value–symbol pair's halves are separate
-   *  undo units (the pair birth splits the typing run — `birthsImplicitPair`),
-   *  and a settle while the run is open joins the run's unit, so undoing a
-   *  unit operation removes the unit / symbol run wholesale and keeps the
-   *  value, and redo replays it with its unit-ness intact. An empty-log
-   *  walkback is a defined no-op. The keyboard's Ctrl+Z path flows through
+   *  caret-based unit check, no unlogged edit. The unit granularity lives IN
+   *  the log: an implicit-multiply pair's halves are separate undo units (the
+   *  pair birth splits the typing run — `birthsImplicitPair`), and a
+   *  suggestion confirm is one op, so undo restores the symbol it replaced
+   *  whole. An empty-log walkback is a defined no-op. The keyboard's Ctrl+Z
+   *  path flows through
    *  here too, unguarded. onUndoExhausted fires on EVERY undo that leaves the
    *  log empty — including an already-empty log — after the commit, so the
    *  callback sees the post-undo state. An undo that changes nothing commits
@@ -893,56 +891,6 @@ export class EditorController {
    *  applied cleanly. Visible to hosts / demo readouts. */
   getLastRejection(): ControllerRejection | null {
     return this.lastRejection;
-  }
-
-  // ——— The unit-run conversion fires on LEAVING the run ———
-
-  /**
-   * Settle every convertible unit run: the leave events are
-   * controller-side — any non-letter key press, arrow (all movement
-   * keys), any click (its target caret set first, so the mapping carries
-   * it), and blur. One converted run = one logged place op; nothing
-   * convertible = no state change at all. Letters never fire it (they
-   * extend the run), and neither do the undo/redo keys — history commands
-   * are not content keys, and a settle landing with them would clobber
-   * the redo list for a no-op keystroke. While the typing run is still
-   * open (last action typing) the conversion op JOINS the run's undo unit
-   * — undo then walks back to before the run (the bare value) and redo
-   * replays typing + conversion, so the unit itself is redoable.
-   */
-  private settle(triggerCaret?: Caret): boolean {
-    const base: EditingState =
-      triggerCaret === undefined ? this.state : { ...this.state, caret: triggerCaret };
-    const next = settleUnits(base, { extendOpenUnit: this.lastAction === 'typing' });
-    if (next === base) return false;
-    this.lastAction = 'other'; // the settle is a non-typing edit — it closes the run
-    this.commitState(next);
-    return true;
-  }
-
-  /** Whether the pressed key LEAVES a unit run ("any non-letter key"):
-   *  every key except KEYMAP letters, the undo/redo history commands, and
-   *  the BARE MODIFIER keys — a lone Control/Shift/Alt/Meta keydown is not
-   *  a content key and never settles the run (the Ctrl of a Ctrl+Z must not
-   *  convert the run before the undo fires). */
-  private readonly keyLeavesRun = (event: KeyboardEvent): boolean => {
-    if (event.key === 'Control' || event.key === 'Shift' || event.key === 'Alt' || event.key === 'Meta') return false;
-    if (event.ctrlKey || event.metaKey) {
-      const k = event.key.toLowerCase();
-      return k !== 'z' && k !== 'y';
-    }
-    const token = KEYMAP[event.key];
-    if (event.key.length !== 1 || token === undefined || token.t !== 'leaf') return true;
-    // Letters extend the run; a DIGIT also stays — digit glue joins it into
-    // a symbol name (`mm` + `2` → the one run `mm2`). Settling first on the
-    // digit would convert the [num, sym] pair and land the digit in the
-    // settled unit's value slot — the `50mm2` → `502mm` reorder. Operators
-    // and every other key still leave (settle first).
-    return token.node.type !== 'sym' && token.node.type !== 'num';
-  };
-
-  private settleIfLeaving(event: KeyboardEvent): void {
-    if (this.keyLeavesRun(event)) this.settle();
   }
 
   // ——— Highlight-then-delete (transient, never logged) ———
@@ -1254,7 +1202,6 @@ export class EditorController {
     const hit = hitFromMouseEvent(event, this.rendered);
     const caret = caretFromHit(toJSON(this.state.root), hit);
     this.pendingDeadPow = false; // the click discards the pending (one-shot)
-    if (this.settle(caret)) return; // click away: the mapped caret is placed
     this.placeCaret(caret);
   };
 
@@ -1284,18 +1231,10 @@ export class EditorController {
   }
 
   /** Blur-commit: end the editing session — discard the dead-key pending
-   *  (one-shot) and the highlight, settle pending unit conversions (the
-   *  blur-leave lands before the host takes the envelope), close any open
-   *  typing run — and return the committed envelope (what the host
-   *  persists). Idempotent; fires onStateChange only when the settle
-   *  changes the state.
-   *
-   *  The settle fires only when this session has logged edits since it
-   *  was opened/reseeded (`log` non-empty): a reseeded envelope — e.g.
-   *  the host undo walk-back landing a pre-settle pair — is committed
-   *  VERBATIM. Re-settling it would convert the pair back into a unit,
-   *  log a fresh op, and clobber the walked-back state, wedging the host
-   *  walk at the unit. */
+   *  (one-shot) and the highlight, close any open typing run — and return
+   *  the committed envelope (what the host persists). Idempotent: nothing
+   *  is converted or logged on the way out, so a reseeded or walked-back
+   *  tree is committed VERBATIM. */
   commit(): Envelope {
     this.pendingDeadPow = false;
     this.takeHighlight(); // blur is not the confirming BS
@@ -1304,8 +1243,6 @@ export class EditorController {
     this.setHovered(null);
     this.setFenceHovered(null); // the fence hover wash dies with the session too
     this.closeSuggest(); // the band dies with the session
-    // blur leaves a TYPED run — the conversion lands first
-    if (this.state.log.length > 0) this.settle();
     this.lastAction = 'other'; // blur closes the run
     return envelopeOf(this.state);
   }
@@ -1370,19 +1307,17 @@ export class EditorController {
   private readonly handleKeydown = (event: KeyboardEvent): void => {
     if (this.container.ownerDocument.activeElement !== this.container) return; // only while focused
     // Suggestion guard: while the band/box is open, Tab/Escape/↑↓ belong to
-    // it — consumed BEFORE the leave-settle and the commit, so a confirm
-    // reaches the editor instead of converting the letter run or committing
-    // and blurring. ENTER IS CONSUMED ONLY WHILE THE BOX IS OPEN (it
+    // it — consumed BEFORE the commit, so a confirm reaches the editor
+    // instead of committing and blurring. ENTER IS CONSUMED ONLY WHILE THE
+    // BOX IS OPEN (it
     // confirms the selected row); with just the band open it ignores the
     // band and falls through to the ordinary commit+blur (the band dies with
     // the commit). Space and ←/→ are NOT consumed either: they cancel the
     // band and do their ordinary job (gap insertion / caret movement).
     if (this.suggest !== null && this.handleSuggestKey(event)) return;
-    this.settleIfLeaving(event); // leaving fires the conversion first
     // Any input that is not the confirming BS clears the armed highlight
     // (behaving as if it never happened) — the BS key consumes it as the
-    // confirmation. A tree-changing settle invalidates the negotiation too
-    // (the armed path comparison then simply mismatches — a fresh decision).
+    // confirmation.
     const confirmHighlight = this.takeHighlight();
     if (this.pendingDeadPow && event.key === 'Process') {
       // Firefox on Windows may report the second keystroke of a dead-key

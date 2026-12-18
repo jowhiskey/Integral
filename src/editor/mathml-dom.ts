@@ -38,9 +38,6 @@ export const MATHML_NS = 'http://www.w3.org/1998/Math/MathML';
 /** Visible empty-slot glyph (U+25A1) — same constant as the AST string renderer. */
 export const EMPTY_SLOT_TEXT = '□';
 
-/** Thin space between a unit's value and its symbol (~0.167em). */
-const UNIT_SPACE_WIDTH = '0.1667em';
-
 /** A small trailing margin on the root's own element (msqrt/mroot) so the
  *  after-root station (painted at extent.right + AFTER_STRUCTURE_SHIFT_PX) has
  *  its own visible space instead of overlapping the following glyph (e.g. a
@@ -420,32 +417,15 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
       }
       case 'unit': {
         const unit = node as UnitNode;
-        const frag: Element[] = [];
-        // A null value renders the BARE label — no □ placeholder, no separator
-        // (nothing to separate); the valueless state carries it (a dangling unit
-        // declines evaluation). A filled value renders as a child node, then the
-        // thin separator, then the label.
-        if (unit.value !== null) {
-          frag.push(...fragment(unit.value, [...path, 'value']));
-        }
+        // The label IS the node: one upright <mi>, no inner slot and no
+        // placeholder (a unit carries no value; the number it belongs to is
+        // the cell beside it). An empty unit string is the incomplete state —
+        // an empty upright mi.
         const label = el('mi');
         label.setAttribute('mathvariant', 'normal');
+        label.textContent = unit.unit;
         classed(label, node, path);
-        if (unit.unit === '') {
-          // empty unit string: no separator, empty upright mi
-          frag.push(label);
-        } else {
-          if (unit.value !== null) {
-            const space = el('mspace');
-            space.setAttribute('width', UNIT_SPACE_WIDTH);
-            frag.push(space);
-          }
-          label.textContent = unit.unit;
-          frag.push(label);
-        }
-        // The unit's own element is its upright symbol mi (the value is a child
-        // node with its own element); the extent spans the whole fragment.
-        return own(path, frag, label);
+        return own(path, [label], label);
       }
       case 'assign': {
         // Inline `lhs = rhs` row; an empty slot renders the standing □

@@ -17,7 +17,9 @@ const sym = (name: string): NodeJson => ({ type: 'sym', name });
 const glyph = (g: ExprGlyph): NodeJson => ({ type: 'glyph', glyph: g });
 const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
 const frac = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'frac', num: n, den: d });
-const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
+/** A quantity row: the number cell beside the unit-label cell. */
+const unit = (value: NodeJson | null, u: string): NodeJson =>
+  value === null ? { type: 'unit', unit: u } : expr(value, { type: 'unit', unit: u });
 
 /** Count the AST nodes in an envelope root (NodeJson) — incl. expr cells. */
 function countNodes(node: unknown): number {
@@ -53,20 +55,20 @@ const CORPUS: Record<string, unknown> = {
   fnNullSecondArg: { v: 2, root: { type: 'fn', name: 'f', args: [sym('a'), null] } },
   parens: { v: 2, root: expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')) },
   parensEmpty: { v: 2, root: expr(glyph('('), glyph(')')) },
-  parensUnit: { v: 2, root: expr(glyph('('), unit(num(50), 'mm'), glyph(')')) },
+  parensUnit: { v: 2, root: expr(glyph('('), num(50), unit(null, 'mm'), glyph(')')) },
   frac: {
     v: 2,
     root: frac(expr(glyph('('), num(5), glyph('+'), num(4), glyph('*'), num(3), glyph(')')), num(2)),
   },
   fracNull: { v: 2, root: frac(null, null) },
-  fracUnitNum: { v: 2, root: frac(unit(num(50), 'mm'), num(2)) },
+  fracUnitNum: { v: 2, root: frac(expr(num(50), unit(null, 'mm')), num(2)) },
   root: { v: 2, root: { type: 'root', radicand: num(16) } },
   rootIndex: { v: 2, root: { type: 'root', radicand: sym('x'), index: num(3) } },
   rootNull: { v: 2, root: { type: 'root', radicand: null } },
   unit: { v: 2, root: unit(num(50), 'mm') },
-  unitEmptyName: { v: 2, root: unit(num(50), '') },
-  unitNullValue: { v: 2, root: unit(null, 'mm') },
-  unitInExpr: { v: 2, root: expr(unit(num(50), 'mm'), glyph('+'), sym('a')) },
+  unitEmptyName: { v: 2, root: unit(null, '') },
+  unitLabel: { v: 2, root: unit(null, 'mm') },
+  unitInExpr: { v: 2, root: expr(num(50), unit(null, 'mm'), glyph('+'), sym('a')) },
   juxtLegal: { v: 2, root: expr(num(5), sym('x')) },
   juxtSeam: { v: 2, root: expr(num(5), num(3)) },
   danglingOpen: { v: 2, root: expr(glyph('('), sym('a'), glyph('+'), sym('b')) },
@@ -91,7 +93,8 @@ const CORPUS: Record<string, unknown> = {
           glyph('+'),
           { type: 'root', radicand: num(16), index: num(3) },
           glyph('+'),
-          unit(num(9.81), 'm'),
+          num(9.81),
+          unit(null, 'm'),
           glyph('+'),
           { type: 'sub', base: 'x', sub: '1' },
           glyph('+'),

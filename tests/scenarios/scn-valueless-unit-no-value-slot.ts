@@ -1,6 +1,6 @@
-// A valueless unit renders its bare label — no □, no value box. Its empty value
-// slot draws nothing, so it is not a walk station: `←` from the label's start
-// leaves the unit instead of parking the caret on an invisible position.
+// A unit label is the whole node — no value box, no inner slot. `←` from the
+// label's start leaves it instead of parking the caret on an invisible
+// position.
 import { env, expr, glyph, num, rw, sym, unit } from '../../demo/builders.js';
 import type { Scenario } from '../scenario.js';
 import { tk } from '../../demo/builders.js';

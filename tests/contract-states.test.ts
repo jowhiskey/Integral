@@ -48,7 +48,10 @@ const fnJson = (name: string, args: (NodeJson | null)[], close = true): NodeJson
   close ? { type: 'fn', name, args } : { type: 'fn', name, args, close: false };
 const frac = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'frac', num: n, den: d });
 const pow = (b: NodeJson | null, e: NodeJson | null): NodeJson => ({ type: 'pow', base: b, exp: e });
-const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
+/** A quantity: the number cell beside the unit-label cell (a unit carries no
+ *  value of its own). */
+const unit = (value: NodeJson | null, u: string): NodeJson =>
+  value === null ? { type: 'unit', unit: u } : expr(value, { type: 'unit', unit: u });
 const env = (root: NodeJson | null): Envelope => ({ v: 2, root });
 const mathOf = (root: NodeJson | null): string => toMathML(fromJSON(env(root))!);
 
@@ -240,15 +243,17 @@ describe('unbalanced states: round-trip identity, refusal, render — and the v2
     expect(() => fromJSON(env(fnJson('sin', [null], false)))).toThrow(/EMPTY args row/);
     // the glyph set is exactly + - * mod ( ) ,
     expect(() => fromJSON(env(expr({ type: 'glyph', glyph: '/' } as unknown as NodeJson)))).toThrow(/not a flat glyph/);
-    // the pow-base rule (ruling 8) at the boundary
+    // the pow-base rule at the boundary: a base IS one operand unit, and a
+    // unit label is exactly one — 50 mm + ^ reads 50·mm² by construction
     expect(() => fromJSON(env(pow(expr(num(2), glyph('+'), num(3)), num(4))))).toThrow(/pow base must be a single node/);
-    expect(() => fromJSON(env(pow(unit(num(50), 'mm'), num(2))))).toThrow(/valued unit/);
+    expect(() => fromJSON(env(pow(unit(num(50), 'mm'), num(2))))).toThrow(/pow base must be a single node/);
   });
 
   it('validation: the pow-base rule accepts the legal bases', () => {
-    // a fully paren-wrapped span, a valueless unit, a frac, a single-cell expr
+    // a fully paren-wrapped span, a bare unit label, a frac, a single-cell expr
     expect(() => fromJSON(env(pow(expr(glyph('('), num(5), sym('x'), glyph(')')), num(2))))).not.toThrow();
     expect(() => fromJSON(env(pow(expr(unit(null, 'mm')), num(2))))).not.toThrow();
+    expect(() => fromJSON(env(pow(unit(null, 'mm'), num(2))))).not.toThrow();
     expect(() => fromJSON(env(pow(frac(num(1), num(2)), num(2))))).not.toThrow();
     expect(() => fromJSON(env(pow(expr(sym('x')), num(2))))).not.toThrow();
   });
@@ -286,15 +291,17 @@ describe('expr juxtaposition: legal pairs render glyph-less and evaluate; illega
     expect(fnFirst.toMathNode().evaluate({ x: 3 })).toBe(6);
     expect(mathOf(expr(fnJson('sin', [num(1)]), sym('x')))).not.toContain('integral-seam');
     // A quantity never multiplies what follows it implicitly: `5 mm x` is a
-    // wide red seam and refuses evaluation.
-    expect(mathOf(expr(unit(num(5), 'mm'), sym('x')))).toContain('integral-seam');
-    expect(isEvaluable(fromJSON(env(expr(unit(num(5), 'mm'), sym('x'))))!)).toBe(false);
-    // number before a function call evaluates; number before a UNIT cell refuses
-    // at the parse (a unit cell stringifies inline as `5 mm`, and `2 5 mm` does not parse)
+    // wide red seam and refuses evaluation (the label cell, not the number,
+    // is the left operand of the bad pair).
+    expect(mathOf(expr(num(5), unit(null, 'mm'), sym('x')))).toContain('integral-seam');
+    expect(isEvaluable(fromJSON(env(expr(num(5), unit(null, 'mm'), sym('x'))))!)).toBe(false);
+    // number before a function call evaluates; `2 5 mm` is two numbers in a
+    // row — the num-num seam, refused by the gate (a number is never implicitly
+    // multiplied by a number)
     const beforeFn = fromJSON(env(expr(num(2), fnJson('sqrt', [num(4)]))))!;
     expect(isEvaluable(beforeFn)).toBe(true);
     expect(beforeFn.toMathNode().evaluate()).toBe(4);
-    const beforeUnit = fromJSON(env(expr(num(2), unit(num(5), 'mm'))))!;
+    const beforeUnit = fromJSON(env(expr(num(2), num(5), { type: 'unit', unit: 'mm' })))!;
     expect(isEvaluable(beforeUnit)).toBe(false);
   });
 

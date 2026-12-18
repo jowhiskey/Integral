@@ -163,9 +163,9 @@ export const NAV_PROFILES: NavRegistry = {
       { from: 'index', dir: 'down', to: 'radicand' },
     ],
   },
-  // The unit symbol is a string channel, not a slot: only the value is
-  // traversable; the unit block as a whole is exit-only.
-  unit: { children: 'slots', flow: ['value'] },
+  // A unit label is one text-like token (its label is its whole geography,
+  // entered and left in-token exactly like a symbol name).
+  unit: LEAF_PROFILE,
   // Assign (the `=` key): a chained INLINE layout like pow — lhs flows
   // right into rhs and back across the `=` glyph zone; no vertical edges
   // (both slots share the baseline, up/down climbs to the parent like a
@@ -351,39 +351,6 @@ function flankIsTwin(cell: NodeJson, side: Side): boolean {
   return side === 'left' ? leftEdgeIsContentStart(cell) : rightEdgeIsContentEnd(cell);
 }
 
-/** The value/label seam of a unit is ONE station, whatever shape the value
- *  has. For a TOKEN value the seam IS the label's offset 0 and the value's
- *  own offsets keep their in-token rules; for a ROW value the row's LAST cell
- *  carries the two seam-face stations: its last interior offset (→ the seam)
- *  and its end offset (the seam's twin — the value's right edge, same pixel
- *  and height as the seam a couple of pixels on, never a rest of its own:
- *  the flagged double station after `1−5` inside a unit). Returns the unit's
- *  path, its label length and which of the two the caret sits on; null for
- *  every other caret. */
-function rowValueSeam(
-  env: Envelope,
-  caret: Caret,
-): { readonly unit: Path; readonly llen: number; readonly at: 'last' | 'end' } | null {
-  if (caret.kind !== 'token') return null;
-  const at = refOfPath(caret.path);
-  if (at.at !== 'cell') return null;
-  const owner = refOfPath(at.path);
-  if (owner.at !== 'slot' || owner.slot !== 'value') return null;
-  const unit = nodeAt(env, owner.path);
-  if (unit === null || unit.type !== 'unit') return null;
-  const row = nodeAt(env, at.path);
-  if (row === null || row.type !== 'expr') return null;
-  const cells = rowArgs(row);
-  const last = at.index === cells.length - 1 ? cells[at.index] : null;
-  // Only the value's LAST cell faces the seam: a cell end inside the row is
-  // an ordinary in-row station.
-  if (last === null || !isTokenNode(last)) return null;
-  const len = tokenText(last).length;
-  const side = caret.index === len ? 'end' : caret.index === len - 1 ? 'last' : null;
-  const llen = tokenText(unit).length;
-  return side !== null && llen > 0 ? { unit: owner.path, llen, at: side } : null;
-}
-
 /** The side station of the args cell at `cellPath`, when its boundary on
  *  `side` carries a visible separator (the mid-row glyph zone); null
  *  otherwise (the row border keeps its seam station). */
@@ -431,25 +398,24 @@ function containerExitFlank(env: Envelope, owner: NodeJson, ownerPath: Path, dir
   return cellFlank(env, ownerPath, dir);
 }
 
-/** True iff the node is a text-like in-token token (num/sym tokens, sub label
- *  runs, unit labels): its in-token end IS its visual right edge (no
- *  seam/station beyond it). */
+/** True iff the node is a text-like in-token token (num/sym/unit labels, sub
+ *  label runs): its in-token end IS its visual right edge (no seam/station
+ *  beyond it). */
 function textLikeEnd(node: NodeJson): boolean {
-  return node.type === 'num' || node.type === 'sym' || node.type === 'sub';
+  return node.type === 'num' || node.type === 'sym' || node.type === 'sub' || node.type === 'unit';
 }
 
 /** True iff the node CLAIMS the row gap beside it — its own in-token edge IS
- *  that gap, so a station there would paint twice (the twin). The unit joins
- *  the text-like tokens: its label is its right end. */
-const claimsGap = (node: NodeJson): boolean => textLikeEnd(node) || node.type === 'unit';
+ *  that gap, so a station there would paint twice (the twin). */
+const claimsGap = textLikeEnd;
 
 /** True iff the node's own drawn edge IS its content's edge on that side, so
  *  the row gap beside it is the same visual spot (a station there paints
  *  twice). Left: a token's own entry, a flush structure's content start.
- *  Right: a token's in-token end, a unit's label — but NOT a sub: its script
- *  ends inside its own element, on the script line, so the gap beside it is a
- *  distinct spot (the operand boundary the delete/highlight rules fire from,
- *  and the state the walk must be able to rest on). */
+ *  Right: a token's in-token end — but NOT a sub: its script ends inside its
+ *  own element, on the script line, so the gap beside it is a distinct spot
+ *  (the operand boundary the delete/highlight rules fire from, and the state
+ *  the walk must be able to rest on). */
 const startsAtOwnEdge = (node: NodeJson): boolean => claimsGap(node) || leftEdgeIsContentStart(node);
 const endsAtOwnEdge = (node: NodeJson): boolean => claimsGap(node) && node.type !== 'sub';
 
@@ -552,11 +518,9 @@ function crossGlyph(env: Envelope, rowPath: Path, index: number, side: Side, reg
 /**
  * The station reached entering the node at `path` from the given side: the
  * leftmost/rightmost rest position of its content.
- * - text tokens: the in-token offset at the entering edge (num/sym; a sub
- *   enters at its base label from the left, its script label from the
- *   right; a unit's label IS its right end, and a VALUELESS unit's label
- *   start is its left entry — its empty value slot draws nothing, so it is
- *   no entry station; a value-bearing unit enters the value)
+ * - text tokens: the in-token offset at the entering edge (num/sym/unit; a
+ *   sub enters at its base label from the left, its script label from the
+ *   right)
  * - args row: the first/last cell: filled → dived, a gap (null cell) → the
  *   row caret at its index, an empty row → the insertion point at index 0
  * - slots: the first/last active flow slot: empty → slot caret, filled →
@@ -569,20 +533,12 @@ function bench(env: Envelope, path: Path, side: Side, registry: NavRegistry): Ca
   switch (node.type) {
     case 'num':
     case 'sym':
+    case 'unit':
       return tokenEdgeCaret(path, node, side);
     case 'sub':
       return side === 'left'
         ? { kind: 'token', path, index: 0, label: 'base' }
         : { kind: 'token', path, index: subLabelText(node, 'sub').length, label: 'sub' };
-    case 'unit': {
-      const label = tokenText(node);
-      if (label.length === 0) break; // no label: the value slot is the geography
-      if (side === 'right') return { kind: 'token', path, index: label.length };
-      // A valueless unit renders its bare label: the label's offset 0 IS the
-      // left entry, never an invisible station in front of the letters.
-      if (slotValue(node, 'value') === null) return { kind: 'token', path, index: 0 };
-      break; // a value-bearing unit enters its value slot
-    }
     default:
       break;
   }
@@ -763,11 +719,11 @@ export function rowEndStation(
   const i = dir === 'right' ? args.length - 1 : 0;
   const cell = args[i];
   if (cell === null) return { kind: 'row', path: ownerPath, index: i };
-  // twin collapse: a text-like/unit border cell's in-token edge IS the row's
+  // twin collapse: a text-like border cell's in-token edge IS the row's
   // border spot — collapse onto it. A structure keeps the seam: at the row's
   // end it is the only position after it (N4's exit, the D5 seat), and a flush
   // structure has no flank to stand in for it.
-  if (textLikeEnd(cell) || cell.type === 'unit') {
+  if (textLikeEnd(cell)) {
     return bench(env, [...ownerPath, i], dir, registry);
   }
   // a structure boundary cell keeps the seam state
@@ -891,7 +847,7 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
     // Neither cell claims the gap between them (a call's close fence, a glyph,
     // a fenceless 2D structure): the gap is a station of its own — the call's
     // after-call station lives here, and stepping over it would make the
-    // position unreachable for typing. A text-like/unit neighbour's own edge IS
+    // position unreachable for typing. A text-like neighbour's own edge IS
     // that gap, so it keeps the dive.
     const exited = args[step];
     const entered = args[next];
@@ -928,13 +884,6 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
     if (to !== null) {
       const arrival = arriveAtSlot(env, owner, ownerPath, to, dir, registry);
       if (arrival !== null) return arrival;
-    }
-    // A unit's value slot flows right into its LABEL — the granular unit's
-    // own text channel chain: the value→label walk link that was missing
-    // (out of the value, into the label letters).
-    if (owner.type === 'unit' && step === 'value' && dir === 'right') {
-      const label = tokenText(owner);
-      if (label.length > 0) return { kind: 'token', path: ownerPath, index: 0 };
     }
     // A horizontal slot exit with no further edge leaves the container and
     // rests at its flank when a glyph zone / slot boundary stands on the
@@ -1188,7 +1137,7 @@ export function resolveMove(
         }
         return climb(env, caret.path, dir, registry, caret);
       }
-      // Inside a num, sym, or unit-label token (symbols join numbers, unit
+      // Inside a num, sym or unit-label token (symbols join numbers, unit
       // labels too; every other leaf stays atomic). Left/Right step one
       // character; at the ends they exit to the adjacent structural stations
       // (the climb the node caret would do). Vertical keys behave like the
@@ -1196,59 +1145,15 @@ export function resolveMove(
       if (!isTokenNode(node)) return null;
       const len = tokenText(node).length;
       if (!Number.isInteger(caret.index) || caret.index < 0 || caret.index > len) return null;
-      // The value/label boundary is ONE seam (`50|mm`, the label's offset 0).
-      // Walking right out of a unit's VALUE channel: from the last interior
-      // offset → the seam; from the value's END (the seam's click-placed
-      // twin, e.g. right after a typed digit grew the value) → straight past
-      // the seam to the label's offset 1, so no press rests on the seam twice.
-      if (dir === 'right') {
-        const ref = refOfPath(caret.path);
-        if (ref.at === 'slot' && ref.slot === 'value') {
-          const owner = nodeAt(env, ref.path);
-          const llen = owner !== null && owner.type === 'unit' ? tokenText(owner).length : 0;
-          if (owner !== null && owner.type === 'unit' && llen > 0) {
-            if (caret.index === len) return { kind: 'token', path: ref.path, index: Math.min(1, llen) };
-            if (caret.index === len - 1) return { kind: 'token', path: ref.path, index: 0 };
-          }
-        }
-        // The same pair for a ROW-valued unit: the last cell's last interior
-        // offset rests ON the seam, its end offset steps past it to the label.
-        const rowSeam = rowValueSeam(env, caret);
-        if (rowSeam !== null && rowSeam.at === 'end') {
-          return { kind: 'token', path: rowSeam.unit, index: Math.min(1, rowSeam.llen) };
-        }
-        if (rowSeam !== null) return { kind: 'token', path: rowSeam.unit, index: 0 };
-      }
-      if (dir === 'left') {
-        if (caret.index > 0) return { kind: 'token', path: caret.path, index: caret.index - 1 };
-        // A unit label's offset 0 continues back into the VALUE (the
-        // granular unit walks value→label). The label's offset 0 IS the one
-        // value/label seam — ← from it steps to the value's last INTERIOR
-        // offset (the value's end stop is the seam's twin, no separate
-        // rest): `|50 mm` `5|0 mm` `50|mm` `50 m|m` `50 mm|`.
-        if (node.type === 'unit') {
-          const value = slotValue(node, 'value');
-          if (tokenText(node).length > 0 && value !== null && isTokenNode(value)) {
-            const vlen = tokenText(value).length;
-            return { kind: 'token', path: [...caret.path, 'value'], index: Math.max(vlen - 1, 0) };
-          }
-          // A valueless unit renders the bare label (no □): its empty value
-          // slot draws nothing, so it is not a station — the walk continues out.
-          if (value === null) return climb(env, caret.path, 'left', registry, caret);
-          const into = bench(env, [...caret.path, 'value'], 'right', registry);
-          if (into !== null) {
-            // A row value's END is that same seam twin: step to its last
-            // interior station instead of resting on the seam twice.
-            if (rowValueSeam(env, into)?.at === 'end') return resolveMove(env, into, 'left', registry) ?? into;
-            return into;
-          }
-        }
-        return climb(env, caret.path, 'left', registry, caret);
-      }
       if (dir === 'right') {
         return caret.index < len
           ? { kind: 'token', path: caret.path, index: caret.index + 1 }
           : climb(env, caret.path, 'right', registry, caret);
+      }
+      if (dir === 'left') {
+        return caret.index > 0
+          ? { kind: 'token', path: caret.path, index: caret.index - 1 }
+          : climb(env, caret.path, 'left', registry, caret);
       }
       return climb(env, caret.path, dir, registry, caret);
     }

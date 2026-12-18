@@ -49,7 +49,9 @@ const frac = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'fra
 const pow = (b: NodeJson | null, e: NodeJson | null): NodeJson => ({ type: 'pow', base: b, exp: e });
 const fn = (name: string, ...args: (NodeJson | null)[]): NodeJson => ({ type: 'fn', name, args });
 const fnOpen = (name: string, ...args: (NodeJson | null)[]): NodeJson => ({ type: 'fn', name, args, close: false });
-const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
+/** A quantity row: the number cell beside the unit-label cell. */
+const unit = (value: NodeJson | null, u: string): NodeJson =>
+  value === null ? { type: 'unit', unit: u } : expr(value, { type: 'unit', unit: u });
 const sub = (base: string, s: string): NodeJson => ({ type: 'sub', base, sub: s });
 const rootn = (radicand: NodeJson | null): NodeJson => ({ type: 'root', radicand });
 const assign = (lhs: NodeJson | null, rhs: NodeJson | null): NodeJson => ({ type: 'assign', lhs, rhs });
@@ -143,8 +145,10 @@ describe('chunk 5 — structure keys (/ ^) inside an expr', () => {
     expect(cellsOf(s1)).toEqual([sym('a'), glyph('+'), pow(expr(sym('b')), null)]);
     expect(s1.caret).toEqual(slotc([2], 'exp'));
   });
-  it('a valued unit grabbed as a pow base splits: value stays a cell, base is the valueless unit', () => {
-    const s1 = typeToken(at(expr(unit(num(50), 'mm')), row([], 1)), { t: 'pow' });
+  it('a pow at the end of a quantity row grabs the LABEL — the number stays its own cell', () => {
+    // `50 mm` + `^` is 50·mm²: a unit carries no value, so there is nothing to
+    // split and the base is one operand unit.
+    const s1 = typeToken(at(expr(num(50), unit(null, 'mm')), row([], 2)), { t: 'pow' });
     legal(s1);
     expect(cellsOf(s1)).toEqual([num(50), pow(expr(unit(null, 'mm')), null)]);
     expect(s1.caret).toEqual(slotc([1], 'exp'));

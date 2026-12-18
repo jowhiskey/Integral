@@ -30,6 +30,27 @@ import {
 } from './nodes.js';
 
 /**
+ * A node that carries a unit's LABEL but no value of its own: a bare unit
+ * cell, or a power over one. Such a node is no value by itself — the
+ * valueless rule is a rule about the ROW, so it becomes a quantity only beside
+ * another evaluable operand (`50 [mm]` evaluates, `[mm]`, `[mm]^2` and `[mm]^x`
+ * alone do not). A one-cell expr unwraps: structure slots hold exprs.
+ */
+function unitOnly(node: MathNode | null): boolean {
+  if (node === null) return false;
+  if (node.type === 'expr') {
+    const cells = (node as ExprNode).cells;
+    return cells.length === 1 && unitOnly(cells[0]);
+  }
+  if (node.type === 'unit') return (node as UnitNode).unit !== '';
+  if (node.type === 'pow') {
+    const base = (node as PowerNode).base;
+    return base !== null && unitOnly(base);
+  }
+  return false;
+}
+
+/**
  * The evaluation gate. `atRoot` marks the envelope's root call: assignment-ness
  * is an eval state that lives only at the ROOT (an assign nested in a slot —
  * seedable via fromJSON — refuses per this structural gate).
@@ -77,7 +98,9 @@ function isEvaluableAt(node: MathNode | null, atRoot: boolean): boolean {
     case 'sub':
       return (node as SubscriptNode).base !== '' && (node as SubscriptNode).sub !== '';
     case 'unit':
-      return (node as UnitNode).unit !== '' && isEvaluableAt((node as UnitNode).value, false);
+      // A unit label is never a value by itself — it is the label half of a
+      // quantity whose number is the cell beside it (see the expr case).
+      return false;
     case 'assign': {
       // Assignment-ness is an EVAL STATE at the ROOT only — an assign
       // nested in a slot (seedable via fromJSON) refuses here. At the root:
@@ -97,12 +120,16 @@ function isEvaluableAt(node: MathNode | null, atRoot: boolean): boolean {
       return false;
     case 'expr': {
       // isEvaluable(expr) = the pairwise gate passes + every non-glyph cell
-      // is evaluable + a try-toMathNode succeeds (a mathjs parse throw —
-      // dangling fence, trailing glyph, … — means incomplete, never a
-      // value).
+      // is evaluable or a bare unit + at least one cell actually carries a
+      // value (the valueless-unit rule: `50 [mm]` is a quantity, `[mm]` alone
+      // is a label) + a try-toMathNode succeeds (a mathjs parse throw —
+      // dangling fence, trailing glyph, … — means incomplete, never a value).
       const expr = node as ExprNode;
       if (expr.cells.length === 0 || !exprGatePasses(expr.cells)) return false;
-      if (!expr.cells.every((cell) => cell.type === 'glyph' || isEvaluableAt(cell, false))) return false;
+      if (!expr.cells.every((cell) => cell.type === 'glyph' || isEvaluableAt(cell, false) || unitOnly(cell))) {
+        return false;
+      }
+      if (!expr.cells.some((cell) => cell.type !== 'glyph' && !unitOnly(cell))) return false;
       try {
         expr.toMathNode();
         return true;

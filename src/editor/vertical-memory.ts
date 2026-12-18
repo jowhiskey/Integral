@@ -136,7 +136,7 @@ export function wipeSideways(
  *  whose parent has a vertical edge from that slot. Slot carets address their
  *  region directly; row/node/token carets scan their path from the end.
  *  Null for the empty-formula caret and for positions outside any vertically
- *  aligned region (group children, unit values, row seams, the root itself). */
+ *  aligned region (row seams, the root itself). */
 export function regionOf(env: Envelope, caret: Caret, registry: NavRegistry = NAV_PROFILES): MemoryRegion | null {
   return verticalRegions(env, caret, registry)[0] ?? null;
 }

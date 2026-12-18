@@ -10,7 +10,7 @@
 // instruction cases' own key scripts, because a key script that does not reach
 // its formula is a broken seed.
 
-import { parse as mathParse, type MathNode as MathJsNode } from 'mathjs';
+import { Unit, parse as mathParse, type MathNode as MathJsNode } from 'mathjs';
 import { describe, expect, it } from 'vitest';
 
 import { fromJSON, toJSON, type Envelope } from '../src/ast/index.js';
@@ -41,14 +41,17 @@ function typeKeys(envelope: Envelope, caret: Caret, keys: string): MathJsNode | 
 }
 
 /** A number scope for the formula text: every symbol the parser sees gets a
- *  distinct value, so symbolic formulas compare numerically. */
+ *  distinct value, so symbolic formulas compare numerically. Unit names are
+ *  NOT bound — a unit is the quantity, never a variable, and binding `V` to a
+ *  number is exactly the shadowing this suite exists to catch. */
 function scopeFor(text: string): Record<string, number> {
   const names = new Set<string>();
   mathParse(text).traverse((n, _path, parent) => {
     // A function's name is a SymbolNode child of its FunctionNode — it is the
     // function itself, never a variable to bind.
     if (n.type === 'SymbolNode' && parent?.type !== 'FunctionNode') {
-      names.add((n as unknown as { name: string }).name);
+      const name = (n as unknown as { name: string }).name;
+      if (!Unit.isValuelessUnit(name)) names.add(name);
     }
   });
   const scope: Record<string, number> = {};

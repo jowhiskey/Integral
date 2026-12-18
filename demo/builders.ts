@@ -6,7 +6,7 @@
 // glyph cells; nested rows splice flat into the parent (precedence comes from
 // mathjs at projection); juxtaposition is plain cell adjacency; a paren pair is
 // `(`/`)` glyph cells around the spliced content; a dangling close is a bare
-// `)` glyph cell. Structure slots (frac/pow/root/unit/fn args/assign) hold any
+// `)` glyph cell. Structure slots (frac/pow/root/fn args/assign) hold any
 // single node — a row, a token, or another structure.
 
 import type { Envelope, ExprGlyph, NodeJson } from '../src/ast/index.js';
@@ -55,7 +55,11 @@ export const pow = (b: NodeJson | null, e: NodeJson | null): NodeJson => ({ type
 export const root = (radicand: NodeJson | null, index?: NodeJson | null): NodeJson =>
   index == null ? { type: 'root', radicand } : { type: 'root', radicand, index };
 export const sub = (base: string, s: string): NodeJson => ({ type: 'sub', base, sub: s });
-export const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
+/** A unit label (one identifier token). The number a quantity belongs to is
+ *  the cell BESIDE it: `unit(num(230), 'V')` builds the quantity row
+ *  `230 V`, and `unit(null, 'V')` the bare label. */
+export const unit = (value: NodeJson | null, u: string): NodeJson =>
+  value === null ? { type: 'unit', unit: u } : expr(value, { type: 'unit', unit: u });
 /** Assignment (the `=` key): lhs/rhs slots, each any single node or null. */
 export const asg = (lhs: NodeJson | null, rhs: NodeJson | null): NodeJson => ({ type: 'assign', lhs, rhs });
 

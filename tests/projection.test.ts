@@ -150,7 +150,7 @@ describe('UnitNode projection matches the mathjs parse for every default unit', 
     // default vocabulary — no skip list: parser-shadowed entries (chain,
     // min, sec) are no longer in the list at all.
     for (const unit of defaultStaticVocabulary.units) {
-      const ast = fromJSON({ v: 2, root: { type: 'unit', value: { type: 'num', value: 5 }, unit } })!;
+      const ast = fromJSON({ v: 2, root: { type: 'expr', cells: [num(5), { type: 'unit', unit }] } })!;
       const folded = ast.toMathNode().evaluate();
       const oracle = parse(`5 ${unit}`).evaluate();
       if (oracle instanceof Unit) {
@@ -164,10 +164,44 @@ describe('UnitNode projection matches the mathjs parse for every default unit', 
 
   it('every accepted unit is evaluable (no validation/evaluation disagreement)', () => {
     for (const unit of ['mm', 'km', 'degC', 'us']) {
-      const ast = fromJSON({ v: 2, root: { type: 'unit', value: { type: 'num', value: 5 }, unit } })!;
+      const ast = fromJSON({ v: 2, root: { type: 'expr', cells: [num(5), { type: 'unit', unit }] } })!;
       expect(isEvaluable(ast), unit).toBe(true);
       expect(ast.toMathNode().evaluate()).toBeInstanceOf(Unit);
     }
+  });
+});
+
+describe('powered units: one unit in mathjs, one structure in the tree', () => {
+  const unitLabel = (unit: string): NodeJson => ({ type: 'unit', unit });
+  const quantity = (unit: string, exp?: NodeJson | null): NodeJson =>
+    exp === undefined ? expr(num(50), unitLabel(unit)) : expr(num(50), { type: 'pow', base: expr(unitLabel(unit)), exp });
+
+  it('a literal exponent folds to ONE unit value (mm^2, not a display of mm ^ 2)', () => {
+    const ast = fromJSON({ v: 2, root: quantity('mm', num(2)) })!;
+    const folded = ast.toMathNode().evaluate({}) as Unit;
+    expect(folded.isUnit).toBe(true);
+    // The fold's own claim: equal to the power mathjs would compute itself.
+    expect(folded.equals(parse('50 mm^2').evaluate({}))).toBe(true);
+    // …and the display carries no spaced power operator (the value, not a tree).
+    expect(String(folded)).toBe('50 mm^2');
+  });
+
+  it('a variable exponent stays a power OVER the unit value (a driven unit exponent)', () => {
+    const ast = fromJSON({ v: 2, root: quantity('mm', sym('x')) })!;
+    // @ts-expect-error mathjs Node.evaluate takes a scope
+    const value = ast.toMathNode().evaluate({ x: 2 }) as Unit;
+    expect(value.isUnit).toBe(true);
+    expect(value.equals(parse('50 mm^2').evaluate({}))).toBe(true);
+  });
+
+  it('a unit label projects to a unit VALUE — a scope variable of the same name cannot shadow it', () => {
+    // The bug the value carrier closes: mathjs resolves an unresolved symbol
+    // through the unit tables, so `2 mm` with `mm = 50` in scope read 100.
+    const ast = fromJSON({ v: 2, root: quantity('mm') })!;
+    // @ts-expect-error mathjs Node.evaluate takes a scope
+    const value = ast.toMathNode().evaluate({ mm: 50 }) as Unit;
+    expect(value.isUnit).toBe(true);
+    expect(value.equals(parse('50 mm').evaluate({}))).toBe(true);
   });
 });
 

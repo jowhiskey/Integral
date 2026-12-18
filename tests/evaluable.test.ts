@@ -32,7 +32,7 @@ describe('isEvaluable — all slots filled, no dangling glyphs, no illegal seams
       ['root square', new RootNode(new NumberNode(16))],
       ['root nth', new RootNode(new NumberNode(16), new NumberNode(3))],
       ['sub', new SubscriptNode('x', 'max')],
-      ['unit', new UnitNode(new NumberNode(50), 'mm')],
+      ['unit label beside its number (a quantity row)', new ExprNode([new NumberNode(50), new UnitNode('mm')])],
       [
         'composite (5+3)*2',
         new ExprNode([
@@ -46,8 +46,24 @@ describe('isEvaluable — all slots filled, no dangling glyphs, no illegal seams
         ]),
       ],
       [
-        'composite 2 * 50 mm (unit cell in the row)',
-        new ExprNode([new NumberNode(2), new GlyphNode('*'), new UnitNode(new NumberNode(50), 'mm')]),
+        'composite 2 * 50 mm (the unit label beside its number)',
+        new ExprNode([new NumberNode(2), new GlyphNode('*'), new NumberNode(50), new UnitNode('mm')]),
+      ],
+      // A powered unit is one operand: the row carries the value, and the
+      // exponent may be a literal or a variable (a driven unit exponent).
+      [
+        '50 mm^2',
+        new ExprNode([
+          new NumberNode(50),
+          new PowerNode(new ExprNode([new UnitNode('mm')]), new NumberNode(2)),
+        ]),
+      ],
+      [
+        '50 mm^x',
+        new ExprNode([
+          new NumberNode(50),
+          new PowerNode(new ExprNode([new UnitNode('mm')]), new SymbolNode('x')),
+        ]),
       ],
       ['assign, bare sym lhs', new AssignNode(new SymbolNode('x'), new NumberNode(5))],
       ['assign, sub lhs (OA-sub-lhs)', new AssignNode(new SubscriptNode('x', 'max'), new NumberNode(5))],
@@ -77,8 +93,12 @@ describe('isEvaluable — all slots filled, no dangling glyphs, no illegal seams
       ['root with incomplete index', new RootNode(new NumberNode(16), new SymbolNode(''))],
       ['mroot with an empty index slot', new RootNode(new NumberNode(16), null, true)],
       ['empty sub label', new SubscriptNode('x', '')],
-      ['empty unit name', new UnitNode(new NumberNode(5), '')],
-      ['unit with empty value', new UnitNode(null, 'mm')],
+      ['empty unit name', new UnitNode('')],
+      // The valueless rule is a rule about the ROW: a unit label alone is no
+      // value, and neither is a power over one.
+      ['unit label alone', new UnitNode('mm')],
+      ['unit power alone', new PowerNode(new ExprNode([new UnitNode('mm')]), new NumberNode(2))],
+      ['unit power alone with a variable exponent', new PowerNode(new ExprNode([new UnitNode('mm')]), new SymbolNode('x'))],
       ['nested incomplete', new ExprNode([new NumberNode(1), new GlyphNode('+'), new FractionNode(null, null)])],
       ['assign, number lhs', new AssignNode(new NumberNode(5), new NumberNode(3))],
       ['assign, empty-name sym lhs', new AssignNode(new SymbolNode(''), new NumberNode(3))],

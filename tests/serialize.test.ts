@@ -38,7 +38,7 @@ describe('roundtrip: fromJSON(toJSON(ast))', () => {
     ['root square', new RootNode(new NumberNode(16))],
     ['root nth', new RootNode(new NumberNode(16), new NumberNode(3))],
     ['sub', new SubscriptNode('x', 'max')],
-    ['unit', new UnitNode(new NumberNode(50), 'mm')],
+    ['unit', new UnitNode('mm')],
     ['assign', new AssignNode(new SymbolNode('x'), new ExprNode([new NumberNode(5), new GlyphNode('+'), new NumberNode(3)]))],
     [
       'composite (5+3)*2',
@@ -57,7 +57,7 @@ describe('roundtrip: fromJSON(toJSON(ast))', () => {
     ['incomplete: empty paren row', new ExprNode([new GlyphNode('('), new GlyphNode(')')])],
     ['incomplete: empty root', new RootNode(null, null)],
     ['incomplete: empty sub', new SubscriptNode('', '')],
-    ['incomplete: empty unit name', new UnitNode(new NumberNode(5), '')],
+    ['incomplete: empty unit name', new UnitNode('')],
     ['incomplete: empty sym name', new SymbolNode('')],
   ];
 
@@ -129,7 +129,10 @@ describe('fromJSON rejects invalid trees', () => {
     ['sym name is a number', { v: 2, root: { type: 'sym', name: 5 } }],
     ['root index is a string', { v: 2, root: { type: 'root', radicand: { type: 'num', value: 16 }, index: '3' } }],
     ['sub base is an object', { v: 2, root: { type: 'sub', base: { type: 'sym', name: 'x' }, sub: 'max' } }],
-    ['unit value is a number', { v: 2, root: { type: 'unit', value: 50, unit: 'mm' } }],
+    // The retired pair field: a unit carries no value, and the boundary
+    // REFUSES the field by name (no migration, no silent reshape).
+    ['unit carrying a value node (the retired pair)', { v: 2, root: { type: 'unit', value: { type: 'num', value: 50 }, unit: 'mm' } }],
+    ['unit carrying a null value field', { v: 2, root: { type: 'unit', value: null, unit: 'mm' } }],
     ['frac den is a string', { v: 2, root: { type: 'frac', num: { type: 'num', value: 1 }, den: 'x' } }],
     ['nested unknown type tag', { v: 2, root: { type: 'expr', cells: [{ type: 'bogus' }] } }],
     ['flat row nested in fn args', { v: 2, root: { type: 'fn', name: 'f', args: [[{ type: 'num', value: 1 }]] } }],
@@ -157,7 +160,7 @@ describe('fromJSON rejects invalid trees', () => {
 describe('fromJSON unit-field validation (vocabulary membership)', () => {
   const unitEnvelope = (unit: string) => ({
     v: 2,
-    root: { type: 'unit', value: { type: 'num', value: 50 }, unit },
+    root: { type: 'unit', unit },
   });
 
   it.each([
@@ -175,7 +178,7 @@ describe('fromJSON unit-field validation (vocabulary membership)', () => {
       v: 2,
       root: {
         type: 'expr',
-        cells: [{ type: 'num', value: 1 }, { type: 'unit', value: { type: 'num', value: 2 }, unit: 'width' }],
+        cells: [{ type: 'num', value: 1 }, { type: 'unit', unit: 'width' }],
       },
     };
     expect(() => fromJSON(bad)).toThrow(/not a unit in the vocabulary/);
@@ -183,20 +186,20 @@ describe('fromJSON unit-field validation (vocabulary membership)', () => {
 
   it.each(['m', 'kg', 's', 'km', 'cm', 'mm'])('accepts real unit %s (base and prefixed spot checks)', (unit) => {
     const ast = fromJSON(unitEnvelope(unit));
-    expect(ast).toEqual(new UnitNode(new NumberNode(50), unit));
+    expect(ast).toEqual(new UnitNode(unit));
     expect(toJSON(ast)).toEqual(unitEnvelope(unit));
   });
 
   it('keeps the empty unit string legal (incomplete-tree rule)', () => {
     const ast = fromJSON(unitEnvelope(''));
-    expect(ast).toEqual(new UnitNode(new NumberNode(50), ''));
+    expect(ast).toEqual(new UnitNode(''));
     expect(isEvaluable(ast)).toBe(false);
   });
 
   it('accepts custom-vocabulary units when a vocabulary is passed, rejects them otherwise', () => {
     const custom: StaticVocabulary = { constants: [], units: ['widget'], functions: [] };
     const ast = fromJSON(unitEnvelope('widget'), custom);
-    expect(ast).toEqual(new UnitNode(new NumberNode(50), 'widget'));
+    expect(ast).toEqual(new UnitNode('widget'));
     expect(() => fromJSON(unitEnvelope('widget'))).toThrow(/not a unit in the vocabulary/);
   });
 });

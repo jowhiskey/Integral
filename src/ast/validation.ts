@@ -46,12 +46,14 @@ export class ValidationLimitError extends ValidationError {
 //
 // A pow base must be ONE operand unit: a multi-unit expr base must be fully
 // paren-wrapped (the paren span is the only way to exponentiate a product —
-// `2+3` as a base reads ambiguously, `(2+3)^2` is explicit), and a valued unit
-// is not a base (the value is a separate factor: `50mm^2` reads 50·mm², never
-// (50mm)²). Fractions/roots are immune: their 2D structure shows the grouping
-// without parens. This predicate walks raw JSON (unknown input at the
-// contract boundary AND the reducer's working copy alike) and returns a
-// human-readable description of the FIRST violation, or null.
+// `2+3` as a base reads ambiguously, `(2+3)^2` is explicit). A unit label IS
+// one operand unit, so `mm^2` needs no exception: the number a unit belongs to
+// is never inside it (a unit carries no value), which is what keeps
+// `50mm^2` reading 50·mm² and never (50mm)². Fractions/roots are immune: their
+// 2D structure shows the grouping without parens. This predicate walks raw
+// JSON (unknown input at the contract boundary AND the reducer's working copy
+// alike) and returns a human-readable description of the FIRST violation, or
+// null.
 
 /** Raw-JSON glyph-cell check (the walk here is on untrusted JSON, not nodes). */
 function isGlyphJson(value: unknown, glyph?: string): boolean {
@@ -111,16 +113,12 @@ function rawExprUnits(cells: unknown): { count: number; singleSpan: boolean } {
   return { count, singleSpan: count === 1 && tokens.length === 1 && tokens[0].kind === 'span' };
 }
 
-/** The pow-base violation of a candidate base, or null. A valued unit counts
- *  as two factors (value × label) and is rejected the same way. An expr base
- *  must be a single operand unit — a multi-unit expr base must be fully
+/** The pow-base violation of a candidate base, or null. An expr base must be
+ *  a single operand unit — a multi-unit expr base must be fully
  *  paren-wrapped. */
 function powBaseViolationOf(base: unknown, at: string): string | null {
   if (base !== null && typeof base === 'object' && !Array.isArray(base)) {
     const b = base as Record<string, unknown>;
-    if (b.type === 'unit' && b.value !== null && b.value !== undefined) {
-      return `${at} is a valued unit — the value is a separate factor and must stay outside the exponent`;
-    }
     if (b.type === 'expr') {
       const { count, singleSpan } = rawExprUnits(b.cells);
       if (count > 1 && !singleSpan) {
@@ -133,8 +131,8 @@ function powBaseViolationOf(base: unknown, at: string): string | null {
 
 /**
  * Find the first pow-base violation in a JSON tree (re-expressed on expr
- * cells): a pow whose base is a multi-unit unfenced expr or a valued unit.
- * Returns a description of the violation, or null when the tree is clean.
+ * cells): a pow whose base is a multi-unit unfenced expr. Returns a
+ * description of the violation, or null when the tree is clean.
  * Exported so the editing engine's reducer can apply the same rule as a
  * no-op backstop on every op result (the fromJSON boundary rejects loudly).
  */
@@ -161,8 +159,6 @@ export function powBaseViolation(root: unknown, path = 'root'): string | null {
         return visit(node.num, `${at}.num`) ?? visit(node.den, `${at}.den`);
       case 'root':
         return visit(node.radicand, `${at}.radicand`) ?? visit(node.index, `${at}.index`);
-      case 'unit':
-        return visit(node.value, `${at}.value`);
       case 'assign':
         return visit(node.lhs, `${at}.lhs`) ?? visit(node.rhs, `${at}.rhs`);
       case 'expr': {

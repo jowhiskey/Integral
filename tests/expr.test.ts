@@ -44,7 +44,7 @@ const expr = (...cells: NodeJson[]): NodeJson => ({ type: 'expr', cells });
 const frac = (n: NodeJson | null, d: NodeJson | null): NodeJson => ({ type: 'frac', num: n, den: d });
 const pow = (b: NodeJson | null, e: NodeJson | null): NodeJson => ({ type: 'pow', base: b, exp: e });
 const fn = (name: string, ...args: NodeJson[]): NodeJson => ({ type: 'fn', name, args });
-const unit = (value: NodeJson | null, u: string): NodeJson => ({ type: 'unit', value, unit: u });
+const unit = (u: string): NodeJson => ({ type: 'unit', unit: u });
 const env = (root: NodeJson | null): Envelope => ({ v: 2, root });
 const load = (root: NodeJson): MathNode => fromJSON(env(root)) as MathNode;
 const evalOf = (node: MathNode): unknown => node.toMathNode().evaluate();
@@ -123,7 +123,7 @@ describe('expr projection parity (2026-12-15 recon spike, 13/13 pin set)', () =>
     expect(parse('sin(2+3)').type).toBe('FunctionNode');
     // and the expr fold agrees: a lone sym cell splices to a SymbolNode, a unit cell to the unit expr
     expect(load(expr(sym('m'))).toMathNode().type).toBe('SymbolNode');
-    expect(load(expr(unit(num(50), 'mm'))).toMathNode().evaluate().toString()).toBe('50 mm');
+    expect(load(expr(num(50), unit('mm'))).toMathNode().evaluate().toString()).toBe('50 mm');
   });
 
   it('fn stays structural: a fn cell splices to a FunctionNode (sin(2+3) evaluates)', () => {
@@ -202,7 +202,7 @@ describe('fromJSON boundary (expr cells, sym names, budgets, pow-base rule)', ()
 
   it('roundtrip: toJSON(fromJSON(e)) is byte-equal for a balanced expr', () => {
     const e = env(
-      expr(num(2), glyph('+'), num(3), glyph('*'), frac(sym('x'), num(4)), glyph('('), sym('y'), glyph(')'), glyph(','), unit(num(50), 'mm')),
+      expr(num(2), glyph('+'), num(3), glyph('*'), frac(sym('x'), num(4)), glyph('('), sym('y'), glyph(')'), glyph(','), num(50), unit('mm')),
     );
     expect(toJSON(fromJSON(e))).toEqual(e);
   });
@@ -257,7 +257,8 @@ describe('programmatic construction', () => {
       new FractionNode(new SymbolNode('x'), new NumberNode(4)),
       new GlyphNode('*'),
       new PowerNode(new NumberNode(3), new NumberNode(2)),
-      new UnitNode(new NumberNode(50), 'mm'),
+      new NumberNode(50),
+      new UnitNode('mm'),
       new FunctionNode('sin', [new ExprNode([new NumberNode(1)])]),
     ]);
     const envelope = toJSON(node);
@@ -269,7 +270,8 @@ describe('programmatic construction', () => {
           frac(sym('x'), num(4)),
           glyph('*'),
           pow(num(3), num(2)),
-          unit(num(50), 'mm'),
+          num(50),
+          unit('mm'),
           fn('sin', expr(num(1))),
         ),
       ),

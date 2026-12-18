@@ -162,12 +162,12 @@ export function candidatesFor(
       (prefix.length >= MIN_PREFIX && group.names.includes(unit) && unit.toLowerCase().startsWith(lowerPrefix));
     if (!hit) continue;
     seenGroups.add(group);
-    out.push({ kind: 'unit', label: group.label, node: { type: 'unit', value: null, unit: group.canonical }, caret: { at: 'token-end' } });
+    out.push({ kind: 'unit', label: group.label, node: { type: 'unit', unit: group.canonical }, caret: { at: 'token-end' } });
   }
   // Pow-unit alias entry, synthesized from the typed run itself: a prefix
   // `letters + 2|3` whose letter base is a known unit offers the pow of that
   // base unit (mm2 → mm²) — never a flat "mm2" label. The confirm inserts
-  // pow{unit{null, base}, exp} with the caret behind the WHOLE msup — no □.
+  // pow{unit{base}, exp} with the caret behind the WHOLE msup — no □.
   // The box list label stays the plain typed string.
   const powAlias = /^(\p{L}+)([23])$/u.exec(prefix);
   if (powAlias !== null && unitSet.has(powAlias[1])) {
@@ -176,7 +176,7 @@ export function candidatesFor(
       label: prefix,
       node: {
         type: 'pow',
-        base: { type: 'unit', value: null, unit: powAlias[1] },
+        base: { type: 'unit', unit: powAlias[1] },
         exp: { type: 'num', value: Number(powAlias[2]) },
       },
       caret: { at: 'node-end' },

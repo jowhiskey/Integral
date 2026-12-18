@@ -156,8 +156,8 @@ describe('toMathML: incomplete trees render, never throw (display, not evaluatio
       ],
       [
         'empty unit name (pinned incomplete-state exception)',
-        env({ type: 'unit', value: num(50), unit: '' }),
-        M`<math><mrow><mn>50</mn><mi mathvariant="normal"></mi></mrow></math>`,
+        env({ type: 'unit', unit: '' }),
+        M`<math><mi mathvariant="normal"></mi></math>`,
       ],
       [
         'missing content slots treated as null',
@@ -165,34 +165,34 @@ describe('toMathML: incomplete trees render, never throw (display, not evaluatio
         M`<math><mfrac><mi>□</mi><mi>□</mi></mfrac></math>`,
       ],
       [
-        'unit denominator wraps in a single mrow (x/50mm)',
-        env({ type: 'frac', num: sym('x'), den: { type: 'unit', value: num(50), unit: 'mm' } }),
-        M`<math><mfrac><mi>x</mi><mrow><mn>50</mn><mspace width="0.1667em"/><mi mathvariant="normal">mm</mi></mrow></mfrac></math>`,
+        'quantity row (50 mm) in a denominator — the label sits upright beside its number',
+        env({ type: 'frac', num: sym('x'), den: expr(num(50), { type: 'unit', unit: 'mm' }) }),
+        M`<math><mfrac><mi>x</mi><mrow><mn>50</mn><mi mathvariant="normal">mm</mi></mrow></mfrac></math>`,
       ],
       [
-        'null numerator next to a unit denominator',
-        env({ type: 'frac', num: null, den: { type: 'unit', value: num(50), unit: 'mm' } }),
-        M`<math><mfrac><mi>□</mi><mrow><mn>50</mn><mspace width="0.1667em"/><mi mathvariant="normal">mm</mi></mrow></mfrac></math>`,
+        'null numerator next to a quantity-row denominator',
+        env({ type: 'frac', num: null, den: expr(num(50), { type: 'unit', unit: 'mm' }) }),
+        M`<math><mfrac><mi>□</mi><mrow><mn>50</mn><mi mathvariant="normal">mm</mi></mrow></mfrac></math>`,
       ],
       [
-        'unit with a null value in a pow exponent slot (Fix 1: bare label, no □)',
-        env({ type: 'pow', base: sym('x'), exp: { type: 'unit', value: null, unit: 'mm' } }),
+        'unit label in a pow exponent slot (bare label, no □)',
+        env({ type: 'pow', base: sym('x'), exp: { type: 'unit', unit: 'mm' } }),
         M`<math><msup><mi>x</mi><mi mathvariant="normal">mm</mi></msup></math>`,
       ],
       [
         'empty-string unit in a fraction numerator',
-        env({ type: 'frac', num: { type: 'unit', value: num(50), unit: '' }, den: sym('y') }),
-        M`<math><mfrac><mrow><mn>50</mn><mi mathvariant="normal"></mi></mrow><mi>y</mi></mfrac></math>`,
+        env({ type: 'frac', num: { type: 'unit', unit: '' }, den: sym('y') }),
+        M`<math><mfrac><mi mathvariant="normal"></mi><mi>y</mi></mfrac></math>`,
       ],
       [
-        'unit radicand in a square root (msqrt slot)',
-        env({ type: 'root', radicand: { type: 'unit', value: num(50), unit: 'mm' } }),
-        M`<math><msqrt><mrow><mn>50</mn><mspace width="0.1667em"/><mi mathvariant="normal">mm</mi></mrow></msqrt></math>`,
+        'quantity row in a square root (msqrt slot)',
+        env({ type: 'root', radicand: expr(num(50), { type: 'unit', unit: 'mm' }) }),
+        M`<math><msqrt><mrow><mn>50</mn><mi mathvariant="normal">mm</mi></mrow></msqrt></math>`,
       ],
       [
-        'unit index in an nth root (mroot slot)',
-        env({ type: 'root', radicand: num(16), index: { type: 'unit', value: num(50), unit: 'mm' } }),
-        M`<math><mroot><mn>16</mn><mrow><mn>50</mn><mspace width="0.1667em"/><mi mathvariant="normal">mm</mi></mrow></mroot></math>`,
+        'quantity row as an nth-root index (mroot slot)',
+        env({ type: 'root', radicand: num(16), index: expr(num(50), { type: 'unit', unit: 'mm' }) }),
+        M`<math><mroot><mn>16</mn><mrow><mn>50</mn><mi mathvariant="normal">mm</mi></mrow></mroot></math>`,
       ],
       [
         'dot flag renders 5. inside an expr',
@@ -318,7 +318,7 @@ describe('toMathML: fixed-arity slots wrap multi-element fragments in a single m
       : envelopeStripped(mathml);
   };
 
-  const unit50mm = (): UnitNode => new UnitNode(new NumberNode(50), 'mm');
+  const unit50mm = (): UnitNode => new UnitNode('mm');
   const parenAdd = (): ExprNode =>
     new ExprNode([new GlyphNode('('), new NumberNode(5), new GlyphNode('+'), new NumberNode(3), new GlyphNode(')')]);
 
@@ -326,22 +326,23 @@ describe('toMathML: fixed-arity slots wrap multi-element fragments in a single m
   it('the same tree through fromJSON renders byte-identical', () => {
     const ast = fromJSON({
       v: 2,
-      root: { type: 'frac', num: { type: 'sym', name: 'x' }, den: { type: 'unit', value: { type: 'num', value: 50 }, unit: 'mm' } },
+      root: {
+        type: 'frac',
+        num: { type: 'sym', name: 'x' },
+        den: { type: 'expr', cells: [{ type: 'num', value: 50 }, { type: 'unit', unit: 'mm' }] },
+      },
     });
     expect(toMathML(ast)).toBe(
-      M`<math><mfrac><mi>x</mi><mrow><mn>50</mn><mspace width="0.1667em"/><mi mathvariant="normal">mm</mi></mrow></mfrac></math>`,
+      M`<math><mfrac><mi>x</mi><mrow><mn>50</mn><mi mathvariant="normal">mm</mi></mrow></mfrac></math>`,
     );
   });
 
-  // Fragment kinds × fixed-arity slots. UnitNode is the only multi-element
-  // producer (value + mspace + unit label as loose siblings); expr rows,
-  // function rows, and paren rows carry their own mrow and must NOT be
-  // double-wrapped (single-element controls below).
+  // Fragment kinds × fixed-arity slots. A unit label and a number are single
+  // elements; expr rows, function rows and paren rows carry their own mrow and
+  // must NOT be double-wrapped (single-element controls below).
   const fragments: [string, MathNode, boolean][] = [
-    ['unit 50 mm (value + mspace + label)', unit50mm(), true],
-    ['unit with null value (bare label — no placeholder, Fix 1)', new UnitNode(null, 'mm'), false],
-    ['unit with empty unit string (value + empty label)', new UnitNode(new NumberNode(50), ''), true],
-    ['unit with a paren-row value (nested row stays intact)', new UnitNode(parenAdd(), 'mm'), true],
+    ['unit label mm', unit50mm(), false],
+    ['unit with empty unit string', new UnitNode(''), false],
     ['number', new NumberNode(50), false],
     ['symbol', new SymbolNode('x'), false],
     ['expr add row', new ExprNode([new SymbolNode('a'), new GlyphNode('+'), new SymbolNode('b'), new GlyphNode('+'), new SymbolNode('c')]), false],

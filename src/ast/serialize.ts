@@ -206,9 +206,6 @@ function validateBudgets(root: unknown): void {
         push(node.radicand);
         push(node.index);
         break;
-      case 'unit':
-        push(node.value);
-        break;
       case 'assign':
         push(node.lhs);
         push(node.rhs);
@@ -336,11 +333,21 @@ function parseNode(value: unknown, path: string, allowedUnits: ReadonlySet<strin
       return new SubscriptNode(base, sub);
     }
     case 'unit': {
+      // A unit label carries no value: the number it belongs to is the cell
+      // beside it, and a power over it is a pow node. The retired `value`
+      // field is REFUSED by name — there is no migration, and a stored pair
+      // must read as a clean validation error, never as a silently reshaped
+      // tree (the host surfaces it per block).
+      if (node.value !== undefined) {
+        throw new ValidationError(
+          `fromJSON: ${path}.value is not part of a unit node — a unit carries no value (drop the field; a quantity's number is its own cell)`,
+        );
+      }
       const unit = optString(node.unit, `${path}.unit`);
       if (unit !== '' && !allowedUnits.has(unit)) {
         throw new ValidationError(`fromJSON: ${path}.unit is not a unit in the vocabulary (got ${JSON.stringify(unit)})`);
       }
-      return new UnitNode(parseNode(node.value, `${path}.value`, allowedUnits, inExpr), unit);
+      return new UnitNode(unit);
     }
     case 'assign':
       // Shape only (the `=` key): each slot is any single node or null

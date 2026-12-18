@@ -48,7 +48,7 @@ describe('persistence round-trip survives JSON serialization', () => {
     ['root square', new RootNode(new NumberNode(16))],
     ['root nth', new RootNode(new NumberNode(16), new NumberNode(3))],
     ['sub', new SubscriptNode('x', 'max')],
-    ['unit', new UnitNode(new NumberNode(50), 'mm')],
+    ['unit', new UnitNode('mm')],
     ['incomplete: dangling glyph cell', new ExprNode([new NumberNode(5), new GlyphNode('+')])],
     ['incomplete: empty fraction', new FractionNode(new NumberNode(1), null)],
     ['empty formula', null],

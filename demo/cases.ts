@@ -239,7 +239,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'P = 230 V · 2 A — electrical power with values',
     stress: 'two unit nodes in a flat row; caret at the first unit label’s end — type a digit, Backspace.',
     envelope: env(asg(expr(sym('P')), op('multiply', unit(num(230), 'V'), unit(num(2), 'A')))),
-    caret: tk(['rhs', 0], 1),
+    caret: tk(['rhs', 1], 1),
     value: '230 V * 2 A',
   },
   {
@@ -248,7 +248,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'U = 4.7 kohm · 0.02 A — Ohm’s law with prefixed units',
     stress: 'decimal coefficient × prefixed unit; caret at the row end — type `=` or `*`, Ctrl+Z.',
     envelope: env(asg(expr(sym('U')), op('multiply', unit(num(4.7), 'kohm'), unit(num(0.02), 'A')))),
-    caret: tk(['rhs', 2], 1),
+    caret: tk(['rhs', 4], 1),
     value: '4.7 kohm * 0.02 A',
   },
   {
@@ -257,7 +257,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'tau = 10 kohm · 100 nF — RC time constant',
     stress: 'prefixed units on both sides of a multiply; caret between them — Backspace, Del, type a digit.',
     envelope: env(asg(expr(sym('tau')), op('multiply', unit(num(10), 'kohm'), unit(num(100), 'nF')))),
-    caret: tk(['rhs', 2, 'value'], 0),
+    caret: tk(['rhs', 3], 0),
     value: '10 kohm * 100 nF',
   },
   {
@@ -279,7 +279,7 @@ export const CASES: readonly CatalogCase[] = [
         ),
       ),
     ),
-    caret: rw(['rhs', 'den', 4, 'radicand'], 2),
+    caret: rw(['rhs', 'den', 4, 'radicand'], 3),
     value: '1 / (2 pi sqrt(10 mH * 100 nF))',
   },
   {
@@ -293,7 +293,7 @@ export const CASES: readonly CatalogCase[] = [
         op('multiply', frac(num(1), num(2)), unit(num(470), 'uF'), pow(group(unit(num(400), 'V')), num(2))),
       ),
     ),
-    caret: tk(['rhs', 2], 2),
+    caret: tk(['rhs', 3], 2),
     value: '0.5 * 470 uF * (400 V)^2',
   },
   {
@@ -307,8 +307,11 @@ export const CASES: readonly CatalogCase[] = [
         op('multiply', frac(num(1), num(2)), unit(num(20), 'Nmm'), pow(group(unit(num(30), 'mm')), num(2))),
       ),
     ),
-    caret: rw(['rhs', 4, 'base'], 1),
-    value: '0.5 * 20 Nmm * (30 mm)^2',
+    caret: rw(['rhs', 5, 'base'], 1),
+    // NO value oracle on purpose: mathjs 15.2.0 throws on a unit defined with a
+    // division (`createUnit('Nmm', 'N/mm')` — even a bare `20 Nmm` fails inside
+    // mathjs), so there is no oracle expression to agree with. The seed still
+    // exercises the host-vocabulary unit token and the paren pow.
   },
   {
     id: 'EL-10',
@@ -352,7 +355,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'M = 250 N · 0.8 m — bending moment',
     stress: 'unit × unit with a decimal coefficient; caret at the row end.',
     envelope: env(asg(expr(sym('M')), op('multiply', unit(num(250), 'N'), unit(num(0.8), 'm')))),
-    caret: tk(['rhs', 2], 1),
+    caret: tk(['rhs', 4], 1),
     value: '250 N * 0.8 m',
   },
   {
@@ -366,7 +369,7 @@ export const CASES: readonly CatalogCase[] = [
         frac(unit(num(1200), 'N'), op('multiply', unit(num(20), 'mm'), unit(num(12), 'mm'))),
       ),
     ),
-    caret: rw(['rhs', 'den'], 1),
+    caret: rw(['rhs', 'den'], 2),
     value: '1200 N / (20 mm * 12 mm)',
   },
 
@@ -405,7 +408,7 @@ export const CASES: readonly CatalogCase[] = [
     label: 'v = (12 m) / (4 s) — speed from a unit chain',
     stress: 'unit nodes inside a frac, compound dimension out; caret in the numerator label — Backspace.',
     envelope: env(asg(expr(sym('v')), frac(unit(num(12), 'm'), unit(num(4), 's')))),
-    caret: tk(['rhs', 'num'], 1),
+    caret: tk(['rhs', 'num', 1], 1),
     value: '12 m / 4 s',
   },
 ];

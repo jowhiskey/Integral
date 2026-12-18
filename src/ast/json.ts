@@ -38,7 +38,11 @@ export type NodeJson =
   // when true so existing byte output is unchanged.
   | { type: 'root'; radicand: NodeJson | null; index?: NodeJson | null; mroot?: boolean }
   | { type: 'sub'; base: string; sub: string }
-  | { type: 'unit'; value: NodeJson | null; unit: string }
+  // unit: ONE unit-name label (a flat identifier of the session vocabulary).
+  // A power over a unit is a `pow` node and the number it belongs to is the
+  // cell beside it — a unit carries no value of its own, so a `value` key is
+  // not part of the contract (fromJSON rejects it).
+  | { type: 'unit'; unit: string }
   // assign (the `=` key feature — additive): lhs/rhs each hold ANY single
   // expression node or null (empty slot). Shape-only validation — identifier
   // validity is NOT checked here; assignment-ness lives in isEvaluable (the

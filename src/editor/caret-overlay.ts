@@ -161,20 +161,6 @@ const extentRect = (rendered: RenderedMath, path: Path): RectLike | null => {
   return unionRect(rectOf(ext.first), rectOf(ext.last));
 };
 
-/** The unit-seam caret paints MID-WAY between the value's right edge and
- *  the label's left edge (equal spacing) — the preferred position, applied
- *  consistently to BOTH seam states (the label's offset 0 and the value's
- *  end, the seam's twin). Overlay anchor choice only — no engine state
- *  change. Null when either side has no rendered element (a valueless unit
- *  keeps the plain label anchor). */
-function unitSeamMidX(rendered: RenderedMath, unitPath: Path): number | null {
-  const valueRect = extentRect(rendered, [...unitPath, 'value']);
-  const labelEl = rendered.elementByPath.get(pathKey(unitPath));
-  if (valueRect === null || labelEl === undefined) return null;
-  const labelRect = rectOf(labelEl);
-  return (valueRect.right + labelRect.left) / 2;
-}
-
 /** A legal juxtaposition pair of expr cells: no illegal seam between the
  *  two — the gate's own pairwise check (exprSeamIndicesJson) run on the
  *  two-cell row. */
@@ -426,17 +412,6 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
         const r = rectOf(ph);
         return { x: r.left, y: r.top, height: r.height };
       }
-      // A valueless unit renders no □ placeholder, so its value slot
-      // caret anchors at the unit's own label element (left edge) — the
-      // plain label anchor, never invisible.
-      const owner = nodeAt(env, caret.path);
-      if (owner !== null && owner.type === 'unit' && caret.slot === 'value') {
-        const labelEl = rendered.elementByPath.get(pathKey(caret.path));
-        if (labelEl !== undefined) {
-          const r = rectOf(labelEl);
-          return { x: r.left, y: r.top, height: r.height };
-        }
-      }
       return null;
     }
     case 'row': {
@@ -534,22 +509,6 @@ export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath)
       if (tr === null) return null;
       const { rect, len } = tr;
       if (!Number.isInteger(caret.index) || caret.index < 0 || caret.index > len) return null;
-      // The unit seam's two states — the label's offset 0 and the
-      // value's end (a token caret on the unit's 'value' slot) — both
-      // anchor at the midway x between value and label.
-      {
-        const lastStep = caret.path[caret.path.length - 1];
-        const unitPath: Path | null =
-          node.type === 'unit' && caret.index === 0 && len > 0
-            ? caret.path
-            : node.type !== 'unit' && caret.index === len && lastStep === 'value'
-              ? caret.path.slice(0, -1)
-              : null;
-        if (unitPath !== null && nodeAt(env, unitPath)?.type === 'unit') {
-          const mid = unitSeamMidX(rendered, unitPath);
-          if (mid !== null) return { x: mid, y: rect.top, height: rect.height };
-        }
-      }
       const pairMid = pairSeamAnchor(env, caret, rendered);
       if (pairMid !== null) return pairMid;
       // Per-glyph x when the platform measures ranges; linear
