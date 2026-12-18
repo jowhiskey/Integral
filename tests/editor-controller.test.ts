@@ -141,6 +141,37 @@ describe('suggestion band: two triggers, two offers (owner ruling 2026-12-18)', 
     expect(controller.suggestionOpen()).toBe(true); // the edit re-armed the station
     expect(controller.getEnvelope().root).toEqual(expr(sym('mm'), glyph('+'), num(5)));
   });
+
+  it('a HOST re-render is not an entry: a vocabulary push or a hover wash never conjures the offer', () => {
+    const { controller, container } = make({ v: 2, root: expr(sym('mm')) });
+    container.focus();
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 2 });
+    expect(controller.suggestionOpen()).toBe(false); // the mount seed offers nothing
+    // Both of these re-render from outside with no caret change at all — the
+    // two triggers are typing and a caret entry, and neither is one.
+    controller.setContextual({ names: ['x'] });
+    expect(controller.suggestionOpen()).toBe(false);
+    controller.setWashedVariable('mm');
+    expect(controller.suggestionOpen()).toBe(false);
+    controller.setWashedVariable(null);
+    expect(controller.suggestionOpen()).toBe(false);
+    // The real trigger is untouched: a placement still offers the conversion.
+    controller.placeCaret({ kind: 'token', path: [0], index: 1 });
+    expect(controller.suggestionOpen()).toBe(true);
+  });
+
+  it('a horizontal arrow cancels the offer for that station, and the move itself does not re-open it (Esc parity)', () => {
+    const { controller, container } = make({ v: 2, root: expr(sym('mm'), glyph('+'), num(5)) });
+    container.focus();
+    controller.placeCaret({ kind: 'token', path: [0], index: 0 });
+    expect(controller.suggestionOpen()).toBe(true);
+    press(container, 'ArrowRight'); // 0 → 1: the caret never leaves the token
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 1 });
+    expect(controller.suggestionOpen()).toBe(false);
+    controller.placeCaret({ kind: 'row', path: [], index: 1 }); // leave the token
+    controller.placeCaret({ kind: 'token', path: [0], index: 1 }); // come back
+    expect(controller.suggestionOpen()).toBe(true); // the symbol is never burned
+  });
 });
 
 describe('EditorController: full rebuild per tree change', () => {

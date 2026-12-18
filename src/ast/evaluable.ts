@@ -34,8 +34,10 @@ import {
  * cell, or a power over one. Such a node is no value by itself — the
  * valueless rule is a rule about the ROW, so it becomes a quantity only beside
  * another evaluable operand (`50 [mm]` evaluates, `[mm]`, `[mm]^2` and `[mm]^x`
- * alone do not). A one-cell expr unwraps: structure slots hold exprs.
- * Exported for the host's evaluation boundary (offsheet's DAG): a host that
+ * alone do not). A one-cell expr unwraps: structure slots hold exprs. An
+ * exponent slot holding nothing is INCOMPLETE, not valueless — no value stands
+ * anywhere in that row yet.
+ * Exported for the host's evaluation boundary (its DAG): a host that
  * reports WHY a tree declines must apply exactly this rule, never a copy.
  */
 export function unitOnly(node: MathNode | null): boolean {
@@ -46,8 +48,8 @@ export function unitOnly(node: MathNode | null): boolean {
   }
   if (node.type === 'unit') return (node as UnitNode).unit !== '';
   if (node.type === 'pow') {
-    const base = (node as PowerNode).base;
-    return base !== null && unitOnly(base);
+    const pow = node as PowerNode;
+    return pow.exp !== null && pow.base !== null && unitOnly(pow.base);
   }
   return false;
 }
@@ -110,8 +112,8 @@ function isEvaluableAt(node: MathNode | null, atRoot: boolean): boolean {
       // SubscriptNode (assignLhsName), + the rhs evaluable. Every other lhs
       // shape (empty, number, multi-node row, group, structure, unit) is
       // DECLINED evaluation — storable, renders, the node persists (no
-      // structural dissolve); the state flips live with the lhs content,
-      // like unit-ness flips with the letter run.
+      // structural dissolve); the state flips live with the lhs content, so a
+      // label that frees the lhs re-arms evaluation in the same keystroke.
       if (!atRoot) return false;
       const assign = node as AssignNode;
       return assignLhsName(assign.lhs) !== null && isEvaluableAt(assign.rhs, false);

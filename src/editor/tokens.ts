@@ -6,7 +6,7 @@
 
 /** Fallback values for the tokens Integral's CSS consumes: the formula-layer
  *  glyph tokens (styling seam) plus the overlay chrome tokens (suggestion
- *  band/box). Values mirror the offsheet DESIGN token set. */
+ *  band/box). Values mirror the host DESIGN token set. */
 export const FALLBACK_TOKENS = {
   'variable-text': '#2d6247',
   'variable-tint': '#d9ece0',

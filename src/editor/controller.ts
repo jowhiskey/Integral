@@ -491,8 +491,12 @@ export class EditorController {
    *  - a CARET ENTRY into an existing unit-named symbol that names exactly one
    *    vocabulary unit → the DIRECT conversion alone (never a list, never a
    *    mutation). No exact name = no offer.
+   *  `entry` marks the calls that ARE a caret entry (a placement, a move). A
+   *  plain re-render — a host pushing vocabulary, a hover wash — is neither
+   *  trigger: it never opens the direct offer into a station the caret merely
+   *  rests in, and it leaves an open one standing.
    *  Closes the UI when neither holds. */
-  private refreshSuggestions(): void {
+  private refreshSuggestions(entry = false): void {
     if (this.suppressSuggest) {
       this.suppressSuggest = false;
       this.closeSuggest();
@@ -507,7 +511,9 @@ export class EditorController {
       return;
     }
     if (!fromEdit) {
-      // CARET ENTRY: the offer waits for Tab — entering never mutates.
+      // CARET ENTRY: the offer waits for Tab — entering never mutates. Only an
+      // actual entry opens it; a re-render is not one.
+      if (!entry) return;
       const name = this.caretSymbolName(caret);
       const direct =
         name === null
@@ -599,6 +605,15 @@ export class EditorController {
     }
   }
 
+  /** Dismiss the caret-entry offer for the station the caret sits in — Esc
+   *  and the horizontal arrows. The dismissal is the STATION's: the symbol is
+   *  never burned, so leaving the token or a fresh edit re-opens it. */
+  private dismissEntryOffer(): void {
+    const caret = this.state.caret;
+    this.entryDismissed = caret.kind === 'token' && caret.label === undefined ? pathKey(caret.path) : null;
+    this.closeSuggest();
+  }
+
   /** One keydown while the suggestion UI is open. Returns true when
    *  consumed: Esc dismisses; Tab confirms (box open → the selected
    *  match; band with a single match → it directly; band with several →
@@ -616,9 +631,7 @@ export class EditorController {
       event.preventDefault();
       // Esc dismisses the offer for THIS caret station only: the symbol is
       // never burned — leaving the token or a fresh edit re-opens it.
-      const caret = this.state.caret;
-      this.entryDismissed = caret.kind === 'token' && caret.label === undefined ? pathKey(caret.path) : null;
-      this.closeSuggest();
+      this.dismissEntryOffer();
       return true;
     }
     if (key === 'Enter' && s.boxOpen) {
@@ -640,8 +653,10 @@ export class EditorController {
       return false;
     }
     if (key === 'ArrowLeft' || key === 'ArrowRight') {
-      // Horizontal arrows cancel the band and move the caret normally.
-      this.closeSuggest();
+      // Horizontal arrows cancel the band and move the caret normally. The
+      // dismissal is the station's (as with Esc) — the move's own refresh
+      // would otherwise re-offer at the very station the arrow cancelled.
+      this.dismissEntryOffer();
       return false;
     }
     if (key === 'ArrowUp' || key === 'ArrowDown') {
@@ -781,7 +796,7 @@ export class EditorController {
     this.repaintNamesAround(prev); // name paint follows the caret surgically
     this.refreshFencePaint(); // fence paint follows the caret surgically too
     this.refreshFenceHover(); // the hover wash heals the same surgical wipe
-    this.refreshSuggestions();
+    this.refreshSuggestions(true);
     this.onCaretChange?.(caret);
     this.onStateChange?.(this.state);
   }
@@ -1478,7 +1493,7 @@ export class EditorController {
       this.repaintNamesAround(caret); // name paint follows the caret surgically
       this.refreshFencePaint(); // fence paint follows the caret surgically too
       this.refreshFenceHover(); // the hover wash heals the same surgical wipe
-      this.refreshSuggestions(); // navigating INTO a unit-named symbol offers it
+      this.refreshSuggestions(true); // navigating INTO a unit-named symbol offers it
       this.onCaretChange?.(next.caret);
       this.onStateChange?.(this.state);
     } else {

@@ -216,6 +216,28 @@ describe('powered units: one unit in mathjs, one structure in the tree', () => {
     expect(String(fourth)).toBe('mm^4');
   });
 
+  it('the fold reads the exponent TEXT, not its value: a typed 02 / 2.0 / 2. is not the glyph ²', () => {
+    // A typed literal keeps its own text (`lit`) and the caret addresses that
+    // text, so the exponent is read the lit-aware way. `02` is the number two
+    // and still not the surface convention — a unit power folds on what was
+    // WRITTEN (2, 3), never on what it happens to equal.
+    const powered = (exp: NodeJson): NodeJson => ({
+      type: 'pow',
+      base: expr({ type: 'unit', unit: 'mm' }),
+      exp,
+    });
+    const typed: NodeJson[] = [
+      { type: 'num', value: 2, lit: '02' },
+      { type: 'num', value: 2, lit: '2.0' },
+      { type: 'num', value: 2, dot: true },
+    ];
+    for (const exp of typed) {
+      expect(fromJSON({ v: 2, root: powered(exp) })!.toMathNode().type).toBe('OperatorNode');
+    }
+    // …and the bare 2 keeps folding: the rule narrows the fold, it does not drop it.
+    expect(fromJSON({ v: 2, root: powered(num(2)) })!.toMathNode().type).toBe('ConstantNode');
+  });
+
   it('a unit label projects to a unit VALUE — a scope variable of the same name cannot shadow it', () => {
     // The bug the value carrier closes: mathjs resolves an unresolved symbol
     // through the unit tables, so `2 mm` with `mm = 50` in scope read 100.

@@ -70,9 +70,11 @@ export function bareUnitName(node: MathNode | null): string | null {
  *  by a variable. */
 const UNIT_POWERS = new Set(['2', '3']);
 
-/** The exponent a unit power folds on — '2' or '3', else null. A plain number
- *  only, or a one-cell expr around one (structure slots hold exprs); any other
- *  number or shape is null, so it stays a power over the unit value. */
+/** The exponent a unit power folds on — '2' or '3', else null. The exponent's
+ *  TEXT must BE '2' or '3' (the lit-aware reader): a typed `02`, `2.0` or `2.`
+ *  is the number two but not the surface glyph ², so it stays a power over the
+ *  unit value. A plain number only, or a one-cell expr around one (structure
+ *  slots hold exprs); any other number or shape is null. */
 export function unitPowerExponent(node: MathNode | null): string | null {
   if (node === null) return null;
   if (node.type === 'expr') {
@@ -80,7 +82,7 @@ export function unitPowerExponent(node: MathNode | null): string | null {
     return cells.length === 1 ? unitPowerExponent(cells[0]) : null;
   }
   if (node.type !== 'num') return null;
-  const text = String((node as NumberNode).value);
+  const text = (node as NumberNode).text();
   return UNIT_POWERS.has(text) ? text : null;
 }
 
