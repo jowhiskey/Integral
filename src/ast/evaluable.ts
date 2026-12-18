@@ -35,8 +35,10 @@ import {
  * valueless rule is a rule about the ROW, so it becomes a quantity only beside
  * another evaluable operand (`50 [mm]` evaluates, `[mm]`, `[mm]^2` and `[mm]^x`
  * alone do not). A one-cell expr unwraps: structure slots hold exprs.
+ * Exported for the host's evaluation boundary (offsheet's DAG): a host that
+ * reports WHY a tree declines must apply exactly this rule, never a copy.
  */
-function unitOnly(node: MathNode | null): boolean {
+export function unitOnly(node: MathNode | null): boolean {
   if (node === null) return false;
   if (node.type === 'expr') {
     const cells = (node as ExprNode).cells;
