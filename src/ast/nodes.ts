@@ -321,12 +321,10 @@ export class SubscriptNode extends MathNode {
     return new MathSymbolNode(this.projectedName);
   }
   protected mathmlContent(): string {
-    // Label mode: both parts are strings. An empty SCRIPT carries the
-    // standing □ affordance (the power's exponent parity; the editor
-    // renderer mirrors this); an empty BASE stays the bare incomplete
-    // state: the caret channel carries its typing and the sub dies as soon
-    // as its script fills.
-    return `<msub><mi>${escapeMathml(this.base)}</mi><mi>${this.sub === '' ? '□' : escapeMathml(this.sub)}</mi></msub>`;
+    // Label mode: both parts are strings. An EMPTY label carries the standing
+    // □ affordance, the base exactly like a power's base slot and the script
+    // like its exponent (OA-sub-placeholder; the editor renderer mirrors this).
+    return `<msub><mi>${this.base === '' ? '□' : escapeMathml(this.base)}</mi><mi>${this.sub === '' ? '□' : escapeMathml(this.sub)}</mi></msub>`;
   }
 }
 

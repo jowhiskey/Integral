@@ -119,6 +119,71 @@ describe('bare-cell caret anchor: a defined, visible anchor for every bare state
 
 });
 
+// ——— 2b. Sub-label stations: each label anchors in its OWN element ———
+
+describe('sub label caret: each label is its own station, never the pair seam twin', () => {
+  /** `5 + □_□`: the sub is the row's last cell, a `+` glyph to its left. */
+  const rig = () => {
+    const e = env(expr(num(5), glyph('+'), { type: 'sub', base: '', sub: '' } as NodeJson));
+    const rendered = buildMathML(fromJSON(e)!, document);
+    const stub = stubRects();
+    const labels = rendered.subLabels.get('[2]')!;
+    const plus = rendered.elementByPath.get('[1]')!;
+    stub.set(plus, { left: 0, top: 0, width: 10, height: 14 });
+    stub.set(rendered.elementByPath.get('[2]')!, { left: 10, top: 0, width: 28, height: 16 });
+    stub.set(labels.base, { left: 10, top: 0, width: 20, height: 14 });
+    stub.set(labels.script, { left: 30, top: 6, width: 8, height: 10 });
+    return { e, rendered, labels, stub };
+  };
+
+  it('the empty base carries the □ affordance — the power-base parity (OA-sub-placeholder)', () => {
+    const { labels } = rig();
+    expect(labels.base.textContent).toBe('□');
+    expect(labels.script.textContent).toBe('□');
+  });
+
+  it('base offset 0 is the sub\'s left edge — the pair seam with the `+` beside it', () => {
+    const { e, rendered } = rig();
+    // midway between the glyph's right edge (10) and the sub's left edge (10).
+    expect(caretAnchor(e, { kind: 'token', path: [2], index: 0, label: 'base' } satisfies Caret, rendered)).toEqual({
+      x: 10,
+      y: 0,
+      height: 14,
+    });
+  });
+
+  it('the script\'s offset 0 anchors at the script — the `5+_`, `Symbol`, `→` landing', () => {
+    const { e, rendered } = rig();
+    // NOT the pair seam with the `+` (x 10, the base's height): the script label
+    // stands after the base and its offset 0 paints in its own element.
+    expect(caretAnchor(e, { kind: 'token', path: [2], index: 0, label: 'sub' } satisfies Caret, rendered)).toEqual({
+      x: 30,
+      y: 6,
+      height: 10,
+    });
+  });
+});
+
+describe('sub script end: the node\'s right edge is the pair seam twin', () => {
+  it('a following glyph claims the end twin midway, at the sub\'s own height', () => {
+    const e = env(expr({ type: 'sub', base: 'L', sub: '0' } as NodeJson, glyph('*'), sym('x')));
+    const rendered = buildMathML(fromJSON(e)!, document);
+    const stub = stubRects();
+    const labels = rendered.subLabels.get('[0]')!;
+    stub.set(rendered.elementByPath.get('[0]')!, { left: 10, top: 0, width: 28, height: 16 });
+    stub.set(labels.base, { left: 10, top: 0, width: 20, height: 14 });
+    stub.set(labels.script, { left: 30, top: 6, width: 8, height: 10 });
+    stub.set(rendered.elementByPath.get('[1]')!, { left: 44, top: 0, width: 14, height: 14 });
+    // midway between the sub's extent right (38) and the next cell's left (44),
+    // at the LEFT cell's height (the seam-height rule).
+    expect(caretAnchor(e, { kind: 'token', path: [0], index: 1, label: 'sub' } satisfies Caret, rendered)).toEqual({
+      x: 41,
+      y: 0,
+      height: 16,
+    });
+  });
+});
+
 describe('a bare head owns no interior station (T5)', () => {
   const bare = { type: 'fn', name: 'sin', args: [], close: false } as NodeJson;
 

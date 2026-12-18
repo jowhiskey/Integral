@@ -150,9 +150,9 @@ describe('toMathML: incomplete trees render, never throw (display, not evaluatio
         M`<math><mrow><mrow><mi>sin</mi><mo fence="true">(</mo>${SEAM}</mrow><mi>x</mi></mrow></math>`,
       ],
       [
-        'empty sub labels',
+        'empty sub labels: both carry the □ affordance (OA-sub-placeholder)',
         env({ type: 'sub', base: '', sub: '' }),
-        M`<math><msub><mi></mi><mi>□</mi></msub></math>`,
+        M`<math><msub><mi>□</mi><mi>□</mi></msub></math>`,
       ],
       [
         'empty unit name (pinned incomplete-state exception)',

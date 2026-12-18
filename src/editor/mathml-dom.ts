@@ -402,11 +402,12 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
       case 'sub': {
         const sub = node as SubscriptNode;
         const msub = el('msub');
+        // An EMPTY label carries the standing □ affordance — the base exactly
+        // like the power's base slot, the script like the exponent
+        // (OA-sub-placeholder; parity with the AST renderer).
         const base = el('mi');
-        base.textContent = sub.base;
+        base.textContent = sub.base === '' ? EMPTY_SLOT_TEXT : sub.base;
         const script = el('mi');
-        // An empty script label carries the standing □ affordance
-        // (parity with the AST renderer and the power's exponent slot).
         script.textContent = sub.sub === '' ? EMPTY_SLOT_TEXT : sub.sub;
         msub.appendChild(base);
         msub.appendChild(script);
