@@ -16,12 +16,12 @@ src/editor/     # DOM layer: MathML rendering, caret overlay, click placement, k
 
 ## Hard rules
 1. **Never edit `AGENTS.md`.** If your work warrants a change to it, note it in the task outcome. **Exception: `RULES.md` (repo root) is yours** — the agent-owned live rule file; update it per the protocol in its header (behavior rulings land there with the implementing commit).
-2. **Branching is tiered.** Single-session, complete work goes **directly on `develop`** (trunk: no feature branch, no PR — commit only after the local suite is green, push only on the owner's explicit go). Multi-session or risky work goes on `feature/<name>` branches off `develop`, merged back via one PR at completion. `main` is release-only; never commit to `main`.
+2. **`main` is release-only; never commit to `main`.** Branching tiers and push discipline live in the Session rules (via the knowledge skill).
 3. **The AST JSON format and the vocabulary interface are versioned contracts — additive-only.** `fromJSON` must validate structural invariants.
 4. **No plain-text input/REPL features here** — text parsing belongs to host applications; Integral is the live WYSIWYG editor only.
 5. **No consuming-project references** in code, docs, commit messages, or rationale. Negative references count as references.
 6. **Isomorphic**: no DOM APIs in `src/ast` — it must run in Node and the browser. DOM/MathML lives in the editor layer.
-7. **Direct AST→mathjs fold** (`toMathNode()`), never through strings for structure nodes — no structure `AST → string → math.parse` anywhere. **Amended 2026-12-15 (owner ruling, expr-node rework arc):** the flat glyph cells of an `expr` node MAY be stringified and run through `math.parse` inside `expr.toMathNode()`; structure cells are spliced in as placeholder symbols via `Node.transform`, so structure nodes themselves never pass through a string.
+7. **Direct AST→mathjs fold** (`toMathNode()`), never through strings for structure nodes — no structure `AST → string → math.parse` anywhere. The flat glyph cells of an `expr` node MAY be stringified and run through `math.parse` inside `expr.toMathNode()`; structure cells are spliced in as placeholder symbols via `Node.transform`, so structure nodes themselves never pass through a string.
 8. **Minimal code, maximal reuse.** Every added line of code is a potential future bug — before writing a new function/method, look for an existing pattern to reuse or extend; prefer simplifying and recycling over near-duplicates; delete code your change makes redundant.
 
 ## Working environment
@@ -30,4 +30,4 @@ src/editor/     # DOM layer: MathML rendering, caret overlay, click placement, k
 - **Scratch files never leave the worktree** — transient files live at repo-relative paths inside the worktree, deleted after use; the tree is clean of transient files at session end. Repros of engine behavior run as temporary vitest files inside the worktree, deleted after use.
 
 ## CI
-`.github/workflows/ci.yml`, PR-triggered plus a nightly scheduled run of `develop` (nothing runs on pushes or doc commits). Node 22; pnpm via the `packageManager` pin; `pnpm install --frozen-lockfile` → `pnpm test` → `pnpm build`. "Green" for trunk work is the local suite (`pnpm test` + `pnpm build`), agent-verified, gating the `develop` push; the nightly run verifies after the fact. For feature-branch work the local suite is the in-session gate; PRs get the real run — check it at PR time. A red run for environmental reasons is a workflow fix on the same branch. Host applications exercise Integral through their own CI in addition.
+`.github/workflows/ci.yml`, PR-triggered plus a nightly scheduled run of `develop` (nothing runs on pushes or doc commits). Node 22; pnpm via the `packageManager` pin; `pnpm install --frozen-lockfile` → `pnpm test` → `pnpm build`. A red run for environmental reasons is a workflow fix on the same branch. Host applications exercise Integral through their own CI in addition.
