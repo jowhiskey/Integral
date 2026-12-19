@@ -305,13 +305,13 @@ describe('expr juxtaposition: legal pairs render glyph-less and evaluate; illega
     expect(isEvaluable(beforeUnit)).toBe(false);
   });
 
-  it('`x` next to `3` refuses, and `x(a+b)` refuses (sym-before-X is illegal)', () => {
+  it('`x` next to `3` refuses; `x(a+b)` is a product (sym-before-span is legal, owner ruling 2026-12-19)', () => {
     const symFirst = fromJSON(env(expr(sym('x'), num(3))))!;
     expect(isEvaluable(symFirst)).toBe(false);
     expect(() => symFirst.toMathNode()).toThrow(/illegal operand juxtaposition/);
     const symCall = fromJSON(env(expr(sym('x'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'))))!;
-    expect(isEvaluable(symCall)).toBe(false);
-    expect(() => symCall.toMathNode()).toThrow(/illegal operand juxtaposition/);
+    expect(isEvaluable(symCall)).toBe(true);
+    expect(symCall.toMathNode().toString()).toBe('x(a + b)'); // mathjs renders the product implicitly
   });
 
   it('a longer row refuses at the first illegal pair (symbol mid-row)', () => {
@@ -329,9 +329,11 @@ describe('expr juxtaposition: legal pairs render glyph-less and evaluate; illega
   it('OA-seam-family (2): EVERY illegal pair renders the wide red carrier; legal pairs render NO marker', () => {
     // sym-before-X and X-before-num are the illegal splits → the marker
     expect(mathOf(expr(sym('x'), num(3)))).toBe(`<math><mrow><mi>x</mi>${SEAM}<mn>3</mn></mrow></math>`);
-    expect(mathOf(expr(sym('x'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')))).toContain(SEAM);
-    // legal pairs (num/span/structure before non-num): plain glyph-less spacing, NO seam element
+    expect(mathOf(expr(sym('x'), sym('y')))).toBe(`<math><mrow><mi>x</mi>${SEAM}<mi>y</mi></mrow></math>`);
+    // legal pairs (num/span/structure before non-num, sym before X): plain
+    // glyph-less spacing, NO seam element
     expect(mathOf(expr(num(5), sym('x')))).not.toContain('integral-seam');
+    expect(mathOf(expr(sym('x'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')))).not.toContain('integral-seam');
     expect(mathOf(expr(num(5), glyph('('), sym('a'), glyph(')')))).not.toContain('integral-seam');
     expect(mathOf(expr(glyph('('), sym('a'), glyph(')'), sym('x')))).not.toContain('integral-seam');
     expect(mathOf(expr(num(5), frac(sym('a'), num(2))))).not.toContain('integral-seam');
@@ -455,10 +457,10 @@ describe('widened juxtaposition pairing: paren-span-before-X evaluates, like num
     expect(mathOf(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'), num(3)))).toContain(SEAM);
   });
 
-  it('the single shared predicate drives gate + fold: symbol-before-X and number-number still refuse', () => {
+  it('the single shared predicate drives gate + fold: number-number refuses, sym-before-span passes both', () => {
     const sx = fromJSON(env(expr(sym('x'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'))))!;
-    expect(isEvaluable(sx)).toBe(false);
-    expect(() => sx.toMathNode()).toThrow(/illegal operand juxtaposition/);
+    expect(isEvaluable(sx)).toBe(true);
+    expect(sx.toMathNode().toString()).toBe('x(a + b)');
     const nn = fromJSON(env(expr(num(5), num(3))))!;
     expect(isEvaluable(nn)).toBe(false);
   });

@@ -554,15 +554,18 @@ export class GlyphNode extends MathNode {
  *  span, atomic). */
 export type ExprOperandKind = 'num' | 'sym' | 'unit' | 'structure' | 'span';
 
-/** The pairwise seam rule over operand units: a juxtaposed pair is legal iff
- *  the left unit is a number, a paren span, or a structure cell AND the right
- *  unit is not a number. Fences never seam. A UNIT on the left is never legal:
- *  a quantity cannot implicitly multiply what follows it. */
+/** The pairwise seam rule over operand units — what math allows, nothing more.
+ *  NO pair takes a number on its right: `(a+b)2` and `½2` are not products. A
+ *  UNIT on the left never juxtaposes either (a quantity does not multiply what
+ *  follows it). A symbol on the left only precedes a structure or a paren span
+ *  (`x√2`, `a(b+c)`) — never another symbol (`xy` cannot be told from one name),
+ *  a number, or a unit (`x mm`). Every other pair is legal. Fences never seam. */
 export function exprSeamLegal(left: ExprOperandKind, right: ExprOperandKind): boolean {
-  return (left === 'num' || left === 'span' || left === 'structure') && right !== 'num';
+  if (left === 'unit' || right === 'num') return false;
+  return left !== 'sym' || right === 'structure' || right === 'span';
 }
 
-function exprCellUnitKind(cell: MathNode): ExprOperandKind | null {
+export function exprOperandKindOf(cell: { readonly type: string }): ExprOperandKind | null {
   switch (cell.type) {
     case 'num':
       return 'num';
@@ -576,6 +579,14 @@ function exprCellUnitKind(cell: MathNode): ExprOperandKind | null {
     default:
       return 'structure';
   }
+}
+
+/** True iff two adjacent cells stand in a LEGAL no-glyph adjacency — the
+ *  multiplication seam. Glyph cells never seam: they are the row's separators. */
+export function exprAdjacencyLegal(left: { readonly type: string }, right: { readonly type: string }): boolean {
+  const l = exprOperandKindOf(left);
+  const r = exprOperandKindOf(right);
+  return l !== null && r !== null && exprSeamLegal(l, r);
 }
 
 /** One token of the expr-cell operand scan: an operand unit (num / sym /
@@ -657,7 +668,7 @@ export function exprSeamIndicesOf(cells: readonly MathNode[]): number[] {
     scanExprUnits(
       cells,
       (cell) => (cell.type === 'glyph' ? (cell as GlyphNode).glyph : null),
-      (cell) => exprCellUnitKind(cell)!,
+      (cell) => exprOperandKindOf(cell)!,
     ),
   );
 }

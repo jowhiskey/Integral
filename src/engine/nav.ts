@@ -23,6 +23,7 @@
 //   start/end of the region it flowed out of instead of the move dying.
 
 import type { Envelope, NodeJson } from '../ast/json.js';
+import { exprAdjacencyLegal } from '../ast/nodes.js';
 import {
   hasSlot,
   isRowNode,
@@ -418,6 +419,48 @@ const claimsGap = textLikeEnd;
  *  the walk must be able to rest on). */
 const startsAtOwnEdge = (node: NodeJson): boolean => claimsGap(node) || leftEdgeIsContentStart(node);
 const endsAtOwnEdge = (node: NodeJson): boolean => claimsGap(node) && node.type !== 'sub';
+
+/** True iff the boundary in front of row cell `index` is a LEGAL seam the left
+ *  cell's own drawn edge claims: both cells filled, no glyph between, the gate
+ *  positive, and the left cell a text token (a structure's content end is a
+ *  station of its own interior, never the row's seam). The right cell's ENTRY
+ *  state then paints on the spot the left cell's exit already holds, so it is
+ *  not a station: the seam has exactly ONE (OA-visual-trumps). */
+function claimsSeamBefore(env: Envelope, rowPath: Path, index: number): boolean {
+  if (index <= 0) return false;
+  const row = nodeAt(env, rowPath);
+  if (row === null || !isRowNode(row)) return false;
+  const args = rowArgs(row);
+  const left = args[index - 1];
+  const right = args[index];
+  if (left === null || left === undefined || right === null || right === undefined) return false;
+  if (isGlyphCell(left) || isGlyphCell(right)) return false;
+  return endsAtOwnEdge(left) && exprAdjacencyLegal(left, right);
+}
+
+/** The row boundary a caret stands on as the right cell's ENTRY, when that
+ *  boundary is a legal seam: `{ path, index }` of the row (index = the right
+ *  cell). The entry states are a text token's offset 0 (a sub's base label
+ *  included), a nested row's index 0 before a filled first cell (a paren span's
+ *  opening fence), and a container's left flank. */
+function seamEntryBoundary(env: Envelope, caret: Caret): { readonly path: Path; readonly index: number } | null {
+  if (caret.kind === 'token') {
+    if (caret.index !== 0) return null;
+    if (caret.label !== undefined && caret.label !== 'base') return null;
+  } else if (caret.kind === 'row') {
+    if (caret.index !== 0) return null;
+    const inner = nodeAt(env, caret.path);
+    if (inner === null || !isRowNode(inner)) return null;
+    if (rowArgs(inner)[0] === null) return null; // a pending cell is a station of its own
+  } else if (caret.kind === 'node') {
+    if (caret.side !== 'left') return null;
+  } else {
+    return null;
+  }
+  const ref = refOfPath(caret.path);
+  if (ref.at !== 'cell') return null;
+  return claimsSeamBefore(env, ref.path, ref.index) ? { path: ref.path, index: ref.index } : null;
+}
 
 /** Entering a slot whose content is a flankable container rests at the
  *  container's slot-boundary flank first when that flank is a distinct visual
@@ -1021,11 +1064,11 @@ function rowStep(
  * caret, or null when the movement has no target (a defined no-op). Pure:
  * never mutates the envelope, never throws.
  */
-export function resolveMove(
+function stepOnce(
   env: Envelope,
   caret: Caret,
   dir: NavDir,
-  registry: NavRegistry = NAV_PROFILES,
+  registry: NavRegistry,
 ): Caret | null {
   switch (caret.kind) {
     case 'empty':
@@ -1158,6 +1201,63 @@ export function resolveMove(
       return climb(env, caret.path, dir, registry, caret);
     }
   }
+}
+
+/** A legal seam's right cell owns no ENTRY station: the seam's one station is
+ *  the left cell's exit, on the same spot. Every move that would rest on the
+ *  entry is redirected — arriving from the right onto the seam station,
+ *  leaving the seam station itself past the entry into the cell's content. */
+function skipSeamEntry(
+  env: Envelope,
+  from: Caret,
+  to: Caret,
+  dir: 'left' | 'right',
+  registry: NavRegistry,
+): Caret | null {
+  const entry = seamEntryBoundary(env, to);
+  if (entry === null) return to;
+  const seat = enterFromSide(env, [...entry.path, entry.index - 1], 'right', registry);
+  if (seat === null || sameCaret(seat, to)) return to;
+  if (dir === 'right' && sameCaret(from, seat)) return stepOnce(env, to, 'right', registry) ?? to;
+  return seat;
+}
+
+/**
+ * Resolve one relative movement against an envelope. Returns the target
+ * caret, or null when the movement has no target (a defined no-op). Pure:
+ * never mutates the envelope, never throws.
+ */
+export function resolveMove(
+  env: Envelope,
+  caret: Caret,
+  dir: NavDir,
+  registry: NavRegistry = NAV_PROFILES,
+): Caret | null {
+  const next = stepOnce(env, caret, dir, registry);
+  if (next === null || (dir !== 'left' && dir !== 'right')) return next;
+  return skipSeamEntry(env, caret, next, dir, registry);
+}
+
+/** The row boundary a caret IS the single station of, when that boundary is a
+ *  legal seam — `{ path, index }` of the row, else null. Exported for the
+ *  typing surface: such a caret types as the row gap it paints on, so the
+ *  natural host cell flank decides (a digit the number, a letter the symbol,
+ *  anything else a fresh cell), never the inside of the cell it sits in. */
+export function legalSeamSeatOf(
+  env: Envelope,
+  caret: Caret,
+  registry: NavRegistry = NAV_PROFILES,
+): { readonly path: Path; readonly index: number } | null {
+  const path = caret.kind === 'empty' ? [] : caret.path;
+  for (let len = path.length; len > 0; len -= 1) {
+    const prefix = path.slice(0, len);
+    const ref = refOfPath(prefix);
+    if (ref.at !== 'cell') continue;
+    if (!claimsSeamBefore(env, ref.path, ref.index + 1)) continue;
+    const seat = enterFromSide(env, prefix, 'right', registry);
+    if (seat !== null && sameCaret(seat, caret)) return { path: ref.path, index: ref.index + 1 };
+  }
+  return null;
 }
 
 // ——— Home/End: local boundary first, then iterative outward ———

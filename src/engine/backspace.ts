@@ -120,6 +120,7 @@ import { edgeStation, entryStation, exitStation, NAV_PROFILES, rowEndStation } f
 
 import { applyOps, envelopeOf, type EditingState, type Op, type Position } from './ops.js';
 
+import { exprAdjacencyLegal } from '../ast/nodes.js';
 import { defaultStaticVocabulary } from '../ast/vocabulary.js';
 
 import {
@@ -771,6 +772,71 @@ function tail(env: Envelope, path: Path, station: Caret, ctx: BsCtx): BackspaceD
   }
 }
 
+// ——— the seam: an ILLEGAL adjacency's two flanks ———
+
+/** The two operand cells of an ILLEGAL seam at boundary `index` of an expr
+ *  row: both cells filled, no glyph between them, and the gate refusing the
+ *  pair. Null for a legal adjacency, a glyph separator and a row edge. */
+function illegalSeamPair(
+  row: NodeJson,
+  index: number,
+): { readonly left: NodeJson; readonly right: NodeJson } | null {
+  if (row.type !== 'expr') return null;
+  const args = rowArgs(row);
+  const left = index > 0 ? args[index - 1] : null;
+  const right = index < args.length ? args[index] : null;
+  if (left === null || right === null) return null;
+  if (left.type === 'glyph' || right.type === 'glyph') return null;
+  return exprAdjacencyLegal(left, right) ? null : { left, right };
+}
+
+/** The same-kind re-join of an illegal seam: two numbers or two symbols become
+ *  ONE cell again, the caret at the join. Null when the pair does not merge —
+ *  mixed kinds, a unit pair (units are atomic and never merge), or an
+ *  unrepresentable sum. */
+function seamJoin(
+  env: Envelope,
+  rowPath: Path,
+  index: number,
+  pair: { readonly left: NodeJson; readonly right: NodeJson },
+): { readonly ops: readonly Op[]; readonly caret: Caret } | null {
+  const { left, right } = pair;
+  if (left.type !== right.type || (left.type !== 'num' && left.type !== 'sym')) return null;
+  const head = tokenText(left);
+  const merged = left.type === 'num' ? numFromText(head + tokenText(right)) : symOf(head + tokenText(right));
+  if (merged === null) return null;
+  const cells = rowArgs(nodeAt(env, rowPath) as NodeJson);
+  const next = [...cells.slice(0, index - 1), merged, ...cells.slice(index + 1)];
+  const to: Caret = { kind: 'token', path: [...rowPath, index - 1], index: head.length };
+  return {
+    ops: [
+      {
+        op: 'place',
+        node: { type: 'expr', cells: next } as NodeJson,
+        at: replacePosOfRef(refOfPath(rowPath)),
+        to,
+      },
+    ],
+    caret: to,
+  };
+}
+
+/** The one-press STEP off an illegal seam's flank: no deletion, only the caret
+ *  moving to the other flank (the ruling's "backspace sets it to the left
+ *  flank"). A structure facing the caret keeps its own highlight seat, so the
+ *  step only fires for a text token on the far side. */
+const seamStep = (
+  dir: 'left' | 'right',
+  caret: Caret,
+): { readonly ops: readonly Op[]; readonly caret: Caret } => ({ ops: [{ op: 'move', dir }], caret });
+
+/** The flank station the step lands on: the facing text cell's own exit (the
+ *  right flank, offset 0) or its in-token end (the left flank). */
+const flankStation = (path: Path, node: NodeJson, side: 'left' | 'right'): Caret =>
+  side === 'left'
+    ? { kind: 'token', path, index: 0 }
+    : { kind: 'token', path, index: tokenText(node).length };
+
 // ——— row stations (the shared gap) ———
 
 /** BS at row station `index` of the fn/expr row at `rowPath` (also the
@@ -791,7 +857,20 @@ function rowSeam(env: Envelope, rowPath: Path, index: number, station: Caret, ct
     // seam their own gate gives, the caret at that seam (never on the right
     // operand's start, which is the pixel the glyph already occupied). The
     // shared tail dispatch makes that call for the glyph cell.
-    if (index > 0) return tail(env, [...rowPath, index - 1], station, ctx);
+    if (index > 0) {
+      const pair = illegalSeamPair(row, index);
+      if (pair !== null) {
+        const joined = seamJoin(env, rowPath, index, pair);
+        if (joined !== null) return { kind: 'char', ops: joined.ops, caret: joined.caret };
+        // Different kinds: the first press only steps the caret to the left
+        // flank, the next press nibbles that cell (a structure keeps its own
+        // highlight seat — the tail dispatch below).
+        if (isTokenNode(pair.left) && pair.left.type !== 'sub') {
+          return { kind: 'noop', ...seamStep('left', flankStation([...rowPath, index - 1], pair.left, 'right')) };
+        }
+      }
+      return tail(env, [...rowPath, index - 1], station, ctx);
+    }
     const ref = refOfPath(rowPath);
     if (ref.at === 'cell') return rowSeam(env, ref.path, ref.index, station, ctx);
   }
@@ -1309,6 +1388,16 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
         return forwardGap(env, caret, ctx);
       }
       const target = args[caret.index] as NodeJson;
+      // An ILLEGAL seam: same-kind cells re-join into one, different kinds
+      // step the caret onto the far flank first (the BS mirror, both keys).
+      const pair = illegalSeamPair(row, caret.index);
+      if (pair !== null) {
+        const joined = seamJoin(env, caret.path, caret.index, pair);
+        if (joined !== null) return { kind: 'gap', ops: joined.ops, caret: joined.caret };
+        if (isTokenNode(pair.right) && pair.right.type !== 'sub') {
+          return { kind: 'noop', ...seamStep('right', flankStation([...caret.path, caret.index], pair.right, 'left')) };
+        }
+      }
       // A flat glyph cell right-adjacent to the seam dies whole (the expr
       // row's forward glyph rule): one deleteAt splice.
       if (target.type === 'glyph') {
@@ -1374,6 +1463,16 @@ function forwardGap(
     return delNoop(caret); // a pending cell / row end — unruled (named)
   }
   const target = args[next] as NodeJson;
+  // An ILLEGAL seam facing the caret: same-kind cells re-join into one,
+  // different kinds step the caret onto the far flank (both keys mirror).
+  const pair = illegalSeamPair(row, next);
+  if (pair !== null) {
+    const joined = seamJoin(env, ref.path, next, pair);
+    if (joined !== null) return { kind: 'gap', ops: joined.ops, caret: joined.caret };
+    if (isTokenNode(pair.right) && pair.right.type !== 'sub') {
+      return { kind: 'noop', ...seamStep('right', flankStation([...ref.path, next], pair.right, 'left')) };
+    }
+  }
   if (target.type === 'glyph') {
     // A glyph cell right-adjacent to the gap dies whole (the expr row's
     // forward glyph rule); the caret stays at its own token's end.

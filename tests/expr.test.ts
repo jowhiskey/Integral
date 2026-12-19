@@ -182,14 +182,17 @@ describe('fromJSON boundary (expr cells, sym names, budgets, pow-base rule)', ()
     expect(() => fromJSON(env(expr(expr(num(1)))))).toThrow(/not legal as an expr cell/);
   });
 
-  it('flat sym names: identifier pattern + _i<n> reservation, enforced inside exprs (at any depth)', () => {
+  it('flat sym names: identifier pattern + _i<n> reservation, in every slot (owner ruling 2026-12-19)', () => {
     expect(() => fromJSON(env(expr(sym('a1'))))).not.toThrow();
-    expect(() => fromJSON(env(expr(sym('a+b'))))).toThrow(/not a legal expr symbol name/);
-    expect(() => fromJSON(env(expr(sym('_i0'))))).toThrow(/not a legal expr symbol name/);
+    expect(() => fromJSON(env(expr(sym('a+b'))))).toThrow(/not a legal symbol name/);
+    expect(() => fromJSON(env(expr(sym('_i0'))))).toThrow(/not a legal symbol name/);
     // nested inside a structure cell of an expr — the reservation must hold there too
-    expect(() => fromJSON(env(expr(frac(sym('_i0'), num(2)))))).toThrow(/not a legal expr symbol name/);
-    // outside exprs the plain sym gate is unchanged (no flat identifier pattern there)
-    expect(() => fromJSON(env(sym('a<b&c')))).not.toThrow();
+    expect(() => fromJSON(env(expr(frac(sym('_i0'), num(2)))))).toThrow(/not a legal symbol name/);
+    // and OUTSIDE exprs the same pattern binds: a digit-leading name is
+    // untypeable, so no document can depend on the wider id
+    expect(() => fromJSON(env(sym('a<b&c')))).toThrow(/not a legal symbol name/);
+    expect(() => fromJSON(env(sym('5a')))).toThrow(/not a legal symbol name/);
+    expect(() => fromJSON(env(sym('a5')))).not.toThrow();
   });
 
 

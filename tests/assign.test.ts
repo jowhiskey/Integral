@@ -368,12 +368,12 @@ describe('A4 — BS/Del at the `=` glyph removes it and splices the sides into o
     expect(toMathML(fromJSON(envelopeOf(symNext))!)).toContain('integral-seam');
   });
 
-  it('a non-expr side contributes its single cell: `x=(a+b)` → BS at the rhs start → `x(a+b)` as flat cells (the sym|span juxtaposition seams)', () => {
+  it('a non-expr side contributes its single cell: `x=(a+b)` → BS at the rhs start → `x(a+b)` as flat cells (a legal sym|span product, no seam)', () => {
     const pe = expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'));
     const next = backspace(at(asg(expr(sym('x')), pe), row(['rhs'], 0)));
     expectTree(next, expr(sym('x'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')));
     expect(next.caret).toEqual({ kind: 'row', path: [], index: 1 });
-    expect(toMathML(fromJSON(envelopeOf(next))!)).toContain('integral-seam');
+    expect(toMathML(fromJSON(envelopeOf(next))!)).not.toContain('integral-seam');
     expectLegal(next);
   });
 

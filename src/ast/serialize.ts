@@ -270,12 +270,14 @@ function parseNode(value: unknown, path: string, allowedUnits: ReadonlySet<strin
     }
     case 'sym': {
       const name = optString(node.name, `${path}.name`);
-      // Flat sym names inside an expr: the identifier pattern plus the
-      // reserved `_i<n>` placeholder prefix. Outside exprs the sym gate is
-      // unchanged (any string; empty = incomplete state).
-      if (inExpr && name !== '' && (!SYM_NAME_PATTERN.test(name) || PLACEHOLDER_NAME_PATTERN.test(name))) {
+      // Every sym name carries the identifier pattern plus the reserved `_i<n>`
+      // placeholder prefix — in a flat row and in a structure slot alike. The
+      // empty name stays the legal incomplete state. (Owner ruling 2026-12-19:
+      // the pattern used to bind inside exprs only; a digit-leading name is
+      // untypeable, so no document can depend on the wider id.)
+      if (name !== '' && (!SYM_NAME_PATTERN.test(name) || PLACEHOLDER_NAME_PATTERN.test(name))) {
         throw new ValidationError(
-          `fromJSON: ${path}.name ${JSON.stringify(name)} is not a legal expr symbol name (identifier pattern; _i<n> reserved)`,
+          `fromJSON: ${path}.name ${JSON.stringify(name)} is not a legal symbol name (identifier pattern; _i<n> reserved)`,
         );
       }
       return new SymbolNode(name);

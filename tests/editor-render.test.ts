@@ -41,7 +41,6 @@ const CORPUS: Record<string, unknown> = {
   negNum: { v: 2, root: num(-3.5) },
   sym: { v: 2, root: sym('x') },
   emptySym: { v: 2, root: sym('') },
-  hostileSym: { v: 2, root: sym('a<b&c') },
   sub: { v: 2, root: { type: 'sub', base: 'x', sub: 'max' } },
   emptySub: { v: 2, root: { type: 'sub', base: '', sub: '' } },
   exprAdd3: { v: 2, root: expr(sym('a'), glyph('+'), sym('b'), glyph('+'), sym('c')) },

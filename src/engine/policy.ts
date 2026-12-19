@@ -50,6 +50,7 @@ import {
   type SubLabel,
 } from './caret.js';
 import { EngineError } from './errors.js';
+import { legalSeamSeatOf } from './nav.js';
 import { reportNoop } from './noop.js';
 
 import {
@@ -2211,13 +2212,37 @@ function exprGlyphKey(ctx: Ctx, exprPath: Path, station: Station, glyph: ExprGly
   return ctx.state;
 }
 
+/** Space on the flat row: inside a text-like token it CUTS the token in two
+ *  cells of the same kind at the caret, the caret on the new seam's right
+ *  flank — so the red carrier appears on the keystroke itself. Everywhere else
+ *  (a cell edge, a mid-row seam) it only arms the boundary flag, the
+ *  force-a-fresh-cell channel. A row edge has nothing to cut and nothing to
+ *  force: the defined no-op. Units and subs are atomic cells, never cut. */
+function exprSpaceKey(ctx: Ctx, exprPath: Path, station: Station): EditingState {
+  if (station.kind === 'seam') {
+    return station.index === 0 || station.index >= station.args.length ? ctx.state : armed(ctx);
+  }
+  if (station.kind !== 'tok' || station.ref.at !== 'cell') return ctx.state;
+  const { node, ref, offset } = station;
+  const text = stationText(station);
+  if (offset <= 0 || offset >= text.length) return armed(ctx);
+  if (node.type === 'unit' || node.type === 'sub') return armed(ctx);
+  const split = tokenSplitAt(node, text, offset, exprTokenHalf);
+  if (split === null) return armed(ctx);
+  const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
+  const newCells = [...cells.slice(0, ref.index), split.left, split.right, ...cells.slice(ref.index + 1)];
+  return replaceExprCells(ctx, exprPath, newCells, {
+    kind: 'token',
+    path: [...exprPath, ref.index + 1],
+    index: 0,
+  });
+}
+
 /** One typed token inside an expr row (the flat surface). */
 function exprTypeToken(ctx: Ctx, exprPath: Path, station: Station, token: TypedToken): EditingState {
   switch (token.t) {
     case 'space':
-      // No gap cell is spliced (expr cells are never null) — Space only arms
-      // the boundary flag; the seam renders from the gate while it persists.
-      return armed(ctx);
+      return exprSpaceKey(ctx, exprPath, station);
     case 'comma':
       // fn args are exprs: the comma splits the arg at the caret.
       return exprCommaKey(ctx, exprPath, station);
@@ -2309,7 +2334,21 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
   // The flat-row surface: a caret directly inside an expr's cells types
   // literal cells (glyphs included).
   const exprPath = exprRowAt(env, state.caret);
-  if (exprPath !== null) return exprTypeToken(ctx, exprPath, station0, token);
+  if (exprPath !== null) {
+    // A legal seam's single station types as the ROW GAP it paints on, never
+    // inside the cell it happens to sit in: a digit joins the number on the
+    // left, a letter the symbol on either flank, an operator splices a glyph
+    // cell between the two cells.
+    const seam = legalSeamSeatOf(env, state.caret);
+    if (seam === null) return exprTypeToken(ctx, exprPath, station0, token);
+    const row = nodeAt(env, seam.path) as NodeJson;
+    return exprTypeToken(
+      ctx,
+      seam.path,
+      { kind: 'seam', row, path: seam.path, index: seam.index, args: rowArgs(row) },
+      token,
+    );
+  }
   // An empty position holds flat content as ONE expr (root = expr | assign |
   // null, slots hold exprs) — the root, any structure slot, fn arg cells,
   // anything inside an expr subtree. Leaves, the dot, and glyph tokens wrap;

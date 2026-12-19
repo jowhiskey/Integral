@@ -97,17 +97,24 @@ describe('fromJSON flat-layer rules (2026-12-15 expr-node rework)', () => {
     ['nested expr as a direct cell', { v: 2, root: expr(num(1), expr(num(2))) }, /'expr' node is not legal as an expr cell/],
     ['assign as a direct cell', { v: 2, root: expr({ type: 'assign', lhs: sym('x'), rhs: num(1) }) }, /'assign' node is not legal as an expr cell/],
     ['unknown glyph', { v: 2, root: expr({ type: 'glyph', glyph: '/' }) }, /not a flat glyph/],
-    ['expr sym name with operator syntax', { v: 2, root: expr(sym('a+b')) }, /not a legal expr symbol name/],
-    ['expr sym name with the reserved _i<n> placeholder prefix', { v: 2, root: expr(sym('_i0')) }, /not a legal expr symbol name/],
+    ['expr sym name with operator syntax', { v: 2, root: expr(sym('a+b')) }, /not a legal symbol name/],
+    ['expr sym name with the reserved _i<n> placeholder prefix', { v: 2, root: expr(sym('_i0')) }, /not a legal symbol name/],
     ['expr cells not an array', { v: 2, root: { type: 'expr', cells: 5 } }, /must be an array of cells/],
   ])('rejects %s', (_label, bad, pattern) => {
     expect(() => fromJSON(bad)).toThrow(ValidationError);
     expect(() => fromJSON(bad)).toThrow(pattern);
   });
 
-  it('keeps a non-identifier sym name legal OUTSIDE an expr (the v1 sym gate is unchanged there)', () => {
-    const ast = fromJSON({ v: 2, root: sym('a+b') });
-    expect(ast).not.toBeNull();
+  it('names the identifier pattern in EVERY slot, not only in expr cells (owner ruling 2026-12-19)', () => {
+    // The pattern used to bind inside exprs only, so a hand-authored document
+    // could carry a digit-leading name that the reducer then refused to extend.
+    for (const bad of [sym('a+b'), sym('5a'), sym('a b'), sym('_i1')]) {
+      expect(() => fromJSON({ v: 2, root: bad })).toThrow(ValidationError);
+      expect(() => fromJSON({ v: 2, root: { type: 'frac', num: bad, den: num(1) } })).toThrow(ValidationError);
+      expect(() => fromJSON({ v: 2, root: { type: 'pow', base: bad, exp: num(2) } })).toThrow(ValidationError);
+    }
+    expect(fromJSON({ v: 2, root: sym('a5') })).not.toBeNull();
+    expect(fromJSON({ v: 2, root: sym('') })).not.toBeNull(); // the incomplete state stays legal
   });
 
   it('keeps a dangling glyph legal (incomplete tree: expr [5, +])', () => {
