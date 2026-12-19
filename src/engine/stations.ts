@@ -406,9 +406,9 @@ function junctionPlace(env: Envelope, rowPath: Path, index: number): Place | nul
   const ref = refOfPath(rowPath);
   if (ref.at === 'slot') {
     const owner = nodeAt(env, ref.path);
-    const side = enclosureSide(owner ?? ({} as NodeJson), ref.slot);
+    const side = owner === null ? null : enclosureSide(owner, ref.slot);
     const atBoundary = (index === 0 && side === 'left') || (index === args.length && side === 'right');
-    if (owner !== null && atBoundary && side !== null && isFlankable(owner) && !flankIsTwin(owner, side)) {
+    if (owner !== null && side !== null && atBoundary && isFlankable(owner) && !flankIsTwin(owner, side)) {
       return { k: 'flank', path: ref.path, side };
     }
   }
