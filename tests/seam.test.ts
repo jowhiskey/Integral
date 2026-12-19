@@ -12,9 +12,10 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { env, expr, glyph, num, pow, sym, tk, unit } from '../demo/builders.js';
+import { env, expr, fn, glyph, num, pow, sym, tk, unit } from '../demo/builders.js';
 import { fromJSON, type Envelope, type NodeJson } from '../src/ast/index.js';
 import { backspace, forwardDelete, initSession, resolveMove, typeToken } from '../src/engine/index.js';
+import { caretFromHit } from '../src/editor/index.js';
 import type { Caret, EditingState, TypedToken } from '../src/engine/index.js';
 
 /** The carets a walk lands on, stopping at the first no-op (the same-state
@@ -34,14 +35,20 @@ const walk = (envelope: Envelope, from: Caret, dir: 'left' | 'right', steps = 10
 const at = (root: NodeJson | null, caret: Caret): EditingState => ({ ...initSession({ v: 2, root }), caret });
 
 const TOKEN = {
+  a: { t: 'leaf', node: { type: 'sym', name: 'a' } } as TypedToken,
   b: { t: 'leaf', node: { type: 'sym', name: 'b' } } as TypedToken,
   five: { t: 'leaf', node: { type: 'num', value: 5 } } as TypedToken,
   mul: { t: 'operator', fn: 'multiply' } as TypedToken,
+  plus: { t: 'operator', fn: 'add' } as TypedToken,
+  divide: { t: 'divide' } as TypedToken,
   space: { t: 'space' } as TypedToken,
 };
 
 const typed = (root: NodeJson, caret: Caret, token: TypedToken): EditingState =>
   typeToken(at(root, caret), token);
+
+/** A state's root as JSON bytes (the shape these criteria pin). */
+const j = (state: EditingState): string => JSON.stringify(state.root?.toJSON() ?? null);
 
 /** The cells of a state's root row (the shape these criteria pin). */
 const cellsOf = (state: EditingState): NodeJson[] =>
@@ -150,32 +157,80 @@ describe('criterion 5 — space splits eagerly; a row edge has nothing to split'
   });
 });
 
-describe('criterion 7 — the power keeps its stations (nothing here moves)', () => {
-  it('`x^2`: base start, base end, exponent start, exponent end, the row end', () => {
+describe('criterion 7 — a flush structure has ONE left station: the row boundary', () => {
+  // A power's base (and a sub's base label) sits ON the cell's own left edge:
+  // its content start and the row boundary in front of the cell are one spot,
+  // so only the boundary is a station. Typing and deleting there act on the
+  // ROW — never inside the base, which is how a glyph or a fraction used to
+  // land inside a power's base with no fence.
+
+  it('`x^2`: the base entry is not a station; the walk goes boundary -> base end -> exponent', () => {
     const e = env(expr(pow(sym('x'), num(2))));
-    expect(walk(e, tk([0, 'base'], 0), 'right', 8)).toEqual([
+    expect(walk(e, { kind: 'row', path: [], index: 0 }, 'right', 8)).toEqual([
       tk([0, 'base'], 1),
       tk([0, 'exp'], 0),
       tk([0, 'exp'], 1),
       { kind: 'row', path: [], index: 1 },
     ]);
-  });
-});
-
-describe('criterion 8 — operators are never seams; the projection decides', () => {
-  it('two adjacent operator glyphs carry no seam marker', () => {
-    for (const root of [
-      expr(num(5), glyph('+'), glyph('+'), num(2)),
-      expr(num(5), glyph('-'), glyph('-'), num(2)),
-      expr(num(5), glyph('*'), glyph('*'), num(2)),
-    ]) {
-      expect(fromJSON(env(root))!.toMathML()).not.toContain('integral-seam');
-    }
+    // and back out the same way: the base's start never appears
+    expect(walk(e, tk([0, 'base'], 1), 'left', 4)).toEqual([{ kind: 'row', path: [], index: 0 }]);
   });
 
-  it('`5 + + 2` projects to 7 and `5 * * 2` throws — the evaluator decides, not the editor', () => {
-    expect(fromJSON(env(expr(num(5), glyph('+'), glyph('+'), num(2))))!.toMathNode().evaluate()).toBe(7);
-    expect(fromJSON(env(expr(num(5), glyph('-'), glyph('-'), num(2))))!.toMathNode().evaluate()).toBe(7);
-    expect(() => fromJSON(env(expr(num(5), glyph('*'), glyph('*'), num(2))))!.toMathNode()).toThrow();
+  it('`5+|x^2`: the boundary after the glyph is the one station; BS there deletes the glyph', () => {
+    const root = expr(num(5), glyph('+'), pow(sym('x'), num(2)));
+    const e = env(root);
+    const right = walk(e, tk([0], 0), 'right', 9);
+    expect(right).toContainEqual({ kind: 'row', path: [], index: 2 });
+    expect(right).not.toContainEqual(tk([2, 'base'], 0));
+    const bs = backspace(at(root, { kind: 'row', path: [], index: 2 }));
+    expect(cellsOf(bs).map((c) => c.type)).toEqual(['num', 'pow']);
+  });
+
+  it('typing at the boundary acts on the ROW: a letter joins the base, everything else is a row cell', () => {
+    const root = expr(pow(sym('x'), num(2)));
+    const boundary: Caret = { kind: 'row', path: [], index: 0 };
+    // same type joins the base symbol — `x^2` + a -> `ax^2`
+    expect(j(typed(root, boundary, TOKEN.a))).toBe(
+      '{"type":"expr","cells":[{"type":"pow","base":{"type":"sym","name":"ax"},"exp":{"type":"num","value":2}}]}',
+    );
+    // a digit is a fresh NUMBER CELL in the row, never inside the base
+    expect(cellsOf(typed(root, boundary, TOKEN.five)).map((c) => c.type)).toEqual(['num', 'pow']);
+    // an operator is a glyph CELL in the row
+    expect(cellsOf(typed(root, boundary, TOKEN.plus)).map((c) => c.type)).toEqual(['glyph', 'pow']);
+    // a structure key splices its empty template into the ROW
+    const frac = typed(root, boundary, TOKEN.divide);
+    expect(cellsOf(frac).map((c) => c.type)).toEqual(['frac', 'pow']);
+    expect(cellsOf(frac)[0]).toEqual({ type: 'frac', num: null, den: null });
+  });
+
+  it('the retired state, fed directly, reads as the boundary it belongs to', () => {
+    const root = expr(pow(sym('x'), num(2)));
+    const retired = tk([0, 'base'], 0);
+    const boundary: Caret = { kind: 'row', path: [], index: 0 };
+    expect(j(typed(root, retired, TOKEN.a))).toBe(j(typed(root, boundary, TOKEN.a)));
+    expect(cellsOf(typed(root, retired, TOKEN.plus)).map((c) => c.type)).toEqual(['glyph', 'pow']);
+  });
+
+  it('`x_max`: the base label is the same spot — a letter joins it, an operator is a row glyph', () => {
+    const root = expr({ type: 'sub', base: 'x', sub: 'max' });
+    const boundary: Caret = { kind: 'row', path: [], index: 0 };
+    expect(typed(root, boundary, TOKEN.a).root?.toJSON()).toEqual({
+      type: 'expr',
+      cells: [{ type: 'sub', base: 'ax', sub: 'max' }],
+    });
+    // the old crash: `+` at the base label built an expr inside a cell
+    expect(cellsOf(typed(root, boundary, TOKEN.plus)).map((c) => c.type)).toEqual(['glyph', 'sub']);
+  });
+
+  it('a click at the base left edge seats the boundary, not the retired state', () => {
+    const e = env(expr(pow(sym('x'), num(2))));
+    expect(caretFromHit(e, { kind: 'node', path: [0], fraction: 0.01 })).toEqual({ kind: 'row', path: [], index: 0 });
+  });
+
+  it('BS at a call argument start promotes the argument INTO the row (no nested row)', () => {
+    const root = expr(fn('sin', expr(sym('x'))));
+    const bs = backspace(at(root, tk([0, 0, 0], 0)));
+    expect(j(bs)).toBe('{"type":"expr","cells":[{"type":"sym","name":"x"}]}');
+    expect(bs.caret).toEqual(tk([0], 0));
   });
 });

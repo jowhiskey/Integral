@@ -710,10 +710,29 @@ function argCollapse(env: Envelope, rowPath: Path, drop: number): BackspaceDecis
  *  row, so that press is a silent no-op. */
 function headDelete(env: Envelope, fnPath: Path, fn: NodeJson, station: Caret, functions: ReadonlySet<string>): BackspaceDecision {
   const args = rowArgs(fn);
-  if (args.length === 0 || args[0] === null) return outrightDeath(env, fnPath, 'container-death', functions);
   if (args.length > 1) return noopDecision(station);
-  const arg = args[0] as NodeJson;
+  const arg = args[0] ?? null;
+  if (arg === null) return outrightDeath(env, fnPath, 'container-death', functions);
   const ref = refOfPath(fnPath);
+  // A row CELL never takes an expr as a cell: the promoted argument's CELLS
+  // splice into the row in its place (`sin(a+b)` at the argument start minus
+  // the head reads `a+b` in the row, never a nested row).
+  if (ref.at === 'cell') {
+    const row = nodeAt(env, ref.path);
+    if (row === null || row.type !== 'expr') return noopDecision(station);
+    const cells = rowArgs(row) as NodeJson[]; // an expr's cells are never null
+    const promoted = (arg.type === 'expr' ? rowArgs(arg) : [arg]).filter((c): c is NodeJson => c !== null);
+    const spliced = [...cells.slice(0, ref.index), ...promoted, ...cells.slice(ref.index + 1)];
+    const first = promoted[0];
+    const to: Caret = first !== undefined && isTokenNode(first)
+      ? { kind: 'token', path: [...ref.path, ref.index], index: 0 }
+      : { kind: 'row', path: ref.path, index: ref.index };
+    return {
+      kind: 'open-fence',
+      ops: [{ op: 'place', node: { type: 'expr', cells: spliced } as NodeJson, at: replacePosOfRef(refOfPath(ref.path)), to }],
+      caret: to,
+    };
+  }
   const after = withRefSet(env, ref, arg);
   const to = spliceStation(after, ref, 'left');
   return { kind: 'open-fence', ops: [{ op: 'place', node: arg, at: replacePosOfRef(ref), to }], caret: to };

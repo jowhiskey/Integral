@@ -41,6 +41,7 @@ import {
   pathOfRef,
   refOfPath,
   rowArgs,
+  slotValue,
   subLabelText,
   tokenText,
   type Caret,
@@ -50,7 +51,7 @@ import {
   type SubLabel,
 } from './caret.js';
 import { EngineError } from './errors.js';
-import { legalSeamSeatOf } from './nav.js';
+import { flushLeftSeatOf, legalSeamSeatOf } from './nav.js';
 import { reportNoop } from './noop.js';
 
 import {
@@ -2158,6 +2159,29 @@ function exprLetterKey(ctx: Ctx, exprPath: Path, station: Station, letters: stri
   if (!ctx.flagged && left !== null && left.type === 'unit') {
     return exprUnitGrow(ctx, exprPath, i - 1, tokenText(left) + letters, ctx.caret);
   }
+  // A FLUSH structure on the right has no entry station of its own (its left
+  // edge IS its content start), so a letter typed at the boundary before it
+  // reaches through that edge into the content's own symbol — `x²` typed at
+  // the boundary becomes `ax²`, never a fresh cell squeezed in front of it.
+  if (!ctx.flagged && right !== null) {
+    if (right.type === 'pow') {
+      const base = slotValue(right, 'base');
+      if (base !== null && base.type === 'sym') {
+        const grown = symFromText(letters + tokenText(base));
+        return place(ctx, { ...right, base: grown } as NodeJson, replacePosOfRef(refOfPath([...exprPath, i])), {
+          kind: 'token', path: [...exprPath, i, 'base'], index: letters.length,
+        });
+      }
+    }
+    if (right.type === 'sub') {
+      const grown = letters + subLabelText(right, 'base');
+      if (subLabelShapeOk('base', grown)) {
+        return place(ctx, subWithLabel(right, 'base', grown), replacePosOfRef(refOfPath([...exprPath, i])), {
+          kind: 'token', path: [...exprPath, i], index: letters.length, label: 'base',
+        });
+      }
+    }
+  }
   // plain adjacency: splice a fresh sym cell at the seam
   return spliceExprSym(ctx, exprPath, i, letters);
 }
@@ -2332,14 +2356,17 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
   }
   const station0 = stationOf(env, state.caret);
   // The flat-row surface: a caret directly inside an expr's cells types
-  // literal cells (glyphs included).
-  const exprPath = exprRowAt(env, state.caret);
+  // literal cells (glyphs included). A flush structure's retired content
+  // start (a power's base) reads as the ROW BOUNDARY in front of its cell:
+  // one spot, one station — the key acts on the row, never inside the cell.
+  const flush = flushLeftSeatOf(env, state.caret);
+  const exprPath = flush !== null ? flush.path : exprRowAt(env, state.caret);
   if (exprPath !== null) {
     // A legal seam's single station types as the ROW GAP it paints on, never
     // inside the cell it happens to sit in: a digit joins the number on the
     // left, a letter the symbol on either flank, an operator splices a glyph
     // cell between the two cells.
-    const seam = legalSeamSeatOf(env, state.caret);
+    const seam = flush ?? legalSeamSeatOf(env, state.caret);
     if (seam === null) return exprTypeToken(ctx, exprPath, station0, token);
     const row = nodeAt(env, seam.path) as NodeJson;
     return exprTypeToken(

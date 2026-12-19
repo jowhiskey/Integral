@@ -1203,10 +1203,92 @@ function stepOnce(
   }
 }
 
-/** A legal seam's right cell owns no ENTRY station: the seam's one station is
- *  the left cell's exit, on the same spot. Every move that would rest on the
- *  entry is redirected — arriving from the right onto the seam station,
- *  leaving the seam station itself past the entry into the cell's content. */
+/** The station that owns the spot in front of row cell `index`: the LEFT
+ *  cell's own exit when a LEGAL seam claims the boundary, else the row's own
+ *  gap. One spot, one station. */
+function boundarySeat(env: Envelope, rowPath: Path, index: number, registry: NavRegistry): Caret | null {
+  const row = nodeAt(env, rowPath);
+  if (row === null || !isRowNode(row)) return null;
+  const args = rowArgs(row);
+  const left = index > 0 ? args[index - 1] : null;
+  const right = index < args.length ? args[index] : null;
+  if (
+    left !== null && left !== undefined && right !== null && right !== undefined &&
+    !isGlyphCell(left) && !isGlyphCell(right) &&
+    endsAtOwnEdge(left) && exprAdjacencyLegal(left, right)
+  ) {
+    return enterFromSide(env, [...rowPath, index - 1], 'right', registry);
+  }
+  return { kind: 'row', path: rowPath, index };
+}
+
+/** The row boundary whose cell's CONTENT START the caret IS, when that cell's
+ *  left edge IS its content start (a flush structure: a power's base, a sub's
+ *  base label). One spot, one station: the content-start state is retired and
+ *  the boundary owns it, so typing and deleting there act on the row. A
+ *  structure inside a SLOT has no row boundary in front of it and keeps its
+ *  content start. */
+function flushLeftBoundary(env: Envelope, caret: Caret): { readonly path: Path; readonly index: number } | null {
+  if (caret.kind === 'token') {
+    if (caret.index !== 0) return null;
+    if (caret.label === 'base') {
+      // A sub's base label IS its left edge (the label is the cell, there is
+      // no slot step to it).
+      const ref = refOfPath(caret.path);
+      if (ref.at !== 'cell') return null;
+      const sub = nodeAt(env, caret.path);
+      if (sub === null || sub.type !== 'sub') return null;
+      return { path: ref.path, index: ref.index };
+    }
+    if (caret.label !== undefined) return null;
+  } else if (caret.kind === 'row') {
+    if (caret.index !== 0) return null;
+  } else {
+    return null;
+  }
+  // A power's base is its only leading slot: the exponent (and any other
+  // slot) is a distinct spot, never the left edge.
+  const slotRef = refOfPath(caret.path);
+  if (slotRef.at !== 'slot' || slotRef.slot !== 'base') return null;
+  const cellRef = refOfPath(slotRef.path);
+  if (cellRef.at !== 'cell') return null;
+  const cell = nodeAt(env, slotRef.path);
+  if (cell === null || !leftEdgeIsContentStart(cell)) return null;
+  return { path: cellRef.path, index: cellRef.index };
+}
+
+/** The station a caret must rest on, for every reader that resolves one: a
+ *  retired flush-structure content start maps to the row boundary that owns
+ *  its spot (one spot, one station); every other state is itself. The walk,
+ *  the click resolver and the typing surface all pass through here or through
+ *  the same retirement, so no reader can seat a state the others skip. */
+export function seatOf(env: Envelope, caret: Caret, registry: NavRegistry = NAV_PROFILES): Caret {
+  const flush = flushLeftBoundary(env, caret);
+  if (flush === null) return caret;
+  return boundarySeat(env, flush.path, flush.index, registry) ?? caret;
+}
+
+/** The row boundary a retired content-start caret belongs to, when that row is
+ *  an EXPR row (the flat typing surface) — null otherwise, so a caret inside
+ *  a call's args row keeps its own reading. */
+export function flushLeftSeatOf(
+  env: Envelope,
+  caret: Caret,
+  registry: NavRegistry = NAV_PROFILES,
+): { readonly path: Path; readonly index: number } | null {
+  void registry;
+  const boundary = flushLeftBoundary(env, caret);
+  if (boundary === null) return null;
+  const row = nodeAt(env, boundary.path);
+  return row !== null && row.type === 'expr' ? boundary : null;
+}
+
+/** A cell's ENTRY state owns no station when its spot belongs to a station
+ *  that already exists: a legal seam's right cell (the seam's one station is
+ *  the left cell's exit) and a flush structure's content start (the row
+ *  boundary in front of it). Every move that would rest on the entry is
+ *  redirected — arriving from the row side onto the owning station, leaving
+ *  that station past the entry into the cell's content. */
 function skipSeamEntry(
   env: Envelope,
   from: Caret,
@@ -1214,6 +1296,14 @@ function skipSeamEntry(
   dir: 'left' | 'right',
   registry: NavRegistry,
 ): Caret | null {
+  const flush = flushLeftBoundary(env, to);
+  if (flush !== null) {
+    const flushSeat = boundarySeat(env, flush.path, flush.index, registry);
+    if (flushSeat !== null && !sameCaret(flushSeat, to)) {
+      if (dir === 'right' && sameCaret(from, flushSeat)) return stepOnce(env, to, 'right', registry) ?? to;
+      return flushSeat;
+    }
+  }
   const entry = seamEntryBoundary(env, to);
   if (entry === null) return to;
   const seat = enterFromSide(env, [...entry.path, entry.index - 1], 'right', registry);

@@ -58,6 +58,7 @@ import {
   nodeAt,
   resolveMove,
   rowArgs,
+  seatOf,
   rowEndStation,
   subLabelText,
   tokenText,
@@ -529,5 +530,10 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
       break;
     }
   }
-  return caretResolvesIn(env, caret) ? caret : fallback;
+  // One inventory with the walk: a state the walk skips is never a seat. A
+  // flush structure's retired content start (a power's base) maps to the row
+  // boundary that owns its spot, so a click there lands where the arrow keys
+  // rest and types the same way.
+  const resolved = caretResolvesIn(env, caret) ? caret : fallback;
+  return seatOf(env, resolved, registry);
 }
