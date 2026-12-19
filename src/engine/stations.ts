@@ -93,6 +93,7 @@ import {
   type SubLabel,
 } from './caret.js';
 import { containerClosed } from './internal.js';
+import { exprAdjacencyLegal } from '../ast/nodes.js';
 
 // ——— What a place is ———
 
@@ -300,15 +301,18 @@ const flankIsTwin = (cell: NodeJson, side: FlankSide): boolean =>
  * - a number or a symbol owns both edges (its text starts and ends there);
  * - a subscript owns its left edge only (its script ends INSIDE its own box,
  *   on the script line, so the gap beside it is a distinct spot);
- * - a power owns its right edge (its box ends where the exponent ends) and
- *   its left edge only when the base starts flush;
+ * - a power owns its left edge only when the base starts flush. Its exponent
+ *   column is its right edge — no flank box stands there — but the ROW GAP
+ *   beside it is a station of its own: the exponent ends up on the script line,
+ *   the gap sits on the baseline beside the next cell, and the deletion rules
+ *   fire from it (script end → gap → across the separator → the neighbour);
  * - everything else — a row, a fence glyph, a unit label, a fenced or
  *   fenceless container with a box of its own — claims nothing.
  */
 function claimsEdge(node: NodeJson, side: FlankSide): boolean {
   if (node.type === 'num' || node.type === 'sym') return true;
   if (node.type === 'sub') return side === 'left';
-  if (node.type === 'pow') return side === 'left' ? leftEdgeIsContentStart(node) : true;
+  if (node.type === 'pow') return side === 'left' && leftEdgeIsContentStart(node);
   return false;
 }
 
@@ -398,6 +402,48 @@ function edgePlace(env: Envelope, node: NodeJson, path: Path, side: FlankSide): 
   return edgePlace(env, content, [...path, slot], side);
 }
 
+/**
+ * True iff the boundary in front of row cell `index` is ONE place: two drawn
+ * cells with no glyph between them, the left one's own in-token end claiming
+ * the boundary, and the adjacency a legal juxtaposition (`5a`, `50mm`,
+ * `2(a+b)`). There the right cell's entry paints on the left cell's exit, so
+ * it is an alias. An ILLEGAL split is drawn wide (the red seam marker) — its
+ * two flanks are two pixels and both are stations.
+ */
+function oneStationSeam(env: Envelope, rowPath: Path, index: number): boolean {
+  const row = nodeAt(env, rowPath);
+  if (row === null || !isRowNode(row)) return false;
+  const args = rowArgs(row);
+  const left = index > 0 ? args[index - 1] : null;
+  const right = index < args.length ? args[index] : null;
+  if (left === null || left === undefined || right === null || right === undefined) return false;
+  // A glyph between the cells is a drawn character: it owns nothing, but it
+  // separates the two seams it stands between.
+  if (left.type === 'glyph' || right.type === 'glyph') return false;
+  // A structure's in-token end is a station of its own INTERIOR, so the gap
+  // beside it stays a second station (a structure-left pair has two stops).
+  if (left.type !== 'num' && left.type !== 'sym') return false;
+  return exprAdjacencyLegal(left, right);
+}
+
+/**
+ * True iff the cell at `index`'s own start is NOT a place of its own: the
+ * boundary in front of it is a one-station seam, whose one spelling is the
+ * left cell's exit, so the cell's offset 0 is an alias of it. The builder
+ * drops that offset and the alias resolver folds it — one decision, so the
+ * walk can never stand where the inventory has nothing.
+ */
+function startRetired(env: Envelope, rowPath: Path, index: number): boolean {
+  const row = nodeAt(env, rowPath);
+  if (row === null || !isRowNode(row)) return false;
+  const cell = rowArgs(row)[index];
+  if (cell === null || cell === undefined) return false;
+  if (!oneStationSeam(env, rowPath, index)) return false;
+  const own = edgePlace(env, cell, [...rowPath, index], 'left');
+  const junction = junctionPlace(env, rowPath, index);
+  return own !== null && junction !== null && placeKey(own) !== placeKey(junction);
+}
+
 /** The place at the boundary in front of row cell `index`. */
 function junctionPlace(env: Envelope, rowPath: Path, index: number): Place | null {
   const row = nodeAt(env, rowPath);
@@ -408,6 +454,20 @@ function junctionPlace(env: Envelope, rowPath: Path, index: number): Place | nul
   // "insert a cell at the base's start" is refused by the contract while
   // "stand beside the power" is legal for every key.
   const ref = refOfPath(rowPath);
+  // A row's trailing border collapses onto a PENDING cell that stands at it:
+  // an operand-expected cell draws a □ and no gap after it before the fence, so
+  // the void IS the border (the mirror of the pending cell owning the boundary
+  // in front of it — `placeSpot` says so for the index it sits at).
+  if (index === args.length && index > 0 && args[index - 1] === null) {
+    return { k: 'junction', path: rowPath, index: index - 1 };
+  }
+  // A FLAT row held as a cell (a paren span) has no border of its own: the
+  // boundary in front of its first cell / behind its last IS the boundary
+  // between the span and its neighbour, so the enclosing row decides who owns
+  // it. A call's row is not one of these — its borders sit inside its fences.
+  if (row.type === 'expr' && ref.at === 'cell' && (index === 0 || index === args.length)) {
+    return junctionPlace(env, ref.path, index === 0 ? ref.index : ref.index + 1);
+  }
   if (ref.at === 'slot') {
     const owner = nodeAt(env, ref.path);
     const side = owner === null ? null : enclosureSide(owner, ref.slot);
@@ -606,11 +666,10 @@ class Builder {
     junctions.push(junctionPlace(this.env, path, args.length));
     const cells: (Ends | null)[] = args.map((cell, i) => {
       if (cell === null) return null;
-      const ownLeft = edgePlace(this.env, cell, [...path, i], 'left');
-      const junction = junctions[i];
-      const dropFirst =
-        ownLeft !== null && junction !== null && placeKey(ownLeft) !== placeKey(junction);
-      return this.buildNode(cell, [...path, i], v, dropFirst);
+      // A cell's own start is retired only where the boundary in front of it
+      // is a one-station seam (`startRetired` is the one decision the alias
+      // resolver reads too, so the two cannot drift).
+      return this.buildNode(cell, [...path, i], v, startRetired(this.env, path, i));
     });
 
     // The flow sequence: junction, cell, junction, cell, …, junction. A
@@ -798,11 +857,14 @@ function resolvePlace(env: Envelope, caret: Caret): Place | null {
       // A unit label is atomic: an offset inside it rests on the nearer row
       // edge, never inside the label.
       if (node.type === 'unit') return unitEdgePlace(env, caret.path, caret.index, len);
-      // A cell's own start is not a place of its own when the boundary in
-      // front of it belongs to another station (a legal seam is spelled by the
-      // left cell's exit): it resolves onto that station.
+      // A cell's own start is retired only where the boundary in front of it
+      // is a one-station seam (spelled by the left cell's exit); everywhere
+      // else — an illegal split's two flanks, a structure-left gap — the
+      // offset is a place of its own and resolves to itself.
       const ref = refOfPath(caret.path);
-      if (caret.index === 0 && ref.at === 'cell') return junctionPlace(env, ref.path, ref.index);
+      if (caret.index === 0 && ref.at === 'cell' && startRetired(env, ref.path, ref.index)) {
+        return junctionPlace(env, ref.path, ref.index);
+      }
       return { k: 'token', path: caret.path, offset: caret.index };
     }
     case 'node': {

@@ -168,7 +168,12 @@ describe('criterion 7 — a flush structure has ONE left station: the row bounda
   // ROW — never inside the base, which is how a glyph or a fraction used to
   // land inside a power's base with no fence.
 
-  it('`x^2`: the base entry is not a station; the walk goes boundary -> base end -> exponent', () => {
+  it('`x^2`: the base entry is not a second station; the walk goes base end -> exponent -> gap', () => {
+    // The flush base start is spelled by the base token's offset 0 (the row
+    // boundary in front of it is that same place), so the walk lands there and
+    // never on a separate row state. The gap AFTER the power is a station of
+    // its own — the exponent's end is on the script line, the gap on the
+    // baseline — which is where the deletion rules fire from.
     const e = env(expr(pow(sym('x'), num(2))));
     expect(walk(e, { kind: 'row', path: [], index: 0 }, 'right', 8)).toEqual([
       tk([0, 'base'], 1),
@@ -176,16 +181,20 @@ describe('criterion 7 — a flush structure has ONE left station: the row bounda
       tk([0, 'exp'], 1),
       { kind: 'row', path: [], index: 1 },
     ]);
-    // and back out the same way: the base's start never appears
-    expect(walk(e, tk([0, 'base'], 1), 'left', 4)).toEqual([{ kind: 'row', path: [], index: 0 }]);
+    // out the same way: the base's start is the symbol's own offset 0
+    expect(walk(e, tk([0, 'base'], 1), 'left', 4)).toEqual([tk([0, 'base'], 0)]);
   });
 
   it('`5+|x^2`: the boundary after the glyph is the one station; BS there deletes the glyph', () => {
     const root = expr(num(5), glyph('+'), pow(sym('x'), num(2)));
     const e = env(root);
     const right = walk(e, tk([0], 0), 'right', 9);
-    expect(right).toContainEqual({ kind: 'row', path: [], index: 2 });
-    expect(right).not.toContainEqual(tk([2, 'base'], 0));
+    // The boundary after the glyph IS the base token's offset 0 — one station,
+    // spelled by the content that owns the spot. Typing there still acts on the
+    // ROW (the flush-left retirement in the key policy), so the row placeholder
+    // and the station are not two states.
+    expect(right).toContainEqual(tk([2, 'base'], 0));
+    expect(right).not.toContainEqual({ kind: 'row', path: [], index: 2 });
     const bs = backspace(at(root, { kind: 'row', path: [], index: 2 }));
     expect(cellsOf(bs).map((c) => c.type)).toEqual(['num', 'pow']);
   });

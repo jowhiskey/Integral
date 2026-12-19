@@ -117,22 +117,24 @@ describe('the entry station is a drawn spot', () => {
   });
 
   it('crosses an open head beside a glyph instead of resting on its edge', () => {
-    // T5: the head's single station is the row gap AFTER it. A glyph zone on its
-    // left is crossed — no left flank on the head, never inside its args row.
+    // T5: the head owns no interior, so it is CROSSED — which makes the drawn
+    // gap on each of its sides a station. The gap in front of it (a `*` is
+    // drawn to its left) used to be reachable from one direction only: ← out
+    // of the after-head seam landed on it, while → from the number stepped over
+    // it straight to the seam behind. One place, both directions.
     const openSin: NodeJson = { type: 'fn', name: 'sin', args: [], close: false };
     const e = env(expr(num(2), glyph('*'), openSin));
-    expect(walk(e, tk([0], 1), 'right', 3)).toEqual([rw([], 3)]);
-    expect(walk(e, rw([], 3), 'left', 3)).toEqual([rw([], 2), tk([0], 1), tk([0], 0)]);
+    expect(walk(e, tk([0], 1), 'right', 4)).toEqual([rw([], 2), rw([], 3)]);
+    expect(walk(e, rw([], 3), 'left', 4)).toEqual([rw([], 2), tk([0], 1), tk([0], 0)]);
   });
 
   it('exits a closed call onto its after-call gap beside a glyph', () => {
+    // The post-fence station and the after-call gap are ONE place: the call's
+    // right flank. They used to be two states on that pixel, so the press from
+    // the flank stayed put and changed state (a dead press). One station now,
+    // and the press crosses the glyph.
     const e = env(expr(fn('sin', sym('y')), glyph('*'), num(2)));
-    expect(walk(e, tk([0, 0], 1), 'right', 4)).toEqual([
-      nd([0], 'right'), // the post-fence station
-      rw([], 1), // the after-call gap: the operand boundary, not a dead press
-      tk([2], 0),
-      tk([2], 1),
-    ]);
+    expect(walk(e, tk([0, 0], 1), 'right', 4)).toEqual([nd([0], 'right'), tk([2], 0), tk([2], 1)]);
   });
 });
 

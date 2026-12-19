@@ -51,12 +51,12 @@ import {
   NAV_PROFILES,
   caretResolvesIn,
   edgeStation,
+  enterFromSide,
   entryStation,
   exitStation,
   isRowNode,
   isTokenNode,
   nodeAt,
-  resolveMove,
   rowArgs,
   seatOf,
   rowEndStation,
@@ -304,11 +304,16 @@ function nearestBackgroundHit(clientX: number, rendered: RenderedMath): ClickHit
   return best.make(fractionOf(clientX, best.fractionEl));
 }
 
-/** Entering a container from `side` = its flow-end station on that side. Reuses the
- *  engine's own movement: a node caret on the container + move toward the opposite
- *  side dives to the entry station (resolveMove's self-on-container rule). */
+/** Entering a container from `side` = its flow-end station on that side: the
+ *  leftmost station of the content when entering from the left, the right-hand
+ *  interface of the structure when entering from the right (a fraction's
+ *  numerator, a radical's radicand). Both are the engine's own entry stations;
+ *  the walk's inventory answers a different question ("what is beside me"), so
+ *  the click reads them directly and normalises through `seatOf` at the end. */
 const enterSide = (env: Envelope, path: Path, side: 'left' | 'right', registry: NavRegistry): Caret | null =>
-  resolveMove(env, { kind: 'node', path }, side === 'left' ? 'right' : 'left', registry);
+  side === 'left'
+    ? entryStation(env, path, 'left', registry)
+    : enterFromSide(env, path, 'right', registry);
 
 /** The first candidate that resolves in the tree, else null. */
 const firstResolving = (env: Envelope, candidates: readonly (Caret | null)[]): Caret | null => {

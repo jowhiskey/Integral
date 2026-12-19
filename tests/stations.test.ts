@@ -80,6 +80,17 @@ const CORPUS: readonly (readonly [string, Envelope])[] = [
   ['nested calls', env(fn('sin', fn('cos', sym('x'))))],
   ['a grouped numerator', env(frac(expr(glyph('('), sym('x'), glyph('+'), sym('y'), glyph(')')), num(2)))],
   ['a group then a symbol', env(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'), sym('c')))],
+  // The shapes the walk migration surfaced: a paren span held as a cell (its
+  // own border is the neighbour's boundary), an illegal split (two flanks), a
+  // pending call argument (the void owns the row's border), a power followed by
+  // a cell (the gap after a flush structure is a place), and a bare head with a
+  // glyph in front of it (crossed — so the gap on that side is a place).
+  ['a paren span after a number', env(expr(num(5), expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'))))],
+  ['an illegal number split', env(expr(num(12), num(34)))],
+  ['an illegal symbol split', env(expr(sym('x'), sym('y')))],
+  ['a pending call argument', env(expr(fn('sin', null), glyph('*'), num(5)))],
+  ['a power then a cell', env(expr(pow(sym('b'), num(2)), glyph('+'), num(4)))],
+  ['a bare head after a glyph', env(expr(num(2), glyph('*'), { type: 'fn', name: 'sin', args: [], close: false }))],
 ];
 
 describe('the inventory of a document', () => {
@@ -148,10 +159,14 @@ describe('the inventory of a document', () => {
     expect(flow(inv)).toEqual([
       'tk[0]@0(token) > tk[0]@1',
       'tk[0]@1(token) > tk[2,"base"]@0',
-      'tk[2,"exp"]@1(token) > -',
+      'tk[2,"exp"]@1(token) > rw[]#3',
       'tk[2,"base"]@1(token) > tk[2,"exp"]@0',
       'tk[2,"base"]@0(token) > tk[2,"base"]@1',
       'tk[2,"exp"]@0(token) > tk[2,"exp"]@1',
+      // The exponent's end is the power's right edge but NOT the row's: the
+      // gap beside it is a station of its own (the operand boundary the
+      // deletion rules fire from), so the walk rests there before leaving.
+      'rw[]#3(gap) > -',
     ]);
   });
 
@@ -322,7 +337,10 @@ describe('aliases: the same position spelled the other way', () => {
     expect(seat(inv, nd([1]))).toBe('tk[0]@1'); // the glyph: the seam in front of it
     // a `node` caret on a whole power reads as the place at its left edge
     expect(seat(inv, nd([2]))).toBe('tk[2,"base"]@0');
-    expect(seat(inv, rw([], 3))).toBe('tk[2,"exp"]@1');
+    // the row end beside it is NOT the exponent's end: the gap after a flush
+    // structure is a place of its own, and `rw[]#3` spells it.
+    expect(seat(inv, rw([], 3))).toBe('rw[]#3');
+    expect(seat(inv, nd([2], 'right'))).toBe('rw[]#3');
   });
 
   it('seats an assignment root’s own caret at its left edge', () => {
@@ -402,61 +420,141 @@ describe('the floor rules of the model', () => {
   });
 });
 
-// ——— The measured difference from the readers being replaced ———
+// ——— What the walk buys ———
 //
-// Everything the movement reader does that the inventory does NOT reproduce,
-// itemised. Each entry is either a stare-at-the-same-pixel pair the reader
-// walks twice (the defect this arc removes) or a ruled addition. Anything not
-// listed here must agree — so a regression in either side is a red test.
+// `resolveMove` is a lookup in this inventory, so a reader cannot disagree with
+// it any more. These pins are the differences the migration PRODUCED, each one
+// a spot that used to be two rest-states (a press that painted in place) or a
+// state only one direction could reach. They are behaviour now: reverting any
+// of them is a red test.
 
-interface Divergence {
-  readonly doc: string;
-  readonly caret: string;
-  readonly dir: 'left' | 'right' | 'up' | 'down';
-  readonly expected: string | null;
-}
-
-const DIVERGENCES: readonly Divergence[] = [
-  // A structure's edge station used to be a SECOND state on the pixel the row
-  // gap already held, so → there was a press that went nowhere: the caret
-  // stayed, the state changed. One spot, one station — it moves on now.
-  { doc: 'a call then a symbol', caret: 'nd[0]:right', dir: 'right', expected: 'tk[2]@0' },
-  { doc: 'a fraction then a symbol', caret: 'nd[0]:right', dir: 'right', expected: 'tk[2]@0' },
-  { doc: 'a fenced power base', caret: 'nd[]:left', dir: 'right', expected: 'tk["base",1]@0' },
-  // A power's edge station IS the base row's boundary, so it inherits the base
-  // slot's vertical edge: ↑ from beside a fenced power reaches its exponent.
-  { doc: 'a fenced power base', caret: 'nd[]:left', dir: 'up', expected: 'tk["exp"]@1' },
-  // A nested call's pre- and post-fence spots are real pixels the old walk
-  // skipped (it dived straight through to the argument).
-  { doc: 'nested calls', caret: 'tk[0,0]@0', dir: 'left', expected: 'nd[0]:left' },
-  { doc: 'nested calls', caret: 'tk[0,0]@1', dir: 'right', expected: 'nd[0]:right' },
-  { doc: 'nested calls', caret: 'nd[]:left', dir: 'right', expected: 'nd[0]:left' },
-  { doc: 'nested calls', caret: 'nd[]:right', dir: 'left', expected: 'nd[0]:right' },
-];
-
-describe('the measured difference from the reader being replaced', () => {
-  it('agrees with the movement reader everywhere except the listed items', () => {
-    const listed = new Map(DIVERGENCES.map((d) => [`${d.doc}|${d.caret}|${d.dir}`, d.expected]));
-    const found: string[] = [];
+describe('the walk is the inventory', () => {
+  it('only ever lands on a station, spelled one way', () => {
     for (const [name, doc] of CORPUS) {
       const inv = stations(doc);
       for (const station of inv.stations) {
         for (const dir of ['left', 'right', 'up', 'down'] as const) {
-          const old = resolveMove(doc, station.caret, dir);
-          const oldSeat = old === null ? null : inv.stationOf(old);
-          const moved =
-            old === null || oldSeat === null || oldSeat.id === station.id ? null : show(oldSeat.caret);
-          const id = dir === 'left' ? station.prev : dir === 'right' ? station.next : dir === 'up' ? station.up : station.down;
-          const mine = id === null ? null : show(inv.stations[id].caret);
-          const key = `${name}|${show(station.caret)}|${dir}`;
-          if (listed.has(key)) {
-            if ((listed.get(key) ?? null) !== mine) found.push(`listed ${key}: inventory=${mine ?? '-'}`);
-          } else if (moved !== mine) {
-            found.push(`unlisted ${key}: reader=${moved ?? '-'} inventory=${mine ?? '-'}`);
-          }
+          const target = resolveMove(doc, station.caret, dir);
+          if (target === null) continue;
+          const seat = inv.stationOf(target);
+          expect(seat, `${name}: ${show(station.caret)} ${dir} → ${show(target)} addresses no place`).not.toBeNull();
+          // the canonical spelling: never a second way to write the same place
+          expect(seat?.caret, `${name}: ${show(station.caret)} ${dir === 'left' ? '←' : dir === 'right' ? '→' : dir === 'up' ? '↑' : '↓'} landed on an alias`).toEqual(target);
         }
       }
     }
-    expect(found).toEqual([]);
+  });
+
+  it('moves an alias exactly like the station it resolves onto', () => {
+    // The two carets paint on one spot, so they must never walk differently —
+    // that is what made a click, a seeded state and an arrow disagree.
+    const cases: readonly (readonly [string, Envelope, Caret, Caret])[] = [
+      ['a legal seam', env(expr(num(5), sym('a'))), rw([], 1), tk([0], 1)],
+      ['a call border', env(expr(fn('sin', sym('x')), glyph('+'), sym('y'))), rw([0], 1), tk([0, 0], 1)],
+      ['a flush power base', env(expr(num(5), glyph('+'), pow(sym('x'), num(2)))), rw([], 2), tk([2, 'base'], 0)],
+      ['a node caret on a token', env(expr(num(5), sym('a'))), nd([0]), tk([0], 0)],
+      ['a paren span border', env(expr(num(5), expr(glyph('('), sym('a'), glyph(')')))), rw([1], 0), tk([0], 1)],
+    ];
+    for (const [name, doc, alias, station] of cases) {
+      for (const dir of ['left', 'right', 'up', 'down'] as const) {
+        expect(resolveMove(doc, alias, dir), `${name}: alias vs station, ${dir}`).toEqual(
+          resolveMove(doc, station, dir),
+        );
+      }
+    }
+  });
+});
+
+describe('the spots the migration fixed', () => {
+  it('merges a structure’s edge station with the row gap on its pixel', () => {
+    // `sin(x)|+y` and `1/2|+x` used to hold TWO states between the structure
+    // and the glyph: → at the flank stayed put and changed state. One pixel,
+    // one station — the flank — and the press moves on.
+    const call = stations(env(expr(fn('sin', sym('x')), glyph('+'), sym('y'))));
+    expect(seat(call, rw([], 1))).toBe('nd[0]:right');
+    expect(call.stations.some((s) => s.caret.kind === 'row' && s.caret.index === 1)).toBe(false);
+    const fraction = stations(env(expr(frac(num(1), num(2)), glyph('+'), sym('x'))));
+    expect(seat(fraction, rw([], 1))).toBe('nd[0]:right');
+  });
+
+  it('walks a nested call’s fences in both directions', () => {
+    // The old walk dived straight through to the argument; the pre-/post-fence
+    // spots are pixels a press must be able to rest on.
+    const e = env(fn('sin', fn('cos', sym('x'))));
+    const inv = stations(e);
+    expect(inv.stations[inv.stationOf(tk([0, 0], 0))?.prev ?? 0].caret).toEqual(nd([0], 'left'));
+    expect(inv.stations[inv.stationOf(tk([0, 0], 1))?.next ?? 0].caret).toEqual(nd([0], 'right'));
+    expect(resolveMove(e, nd([], 'left'), 'right')).toEqual(nd([0], 'left'));
+    expect(resolveMove(e, nd([], 'right'), 'left')).toEqual(nd([0], 'right'));
+  });
+
+  it('reaches a fenced power’s exponent from beside the power', () => {
+    // The power's left flank IS its base row's boundary, so it inherits the
+    // base slot's vertical edge: ↑ from beside a fenced base reaches the exp.
+    const e = env(pow(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')), num(2)));
+    expect(resolveMove(e, nd([], 'left'), 'up')).toEqual(tk(['exp'], 1));
+  });
+
+  it('gives a paren span no border of its own', () => {
+    // The span's left border IS the boundary between `5` and `(`: the span's
+    // own row junction is an alias of that boundary, so the walk does not stop
+    // twice on one pixel.
+    const e = env(expr(num(5), expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'))));
+    const inv = stations(e);
+    expect(seat(inv, rw([1], 0))).toBe('tk[0]@1');
+    expect(seat(inv, rw([1], 5))).toBe('rw[]#2');
+  });
+
+  it('keeps both flanks of an illegal split, in both directions', () => {
+    // The red seam marker is drawn WIDE: its two flanks are two pixels, so the
+    // right cell's offset 0 survives (the walk used to reach it from one side
+    // only, aliasing it onto the left cell's end from the other).
+    const e = env(expr(num(12), num(34)));
+    expect(resolveMove(e, tk([0], 2), 'right')).toEqual(tk([1], 0));
+    expect(resolveMove(e, tk([1], 0), 'left')).toEqual(tk([0], 2));
+    // Every character boundary is a place: 12's three, 34's three.
+    expect(stations(e).stations).toHaveLength(6);
+  });
+
+  it('lets a pending cell own the row border it stands at', () => {
+    // `sin(□)`: the □ is drawn where the argument goes and no gap follows it
+    // before the fence, so the row's trailing border IS the void.
+    const e = env(expr(fn('sin', null), glyph('*'), num(5)));
+    const inv = stations(e);
+    expect(seat(inv, rw([0], 1))).toBe('rw[0]#0');
+    expect(resolveMove(e, rw([0], 0), 'right')).toEqual(nd([0], 'right'));
+    expect(resolveMove(e, nd([0], 'right'), 'left')).toEqual(rw([0], 0));
+  });
+
+  it('keeps the gap after a flush structure as a station of its own', () => {
+    // `x²|+4`: the exponent's end is on the script line, the gap sits on the
+    // baseline beside the `+` — the deletion rules fire from it, so the walk
+    // rests there before crossing the separator.
+    const e = env(expr(pow(sym('b'), num(2)), glyph('+'), num(4)));
+    expect(resolveMove(e, tk([0, 'exp'], 1), 'right')).toEqual(rw([], 1));
+    expect(resolveMove(e, rw([], 1), 'right')).toEqual(tk([2], 0));
+  });
+
+  it('crosses a bare head into the gap beside it, from either side', () => {
+    // A head owns no interior, so its two sides are stations: the row gap in
+    // front (a glyph is drawn there) and the next cell's own start behind.
+    const e = env(expr(num(2), glyph('*'), { type: 'fn', name: 'sin', args: [], close: false }));
+    expect(resolveMove(e, tk([0], 1), 'right')).toEqual(rw([], 2));
+    expect(resolveMove(e, rw([], 2), 'left')).toEqual(tk([0], 1));
+  });
+
+  it('lets a stacked line leave the structure on both sides', () => {
+    // Ruled: a line end that goes nowhere is a dead end no reader can explain.
+    const e = env(expr(frac(num(1), num(2)), glyph('+'), sym('x')));
+    expect(resolveMove(e, tk([0, 'den'], 0), 'left')).toEqual(nd([0], 'left'));
+    expect(resolveMove(e, tk([0, 'den'], 1), 'right')).toEqual(nd([0], 'right'));
+  });
+
+  it('keeps the pow placeholder rule intact while the structure is legal', () => {
+    // Regression guard for the model change above: deleting into an empty base
+    // still leaves the □ station (`5+x|²` → BS → `5+□²` → BS → `5+2`).
+    const e = env(expr(num(5), glyph('+'), pow(null, num(2))));
+    expect(seat(stations(e), sl([2], 'base'))).toBe('sl[2].base');
+    expect(stations(e).stations.some((s) => s.paint === 'flank')).toBe(true);
   });
 });

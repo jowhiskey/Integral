@@ -1,26 +1,34 @@
-// Navigation profiles as data + type-blind relative movement.
+// Navigation profiles as data + the caret stations the readers still build
+// from them.
 //
 // Each node type declares its caret geography in a NavProfile: how children
 // are addressed, the traversal flow of named slots, and the left/right and
-// up/down adjacency edges between them. Movement resolution reads only that
-// data (plus structural facts of the tree: filled/empty slots, args indices)
-// — it never branches on a node type, so replacing one type's profile data
-// changes that type's movement behavior with zero engine changes. A missing
+// up/down adjacency edges between them. The readers here derive a station from
+// that data (plus structural facts of the tree: filled/empty slots, args
+// indices) — they never branch on a node type, so replacing one type's profile
+// data changes that type's geography with zero engine changes. A missing
 // profile degrades to leaf behavior (exit-only), never a crash.
 //
-// Movement semantics (pinned by the editing-layer principles):
-// - traversal through a layout follows its flow: a fraction is entered at
-//   the numerator, and the numerator flows DOWN into the denominator, never
-//   sideways — horizontal overflow from a stacked slot exits the node.
-// - up/down edges are jumps: the caret lands ON the target slot's content
-//   (or its empty-slot caret when the slot is empty). Horizontal flow is
-//   continuous: crossing into a slot dives to the leftmost/rightmost
-//   station inside it.
-// - movement with no target (empty formula, direction into nothing) is a
-//   defined no-op: the resolver returns null. Exception: a horizontal
-//   overflow that runs off an args row's border with no station up the
-//   climb rests at that row's border seam — the caret parks at the
-//   start/end of the region it flowed out of instead of the move dying.
+// MOVEMENT IS NO LONGER RESOLVED HERE. `resolveMove` is a lookup in the station
+// inventory (`./stations.js`), the one generator of where the caret can stand
+// and how those places connect; it adds no geography of its own. What is left in
+// this file is the station vocabulary the other readers ask for while they
+// migrate, chunk by chunk:
+// - `entryStation` — the leftmost/rightmost rest position of a node's content
+//   (a click entering a container from a side);
+// - `exitStation` — the station directly outside a node, by the climb;
+// - `edgeStation` — the station AT a whole container's own edge (the flanks);
+// - `rowEndStation` — a row's own visual border, with its twin collapse;
+// - `seatOf` / `flushLeftSeatOf` / `legalSeamSeatOf` / `atomicCellSeatOf` —
+//   the seat retirements the typing and click surfaces read (one spot, one
+//   state: a flush structure's content start belongs to the row, an atomic
+//   unit label has no in-label station);
+// - `resolveBoundary` — Home/End and its region chain.
+//
+// The semantics those readers encode, as pinned by the editing-layer
+// principles: a fraction is entered at the numerator on BOTH edges; up/down
+// land at the END of the target slot's content; a horizontal overflow with no
+// station up the climb rests at the row's border seam instead of dying.
 
 import type { Envelope, NodeJson } from '../ast/json.js';
 import { exprAdjacencyLegal } from '../ast/nodes.js';
@@ -42,6 +50,7 @@ import {
   type SubLabel,
 } from './caret.js';
 import { containerClosed } from './internal.js';
+import { stations } from './stations.js';
 
 /** Arrow directions the move op understands. */
 export type NavDir = 'left' | 'right' | 'up' | 'down';
@@ -439,30 +448,6 @@ function claimsSeamBefore(env: Envelope, rowPath: Path, index: number): boolean 
   return endsAtOwnEdge(left) && exprAdjacencyLegal(left, right);
 }
 
-/** The row boundary a caret stands on as the right cell's ENTRY, when that
- *  boundary is a legal seam: `{ path, index }` of the row (index = the right
- *  cell). The entry states are a text token's offset 0 (a sub's base label
- *  included), a nested row's index 0 before a filled first cell (a paren span's
- *  opening fence), and a container's left flank. */
-function seamEntryBoundary(env: Envelope, caret: Caret): { readonly path: Path; readonly index: number } | null {
-  if (caret.kind === 'token') {
-    if (caret.index !== 0) return null;
-    if (caret.label !== undefined && caret.label !== 'base') return null;
-  } else if (caret.kind === 'row') {
-    if (caret.index !== 0) return null;
-    const inner = nodeAt(env, caret.path);
-    if (inner === null || !isRowNode(inner)) return null;
-    if (rowArgs(inner)[0] === null) return null; // a pending cell is a station of its own
-  } else if (caret.kind === 'node') {
-    if (caret.side !== 'left') return null;
-  } else {
-    return null;
-  }
-  const ref = refOfPath(caret.path);
-  if (ref.at !== 'cell') return null;
-  return claimsSeamBefore(env, ref.path, ref.index) ? { path: ref.path, index: ref.index } : null;
-}
-
 /** Entering a slot whose content is a flankable container rests at the
  *  container's slot-boundary flank first when that flank is a distinct visual
  *  spot (the pre-/post-fence spots are rested at in each walk direction; the
@@ -837,7 +822,7 @@ export function entryStation(
  *  climb one level up; exhausting the spine at a bare non-row root rests
  *  at the whole-structure border station (the additive node `side` field) —
  *  the document edge returns null (the no-op). */
-function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, origin?: Caret): Caret | null {
+function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry): Caret | null {
   if (path.length === 0) {
     // The spine exhausted AT the bare non-row root: `side` border stations
     // ("add the two positions"). Root rows and fn roots handle their own
@@ -860,7 +845,7 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
   if (dir === 'up' || dir === 'down') {
     const to = typeof step === 'string' ? edgeTo(profile, owner, step, dir) : null;
     return to === null
-      ? climb(env, ownerPath, dir, registry, origin)
+      ? climb(env, ownerPath, dir, registry)
       : arriveAtSlot(env, owner, ownerPath, to, dir, registry);
   }
 
@@ -902,8 +887,7 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
         // A flush structure's facing flank is the content-end pixel-twin
         // (skipped in both directions).
         if (isFlankable(border) && !flankIsTwin(border, dir)) {
-          const borderFlank: Caret = { kind: 'node', path: [...ownerPath, step], side: dir };
-          if (origin === undefined || !sameCaret(origin, borderFlank)) return borderFlank;
+          return { kind: 'node', path: [...ownerPath, step], side: dir };
         }
         // The flank skipped as a twin leaves the structure's after-station to
         // the row's own border seam — the N4 exit a following cell would
@@ -920,7 +904,7 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
         const flank = containerExitFlank(env, owner, ownerPath, dir);
         if (flank !== null) return flank;
       }
-      return climb(env, ownerPath, dir, registry, origin);
+      return climb(env, ownerPath, dir, registry);
     }
     if (args[next] === null) return { kind: 'row', path: ownerPath, index: next };
     // Neither cell claims the gap between them (a call's close fence, a glyph,
@@ -971,25 +955,20 @@ function climb(env: Envelope, path: Path, dir: NavDir, registry: NavRegistry, or
       const flank = containerExitFlank(env, owner, ownerPath, dir);
       if (flank !== null) return flank;
     }
-    return climb(env, ownerPath, dir, registry, origin);
+    return climb(env, ownerPath, dir, registry);
   }
-  return climb(env, ownerPath, dir, registry, origin);
+  return climb(env, ownerPath, dir, registry);
 }
 
-// ——— The resolver ———
+// ——— Standing stations: entry, edge, exit ———
 //
-// Position dispatch by caret kind:
-// - empty  → the document edge: no target in any direction.
-// - node   → the station on the node: a leaf/horizontal-overflow asks the
-//            parent's geography (climb); a container entered horizontally
-//            dives to its leftmost/rightmost station; up/down from any node
-//            climbs as a position of its parent.
-// - slot   → resting in an empty slot: the owner's edges answer first, then
-//            the climb.
-// - row    → an args-row insertion boundary k: the neighboring cell on the
-//            horizontal side (dived when filled; when the cell at k is
-//            empty the caret sits IN it and moves past it); up/down climbs
-//            the row as a whole.
+// These answer "where does the caret park beside this structure" and "which
+// spot is this node's own edge" for the readers that still ask that way — the
+// click resolver, the insertion policy, the deletion rules. Each is derived
+// from the nav profiles and the visual-geometry rules below, and each dies
+// with its last caller as those readers move onto the station inventory.
+// Movement no longer reads any of them: `resolveMove` (the end of this file)
+// is a lookup in the inventory and adds no geography of its own.
 
 /** The station directly OUTSIDE the node at `path` on side `dir` — the climb
  *  the node's own station hands the direction to (the click-to-exit target:
@@ -1026,227 +1005,29 @@ export function edgeStation(env: Envelope, path: Path, side: 'left' | 'right'): 
   return null;
 }
 
-/** One horizontal step of an args-row caret: the neighboring cell on the
- *  side (dived when filled, a pending null rests as its seam) or the climb
- *  when the row runs out. */
-function rowStep(
-  env: Envelope,
-  caret: Extract<Caret, { kind: 'row' }>,
-  dir: 'left' | 'right',
-  registry: NavRegistry,
-): Caret | null {
-  const row = nodeAt(env, caret.path);
-  if (row === null || !isRowNode(row)) return null;
-  const args = rowArgs(row);
-  if (dir === 'right') {
-    if (caret.index >= args.length) return climb(env, caret.path, dir, registry, caret);
-    if (args[caret.index] !== null) {
-      const cell = args[caret.index] as NodeJson;
-      if (isGlyphCell(cell)) {
-        const crossed = crossGlyph(env, caret.path, caret.index, 'left', registry);
-        if (crossed !== null) return crossed;
-      }
-      return bench(env, [...caret.path, caret.index], 'left', registry);
-    }
-    // The caret sits IN the empty cell at its index: moving right leaves
-    // it for the next cell (or the next gap, or the row's right exit).
-    const next = caret.index + 1;
-    if (next >= args.length) return climb(env, caret.path, dir, registry, caret);
-    if (args[next] === null) return { kind: 'row', path: caret.path, index: next };
-    const flankN = cellFlank(env, [...caret.path, next], 'left');
-    if (flankN !== null) return flankN;
-    return bench(env, [...caret.path, next], 'left', registry);
-  }
-  if (caret.index <= 0) return climb(env, caret.path, dir, registry, caret);
-  const prev = caret.index - 1;
-  if (args[prev] === null) return { kind: 'row', path: caret.path, index: prev };
-  // ← out of a PENDING cell (the caret sits in the empty cell at its index)
-  // rests at the left neighbor's right flank when a separator glyph stands
-  // there and the neighbor is a whole container — the same flank-station
-  // rule the climb applies. From a seam with a FILLED right cell the walk
-  // keeps the direct dive (the seam is the right cell's entry twin), and
-  // tokens keep the dive too (their in-token end IS the seam's spot).
-  // ← from a seam into a FILLED left neighbor rests at that cell's right
-  // flank when the boundary is a distinct spot — a separator glyph on its
-  // right (mid-row), or the cell is a structure at the row's end (the end
-  // seam paints ON its extent edge, the flank just past it). The entry-side
-  // mirror of the climb's exit-side rests; the → direction keeps the dive
-  // (the seam is the RIGHT cell's entry twin, so → from a seam never rests
-  // on the entered cell's flank).
-  // ← out of a bare head's seam crosses the cell to the gap before it (the
-  // entry from the right rests ON that seam, so it cannot be the target); the
-  // head's flank would paint on that same pixel, so it is not a station here —
-  // the bare-head crossing is checked BEFORE the flank, which in an args row
-  // would otherwise claim that pixel.
-  if (isBareHead(args[prev] as NodeJson)) return { kind: 'row', path: caret.path, index: prev };
-  // A glyph left of the seam owns no station either: cross it to the far seam.
-  if (isGlyphCell(args[prev] as NodeJson)) {
-    const crossed = crossGlyph(env, caret.path, prev, 'right', registry);
-    if (crossed !== null) return crossed;
-  }
-  const flankR = cellFlank(env, [...caret.path, prev], 'right');
-  if (flankR !== null) return flankR;
-  if (
-    caret.path.length > 0 && caret.index >= args.length && isFlankable(args[prev] as NodeJson) &&
-    !flankIsTwin(args[prev] as NodeJson, 'right')
-  ) {
-    return { kind: 'node', path: [...caret.path, prev], side: 'right' };
-  }
-  return enterFromSide(env, [...caret.path, prev], 'right', registry);
-}
-
 /**
  * Resolve one relative movement against an envelope. Returns the target
  * caret, or null when the movement has no target (a defined no-op). Pure:
  * never mutates the envelope, never throws.
+ *
+ * The answer is a LOOKUP, not a derivation. `stations(env)` is the one
+ * generator of where the caret can stand and of how those places connect; a
+ * press is the neighbour of the place the caret is on. The caret may be
+ * spelled any way that resolves onto a place — an entry state, a click's hit,
+ * a seeded in-token offset — and it lands on the place's own neighbour either
+ * way, so the walk can never stand at a state the inventory does not have and
+ * can never land on one.
+ *
+ * An unresolvable caret has no neighbours, so the press is a no-op. Nothing
+ * the engine produces leaves such a caret behind (every op normalises); this
+ * answers a host that seeds one.
  */
-function stepOnce(
-  env: Envelope,
-  caret: Caret,
-  dir: NavDir,
-  registry: NavRegistry,
-): Caret | null {
-  switch (caret.kind) {
-    case 'empty':
-      return null;
-
-    case 'node': {
-      const node = nodeAt(env, caret.path);
-      if (node === null) return null;
-      if (caret.side !== undefined) {
-        // The flank/border station of a whole container: a press inward
-        // re-enters at the ruled interface (← into the fraction's num end; →
-        // at the left-side station enters the flow head); a press outward
-        // leaves it — at a bare root that is the no-op, elsewhere the climb
-        // continues to the neighbor cell. Vertical keys climb the
-        // container's cell position (the parent's geography), never the
-        // flank's horizontal rules.
-        if (dir === 'up' || dir === 'down') return climb(env, caret.path, dir, registry, caret);
-        if (caret.side === 'right') {
-          if (dir === 'left') return enterFromSide(env, caret.path, 'right', registry);
-          return caret.path.length === 0 ? null : climb(env, caret.path, 'right', registry, caret);
-        }
-        if (dir === 'right') return bench(env, caret.path, 'left', registry);
-        return caret.path.length === 0 ? null : climb(env, caret.path, 'left', registry, caret);
-      }
-      if ((dir === 'left' || dir === 'right') && isGlyphCell(node)) {
-        const ref = refOfPath(caret.path);
-        if (ref.at === 'cell') {
-          return rowStep(env, { kind: 'row', path: ref.path, index: ref.index }, dir, registry);
-        }
-      }
-      const profile = profileFor(registry, node);
-      if (dir === 'left' || dir === 'right') {
-        if (profile.children === 'leaf') return climb(env, caret.path, dir, registry, caret);
-        return dir === 'right'
-          ? bench(env, caret.path, 'left', registry)
-          : enterFromSide(env, caret.path, 'right', registry);
-      }
-      return climb(env, caret.path, dir, registry, caret);
-    }
-
-    case 'slot': {
-      const owner = nodeAt(env, caret.path);
-      if (owner === null) return null;
-      const profile = profileFor(registry, owner);
-      const to = edgeTo(profile, owner, caret.slot, dir);
-      if (to !== null) {
-        const arrival = arriveAtSlot(env, owner, caret.path, to, dir, registry);
-        if (arrival !== null) return arrival;
-      }
-      // the empty slot IS the region's station: its climb hands the
-      // direction up THROUGH the slot (the container's own exit rules
-      // apply: exiting a structure horizontally rests at its flank before
-      // the neighbor cell rides on).
-      return climb(env, [...caret.path, caret.slot], dir, registry, caret);
-    }
-
-    case 'row': {
-      const row = nodeAt(env, caret.path);
-      if (row === null || !isRowNode(row)) return null;
-      if (dir === 'up' || dir === 'down') return climb(env, caret.path, dir, registry, caret);
-      return rowStep(env, caret, dir, registry);
-    }
-
-    case 'token': {
-      const node = nodeAt(env, caret.path);
-      if (node === null) return null;
-      if (node.type === 'sub') {
-        // A subscript's label strings are addressed one at a time:
-        // Left/Right step within the addressed label and cross base↔script
-        // at their seam (the visual reading order) — out of the sub entirely
-        // only past the outer ends. Vertical keys: the sub is a leaf, the
-        // climb answers.
-        const label = caret.label;
-        if (label !== 'base' && label !== 'sub') return null;
-        const text = subLabelText(node, label);
-        const len = text.length;
-        if (!Number.isInteger(caret.index) || caret.index < 0 || caret.index > len) return null;
-        if (dir === 'left') {
-          if (caret.index > 0) return { kind: 'token', path: caret.path, index: caret.index - 1, label };
-          if (label === 'sub') {
-            return { kind: 'token', path: caret.path, index: subLabelText(node, 'base').length, label: 'base' };
-          }
-          // The base label's offset 0 IS the sub's left edge: a glyph zone
-          // to its left rests at the L-flank station, else the climb out.
-          const baseFlank = cellFlank(env, caret.path, 'left');
-          if (baseFlank !== null) return baseFlank;
-          return climb(env, caret.path, 'left', registry, caret);
-        }
-        if (dir === 'right') {
-          if (caret.index < len) return { kind: 'token', path: caret.path, index: caret.index + 1, label };
-          if (label === 'base') return { kind: 'token', path: caret.path, index: 0, label: 'sub' };
-          // The script label's end IS the sub's right edge: a glyph zone to
-          // its right rests at the R-flank station, else the climb.
-          const scriptFlank = cellFlank(env, caret.path, 'right');
-          if (scriptFlank !== null) return scriptFlank;
-          // At a row border with no glyph zone (the sub is the row's last
-          // cell — implicit rows render no glyphs) the exit rests at the
-          // row-end seam BEHIND the sub (the after-structure highlight's
-          // seat), never a clamp back onto the script end (which the climb's
-          // twin collapse would produce — a no-op).
-          const subRef = refOfPath(caret.path);
-          if (subRef.at === 'cell') {
-            const subRow = nodeAt(env, subRef.path);
-            if (subRow !== null && isRowNode(subRow) && subRef.index === rowArgs(subRow).length - 1) {
-              return { kind: 'row', path: subRef.path, index: subRef.index + 1 };
-            }
-          }
-          return climb(env, caret.path, 'right', registry, caret);
-        }
-        return climb(env, caret.path, dir, registry, caret);
-      }
-      // Inside a num, sym or unit-label token (symbols join numbers, unit
-      // labels too; every other leaf stays atomic). Left/Right step one
-      // character; at the ends they exit to the adjacent structural stations
-      // (the climb the node caret would do). Vertical keys behave like the
-      // token's owning structural station for the move itself.
-      if (!isTokenNode(node)) return null;
-      // A unit label is ATOMIC: no in-token station, so a state seeded inside
-      // one crosses to the row edge on that side instead of walking letters.
-      if (node.type === 'unit') {
-        const ref = refOfPath(caret.path);
-        const seats = ref.at === 'cell' ? atomicCellSeats(env, ref.path, ref.index, registry) : null;
-        if (seats === null) return climb(env, caret.path, dir, registry, caret);
-        if (dir === 'left') return seats.before;
-        if (dir === 'right') return seats.after;
-        return climb(env, caret.path, dir, registry, caret);
-      }
-      const len = tokenText(node).length;
-      if (!Number.isInteger(caret.index) || caret.index < 0 || caret.index > len) return null;
-      if (dir === 'right') {
-        return caret.index < len
-          ? { kind: 'token', path: caret.path, index: caret.index + 1 }
-          : climb(env, caret.path, 'right', registry, caret);
-      }
-      if (dir === 'left') {
-        return caret.index > 0
-          ? { kind: 'token', path: caret.path, index: caret.index - 1 }
-          : climb(env, caret.path, 'left', registry, caret);
-      }
-      return climb(env, caret.path, dir, registry, caret);
-    }
-  }
+export function resolveMove(env: Envelope, caret: Caret, dir: NavDir): Caret | null {
+  const inv = stations(env);
+  const station = inv.stationOf(caret);
+  if (station === null) return null;
+  const id = dir === 'left' ? station.prev : dir === 'right' ? station.next : dir === 'up' ? station.up : station.down;
+  return id === null ? null : inv.stations[id].caret;
 }
 
 /** The station that owns the spot in front of row cell `index`: the LEFT
@@ -1349,51 +1130,6 @@ export function flushLeftSeatOf(
   if (boundary === null) return null;
   const row = nodeAt(env, boundary.path);
   return row !== null && row.type === 'expr' ? boundary : null;
-}
-
-/** A cell's ENTRY state owns no station when its spot belongs to a station
- *  that already exists: a legal seam's right cell (the seam's one station is
- *  the left cell's exit) and a flush structure's content start (the row
- *  boundary in front of it). Every move that would rest on the entry is
- *  redirected — arriving from the row side onto the owning station, leaving
- *  that station past the entry into the cell's content. */
-function skipSeamEntry(
-  env: Envelope,
-  from: Caret,
-  to: Caret,
-  dir: 'left' | 'right',
-  registry: NavRegistry,
-): Caret | null {
-  const flush = flushLeftBoundary(env, to);
-  if (flush !== null) {
-    const flushSeat = boundarySeat(env, flush.path, flush.index, registry);
-    if (flushSeat !== null && !sameCaret(flushSeat, to)) {
-      if (dir === 'right' && sameCaret(from, flushSeat)) return stepOnce(env, to, 'right', registry) ?? to;
-      return flushSeat;
-    }
-  }
-  const entry = seamEntryBoundary(env, to);
-  if (entry === null) return to;
-  const seat = enterFromSide(env, [...entry.path, entry.index - 1], 'right', registry);
-  if (seat === null || sameCaret(seat, to)) return to;
-  if (dir === 'right' && sameCaret(from, seat)) return stepOnce(env, to, 'right', registry) ?? to;
-  return seat;
-}
-
-/**
- * Resolve one relative movement against an envelope. Returns the target
- * caret, or null when the movement has no target (a defined no-op). Pure:
- * never mutates the envelope, never throws.
- */
-export function resolveMove(
-  env: Envelope,
-  caret: Caret,
-  dir: NavDir,
-  registry: NavRegistry = NAV_PROFILES,
-): Caret | null {
-  const next = stepOnce(env, caret, dir, registry);
-  if (next === null || (dir !== 'left' && dir !== 'right')) return next;
-  return skipSeamEntry(env, caret, next, dir, registry);
 }
 
 /** The row boundary a caret IS the single station of, when that boundary is a
