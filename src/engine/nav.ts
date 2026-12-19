@@ -19,10 +19,12 @@
 // - `exitStation` — the station directly outside a node, by the climb;
 // - `edgeStation` — the station AT a whole container's own edge (the flanks);
 // - `rowEndStation` — a row's own visual border, with its twin collapse;
-// - `seatOf` / `flushLeftSeatOf` / `legalSeamSeatOf` / `atomicCellSeatOf` —
-//   the seat retirements the typing and click surfaces read (one spot, one
-//   state: a flush structure's content start belongs to the row, an atomic
-//   unit label has no in-label station);
+// - `flushLeftSeatOf` / `legalSeamSeatOf` / `atomicCellSeatOf` — the seat
+//   retirements the typing surface still reads (one spot, one state: a flush
+//   structure's content start belongs to the row, an atomic unit label has no
+//   in-label station). The CLICK no longer asks: it resolves every candidate
+//   through the station inventory, so a retired spelling arrives as the one
+//   station that owns the spot.
 // - `resolveBoundary` — Home/End and its region chain.
 //
 // The semantics those readers encode, as pinned by the editing-layer
@@ -1101,20 +1103,6 @@ export function atomicCellSeatOf(
   const seats = atomicCellSeats(env, ref.path, ref.index, registry);
   if (seats === null) return null;
   return caret.index * 2 <= tokenText(node).length ? seats.before : seats.after;
-}
-
-/** The station a caret must rest on, for every reader that resolves one: an
- *  in-label caret on an atomic cell (a unit) rests at its nearer row edge, and
- *  a retired flush-structure content start maps to the row boundary that owns
- *  its spot (one spot, one station); every other state is itself. The walk,
- *  the click resolver and the typing surface all pass through here or through
- *  the same retirement, so no reader can seat a state the others skip. */
-export function seatOf(env: Envelope, caret: Caret, registry: NavRegistry = NAV_PROFILES): Caret {
-  const unit = atomicCellSeatOf(env, caret, registry);
-  if (unit !== null) return unit;
-  const flush = flushLeftBoundary(env, caret);
-  if (flush === null) return caret;
-  return boundarySeat(env, flush.path, flush.index, registry) ?? caret;
 }
 
 /** The row boundary a retired content-start caret belongs to, when that row is

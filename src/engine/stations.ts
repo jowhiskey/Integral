@@ -816,6 +816,14 @@ class Builder {
 
 // ——— The vertical edges ———
 
+/** The slots of one node type that are vertically aligned — the regions a
+ *  vertical keypress crosses. Exported because the editor's position memory
+ *  keys on the same slots: one table, so a stored caret can never name a region
+ *  the inventory does not build links for. */
+export function verticalSlotsOf(type: NodeJson['type']): readonly SlotName[] {
+  return [...new Set((VERTICAL_EDGES[type] ?? []).map(([from]) => from))];
+}
+
 /** The vertical edges a container type declares: `[from, dir, to]`. */
 const VERTICAL_EDGES: Readonly<Record<string, readonly (readonly [SlotName, 'up' | 'down', SlotName])[]>> = {
   frac: [

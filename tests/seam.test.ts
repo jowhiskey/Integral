@@ -15,6 +15,7 @@ import { describe, expect, it } from 'vitest';
 import { env, expr, fn, frac, glyph, num, pow, rw, sub, sym, tk, unit } from '../demo/builders.js';
 import { fromJSON, type Envelope, type NodeJson } from '../src/ast/index.js';
 import { backspace, forwardDelete, initSession, resolveMove, typeToken } from '../src/engine/index.js';
+import { stations } from '../src/engine/stations.js';
 import { caretFromHit } from '../src/editor/index.js';
 import type { Caret, EditingState, TypedToken } from '../src/engine/index.js';
 
@@ -301,9 +302,20 @@ describe('criterion 7 — a flush structure has ONE left station: the content st
     expect(cellsOf(typed(sub, scriptEnd, TOKEN.plus)).map((c) => c.type)).toEqual(['sub', 'glyph']);
   });
 
-  it('a click at the base left edge seats the boundary, not the retired state', () => {
+  it('a click at the base left edge seats the content start — the one station of that pixel', () => {
+    // The row boundary in front of the cell and the base's own offset 0 are ONE
+    // place, and the click answers in the inventory's spelling: the content
+    // start. Typing there then reads the key class (a letter grows the name,
+    // everything else acts on the row), so there is no "retired state" left to
+    // seat or to skip.
     const e = env(expr(pow(sym('x'), num(2))));
-    expect(caretFromHit(e, { kind: 'node', path: [0], fraction: 0.01 })).toEqual({ kind: 'row', path: [], index: 0 });
+    const hit = caretFromHit(e, { kind: 'node', path: [0], fraction: 0.01 });
+    expect(hit).toEqual({ kind: 'token', path: [0, 'base'], index: 0 });
+    const inv = stations(e);
+    expect(inv.keyOf({ kind: 'row', path: [], index: 0 })).toBe(inv.keyOf(hit));
+    expect(j(typed(expr(pow(sym('x'), num(2))), hit, TOKEN.a))).toBe(
+      j(typed(expr(pow(sym('x'), num(2))), { kind: 'row', path: [], index: 0 }, TOKEN.a)),
+    );
   });
 
   it('a unit label is ATOMIC: whatever the key, the label never grows or shrinks', () => {
