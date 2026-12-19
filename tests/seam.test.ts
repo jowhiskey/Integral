@@ -161,12 +161,13 @@ describe('criterion 5 — space splits eagerly; a row edge has nothing to split'
   });
 });
 
-describe('criterion 7 — a flush structure has ONE left station: the row boundary', () => {
+describe('criterion 7 — a flush structure has ONE left station: the content start', () => {
   // A power's base (and a sub's base label) sits ON the cell's own left edge:
   // its content start and the row boundary in front of the cell are one spot,
-  // so only the boundary is a station. Typing and deleting there act on the
-  // ROW — never inside the base, which is how a glyph or a fraction used to
-  // land inside a power's base with no fence.
+  // so only one station owns it. A same-type character typed there is a
+  // character of that token (`5+x²` + `a` → `5+ax²`) — the column IS the
+  // base's own start; every other key acts on the ROW, which is how a glyph or
+  // a fraction can never land inside a power's base without a fence.
 
   it('`x^2`: the base entry is not a second station; the walk goes base end -> exponent -> gap', () => {
     // The flush base start is spelled by the base token's offset 0 (the row
@@ -190,33 +191,37 @@ describe('criterion 7 — a flush structure has ONE left station: the row bounda
     const e = env(root);
     const right = walk(e, tk([0], 0), 'right', 9);
     // The boundary after the glyph IS the base token's offset 0 — one station,
-    // spelled by the content that owns the spot. Typing there still acts on the
-    // ROW (the flush-left retirement in the key policy), so the row placeholder
-    // and the station are not two states.
+    // spelled by the content that owns the spot. Every cell-adding key there
+    // acts on the ROW (the flush-left reading in the key policy), so the row
+    // placeholder and the station are not two states.
     expect(right).toContainEqual(tk([2, 'base'], 0));
     expect(right).not.toContainEqual({ kind: 'row', path: [], index: 2 });
     const bs = backspace(at(root, { kind: 'row', path: [], index: 2 }));
     expect(cellsOf(bs).map((c) => c.type)).toEqual(['num', 'pow']);
   });
 
-  it('typing at the boundary acts on the ROW for every cell kind: a letter is a cell, never a reach into the base', () => {
+  it('typing at the boundary reads the key class: a letter grows the content, every other key is the row’s', () => {
     const root = expr(pow(sym('x'), num(2)));
     const boundary: Caret = { kind: 'row', path: [], index: 0 };
-    // A letter is a fresh SYMBOL CELL in the row — `a` then `x^2`, whose
-    // sym->structure adjacency is the legal seam. Reaching through the base's
-    // edge would spell ONE symbol `ax`, i.e. the variable `ax` squared.
+    // A letter JOINS the content's own symbol: the boundary is the base's own
+    // start, so `a` then `x^2` is ONE name — the same thing the same key does
+    // at the base's in-token end (`x|²` + `a` → `xa²`) and in every context
+    // that holds the cell without a flat row (a call argument, a slot, the
+    // root). The small dot the renderer paints at every implicit product is
+    // what tells the two readings apart on screen.
     expect(typed(root, boundary, TOKEN.a).root?.toJSON()).toEqual({
       type: 'expr',
-      cells: [sym('a'), pow(sym('x'), num(2))],
+      cells: [pow(sym('ax'), num(2))],
     });
-    // the same key in front of a number, a fraction, a unit or a call already
-    // splits a cell — one rule, no special case for the flush structures
+    // the same key in front of a number, a fraction, a unit or a call splices a
+    // cell — those cells have no name for a letter to grow
     expect(cellsOf(typed(expr(num(2), sym('x')), boundary, TOKEN.a)).map((c) => c.type)).toEqual([
       'sym',
       'num',
       'sym',
     ]);
-    // a digit is a fresh NUMBER CELL in the row, never inside the base
+    // a digit is NOT a same-type character at a structure's edge: in front of a
+    // number it reads as a new factor, so it is a fresh NUMBER CELL in the row
     expect(cellsOf(typed(root, boundary, TOKEN.five)).map((c) => c.type)).toEqual(['num', 'pow']);
     // an operator is a glyph CELL in the row
     expect(cellsOf(typed(root, boundary, TOKEN.plus)).map((c) => c.type)).toEqual(['glyph', 'pow']);
@@ -226,16 +231,18 @@ describe('criterion 7 — a flush structure has ONE left station: the row bounda
     expect(cellsOf(frac)[0]).toEqual({ type: 'frac', num: null, den: null });
   });
 
-  it('a letter at a flush structure’s boundary is a CELL in a flat row, and the name where no flat row holds it', () => {
-    // Ruled 2026-12-19 (owner). The flat row wins at a structure's outer edge:
-    // growing the base's name there (`ax²`) would silently square what the
-    // user meant as a factor, so the letter is a sibling cell — `a·x²`.
+  it('a letter grows the name in EVERY context that holds a flush structure', () => {
+    // Ruled 2026-12-19 (owner, after seeing the surface table): one rule, no
+    // context-dependent split. The flat row holds the cell, but the key belongs
+    // to the name — the same formula the call argument, the slot and the root
+    // already produced. Growing the name squares what a reader might have meant
+    // as a factor; the dot at every implicit product is what separates `ax²`
+    // (one name) from `a·x²` (two factors) on screen.
     const boundary: Caret = { kind: 'row', path: [], index: 0 };
-    expect(cellsOf(typed(expr(pow(sym('x'), num(2))), boundary, TOKEN.a))).toEqual([sym('a'), pow(sym('x'), num(2))]);
-    expect(cellsOf(typed(expr(sub('x', '0')), boundary, TOKEN.a))).toEqual([sym('a'), sub('x', '0')]);
+    expect(cellsOf(typed(expr(pow(sym('x'), num(2))), boundary, TOKEN.a))).toEqual([pow(sym('ax'), num(2))]);
+    expect(cellsOf(typed(expr(sub('x', '0')), boundary, TOKEN.a))).toEqual([sub('ax', '0')]);
     // A call's argument, a fixed slot and the root hold the structure
-    // themselves: there is no row to act on, so the letter grows the name —
-    // and the name still grows at the base's in-token offsets either way.
+    // themselves — the same key, the same answer.
     expect(typed(fn('sin', pow(sym('x'), num(2))), tk([0, 'base'], 0), TOKEN.a).root?.toJSON()).toEqual(
       fn('sin', pow(sym('ax'), num(2))),
     );
@@ -243,27 +250,31 @@ describe('criterion 7 — a flush structure has ONE left station: the row bounda
       frac(pow(sym('ax'), num(2)), num(1)),
     );
     expect(typed(pow(sym('x'), num(2)), tk(['base'], 0), TOKEN.a).root?.toJSON()).toEqual(pow(sym('ax'), num(2)));
+    // and the name still grows from the right at any in-token offset
     expect(typed(expr(pow(sym('x'), num(2))), tk([0, 'base'], 1), TOKEN.a).root?.toJSON()).toEqual(
       expr(pow(sym('xa'), num(2))),
     );
   });
 
-  it('the retired state, fed directly, reads as the boundary it belongs to', () => {
+  it('the retired state, fed directly, reads as the place it belongs to', () => {
     const root = expr(pow(sym('x'), num(2)));
     const retired = tk([0, 'base'], 0);
     const boundary: Caret = { kind: 'row', path: [], index: 0 };
+    // ONE place, one behaviour: the canonical spelling (the content start) and
+    // the row spelling type the same formula for every key class.
     expect(j(typed(root, retired, TOKEN.a))).toBe(j(typed(root, boundary, TOKEN.a)));
     expect(cellsOf(typed(root, retired, TOKEN.plus)).map((c) => c.type)).toEqual(['glyph', 'pow']);
+    expect(j(typed(root, retired, TOKEN.plus))).toBe(j(typed(root, boundary, TOKEN.plus)));
   });
 
-  it('`x_max`: the base label is the same spot — a letter is a row cell there too', () => {
+  it('`x_max`: the base label is the same spot — a letter grows that label too', () => {
     const root = expr({ type: 'sub', base: 'x', sub: 'max' });
     const boundary: Caret = { kind: 'row', path: [], index: 0 };
-    // `a` then `x_max` (a sub cell counts as symbol-kind, so the pair is an
-    // ILLEGAL seam: two symbol cells never juxtapose, the gate's ruling)
+    // `a` grows the base label into `ax` — ONE cell, never two (`ax_max` is the
+    // name the same key produces at the label's own offset 0 and in a slot)
     expect(typed(root, boundary, TOKEN.a).root?.toJSON()).toEqual({
       type: 'expr',
-      cells: [sym('a'), { type: 'sub', base: 'x', sub: 'max' }],
+      cells: [{ type: 'sub', base: 'ax', sub: 'max' }],
     });
     // the old crash: `+` at the base label built an expr inside a cell
     expect(cellsOf(typed(root, boundary, TOKEN.plus)).map((c) => c.type)).toEqual(['glyph', 'sub']);

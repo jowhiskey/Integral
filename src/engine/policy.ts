@@ -52,6 +52,7 @@ import {
 import { EngineError } from './errors.js';
 import { atomicCellSeatOf, flushLeftSeatOf, legalSeamSeatOf } from './nav.js';
 import { reportNoop } from './noop.js';
+import { stations } from './stations.js';
 
 import {
   refPosition,
@@ -2301,6 +2302,35 @@ function sealedSlotExit(env: Envelope, caret: Caret, token: TypedToken): Caret |
   return cell.at === 'cell' ? { kind: 'row', path: cell.path, index: cell.index + 1 } : null;
 }
 
+/**
+ * A same-type character typed into a SEALED token — a power's bare base, a
+ * sub's label strings. The key belongs to the NAME, not to the row that holds
+ * the cell: `5+x²` + `a` → `5+ax²`, exactly the answer the base's inner offsets
+ * give (`x|²` + `a` → `xa²`) and the answer every context without a flat row
+ * gives (a call argument, a fixed slot, the root). Every other key stays the
+ * row's.
+ *
+ * The place has several spellings — the token's own offset 0, the row boundary
+ * in front of the cell, a node caret on it — so the reading runs on the
+ * station's own caret: `resolveMove` rests on the canonical one, and a host
+ * that seeds another gets the same formula.
+ *
+ * A DIGIT is not one of these characters: a digit in front of a number reads as
+ * a new factor (`7·5²`), never as the number growing.
+ */
+function sealedTokenJoin(ctx: Ctx, caret: Caret, token: TypedToken): EditingState | null {
+  if (ctx.flagged || token.t !== 'leaf' || token.node.type !== 'sym') return null;
+  const canonical = stations(ctx.env).stationOf(caret)?.caret ?? caret;
+  const station = stationOf(ctx.env, canonical);
+  if (station.kind !== 'tok') return null;
+  const ref = station.ref;
+  const sealed =
+    station.label !== undefined
+      ? ref.at === 'cell'
+      : ref.at === 'slot' && ref.slot === 'base' && nodeAt(ctx.env, ref.path)?.type === 'pow';
+  return sealed ? nonExprLeaf(ctx, station, token.node, token.node.name) : null;
+}
+
 /** Type one token into the session. Pure: returns the next state. Rejected
  *  keys are silent no-ops (the standing rejection pattern): the same state
  *  object comes back, nothing is logged. Throws EngineError only on an
@@ -2335,10 +2365,15 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
   const atomic = atomicCellSeatOf(env, state.caret);
   if (atomic !== null) return typeToken({ ...state, caret: atomic }, token, opts);
   const station0 = stationOf(env, state.caret);
-  // The flat-row surface: a caret directly inside an expr's cells types
-  // literal cells (glyphs included). A flush structure's retired content
-  // start (a power's base) reads as the ROW BOUNDARY in front of its cell:
-  // one spot, one station — the key acts on the row, never inside the cell.
+  // A letter inside a sealed token grows the name there, whatever spelling the
+  // caret came in on — one rule for the row boundary in front of a power's base
+  // and for the base's own offsets.
+  const joined = sealedTokenJoin(ctx, state.caret, token);
+  if (joined !== null) return joined;
+  // A flush structure's content start is ONE place with two spellings (its
+  // token's offset 0 and the row boundary in front of the cell). Every key that
+  // is not a letter acts on the ROW there, so a glyph or a fraction can never
+  // splice inside a power's base without a fence.
   const flush = flushLeftSeatOf(env, state.caret);
   const exprPath = flush !== null ? flush.path : exprRowAt(env, state.caret);
   if (exprPath !== null) {
