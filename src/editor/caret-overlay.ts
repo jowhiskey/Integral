@@ -37,6 +37,7 @@ import type { Envelope, NodeJson } from '../ast/json.js';
 import { exprSeamIndicesJson } from '../ast/validation.js';
 
 import { isRowNode, nodeAt, rowArgs, tokenText, type Caret, type Path } from '../engine/caret.js';
+import { atomicCellSeatOf } from '../engine/nav.js';
 
 import { fenceRefKey, caretKey, pathKey, type RenderedMath } from './mathml-dom.js';
 
@@ -268,12 +269,6 @@ function tokenRect(
     const el = caret.label === 'base' ? labels.base : labels.script;
     return { rect: rectOf(el), len: (caret.label === 'base' ? node.base : node.sub).length };
   }
-  if (node.type === 'unit') {
-    if (caret.label !== undefined) return null;
-    const el = rendered.elementByPath.get(pathKey(caret.path));
-    if (el === undefined) return null;
-    return { rect: rectOf(el), len: node.unit.length };
-  }
   if (node.type === 'num' || node.type === 'sym') {
     if (caret.label !== undefined) return null;
     // Symbols interpolate over their own extent like numbers
@@ -297,9 +292,6 @@ function tokenElement(
     const labels = rendered.subLabels.get(pathKey(caret.path));
     if (labels === undefined) return null;
     return caret.label === 'base' ? labels.base : labels.script;
-  }
-  if (node.type === 'unit') {
-    return rendered.elementByPath.get(pathKey(caret.path)) ?? null;
   }
   if (node.type === 'num' || node.type === 'sym') {
     return rendered.extents.get(pathKey(caret.path))?.first ?? null;
@@ -356,6 +348,11 @@ function glyphBoundaryX(
  * carets — the caller then hides the caret div).
  */
 export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath): CaretAnchor | null {
+  // One inventory with the engine: an in-label offset inside an ATOMIC cell (a
+  // unit) paints where it actually seats — the row edge it belongs to — never
+  // inside a label the caret cannot edit.
+  const seated = atomicCellSeatOf(env, caret);
+  if (seated !== null) return caretAnchor(env, seated, rendered);
   switch (caret.kind) {
     case 'empty': {
       const r = rectOf(rendered.math);

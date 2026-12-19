@@ -107,12 +107,13 @@ describe('a seeded glyph caret answers as the seam in front of it', () => {
 // A station is a DRAWN spot: an entry rests on ink — never on a slot that
 // renders nothing, and never on an edge the cell's own rule has retired.
 describe('the entry station is a drawn spot', () => {
-  it('enters a valueless unit at its label, never its empty value slot', () => {
-    // `E = 2·m`: the bare label is the whole unit, so the → entry crosses the
-    // `*` into the label's start — the mirror of the ruled ←.
+  it('crosses a bare unit label — no in-label station, and never its empty value slot', () => {
+    // `E = 2·m`: the label is ATOMIC, so the `*` and the label are two drawn
+    // spots with a gap between them, and the label itself owns none. A press
+    // crosses it whole; the empty value slot is never a station.
     const e = env(asg(expr(sym('E')), expr(num(2), glyph('*'), unit(null, 'm'))));
-    expect(walk(e, tk(['rhs', 0], 1), 'right', 2)).toEqual([tk(['rhs', 2], 0), tk(['rhs', 2], 1)]);
-    expect(walk(e, tk(['rhs', 2], 0), 'left', 2)).toEqual([tk(['rhs', 0], 1), tk(['rhs', 0], 0)]);
+    expect(walk(e, tk(['rhs', 0], 1), 'right', 3)).toEqual([rw(['rhs'], 2), rw(['rhs'], 3)]);
+    expect(walk(e, rw(['rhs'], 3), 'left', 3)).toEqual([rw(['rhs'], 2), tk(['rhs', 0], 1), tk(['rhs', 0], 0)]);
   });
 
   it('crosses an open head beside a glyph instead of resting on its edge', () => {

@@ -50,7 +50,7 @@ import {
   type SubLabel,
 } from './caret.js';
 import { EngineError } from './errors.js';
-import { flushLeftSeatOf, legalSeamSeatOf } from './nav.js';
+import { atomicCellSeatOf, flushLeftSeatOf, legalSeamSeatOf } from './nav.js';
 import { reportNoop } from './noop.js';
 
 import {
@@ -62,7 +62,6 @@ import {
   subOf as subJson,
   subWithLabel,
   symOf as symFromText,
-  unitOf as unitJson,
   withRefSet,
 } from './internal.js';
 
@@ -707,23 +706,6 @@ function fnSeamSplice(ctx: Ctx, station: SeamStation, cell: NodeJson): EditingSt
   return place(ctx, wrapped, { at: 'row', path: station.path, index: station.index }, to);
 }
 
-// ——— Unit label runs ———
-
-/** A grown unit label: a still-known run stays a unit; an unknown run is an
- *  ordinary symbol again (the label and a symbol name are one text channel).
- *  An illegal name (identifier pattern, `_i<n>` reservation) is a silent
- *  no-op — the fromJSON gate would reject the op. */
-function unitGrow(
-  ctx: Ctx,
-  ref: Ref,
-  grown: string,
-  to: Caret,
-): EditingState {
-  if (unitSetOf(ctx.state).has(grown)) return place(ctx, unitJson(grown), replacePosOfRef(ref), to);
-  if (!isSymNameLegal(grown)) return ctx.state;
-  return place(ctx, symFromText(grown), replacePosOfRef(ref), to);
-}
-
 // ——— The non-expr typing surface (v2: stations outside expr rows are voids,
 //      fn-row seams, bare seeded tokens, and whole-structure flanks) ———
 
@@ -745,10 +727,6 @@ function nonExprLeaf(ctx: Ctx, station: Station, tok: NodeJson, text: string): E
           return place(ctx, next, replacePosOfRef(ref), { kind: 'token', path: station.path, index: offset + text.length });
         }
         return ctx.state;
-      }
-      if (node.type === 'unit' && !ctx.flagged) {
-        const grown = label.slice(0, offset) + text + label.slice(offset);
-        return unitGrow(ctx, ref, grown, { kind: 'token', path: station.path, index: offset + text.length });
       }
       if (node.type === 'sub' && !ctx.flagged && station.label !== undefined) {
         const grown = label.slice(0, offset) + text + label.slice(offset);
@@ -1514,9 +1492,6 @@ function spliceExprSym(ctx: Ctx, exprPath: Path, at: number, letters: string): E
 /** Grow a unit cell's label run: a still-known label stays a unit; an unknown
  *  label is an ordinary symbol again — in place, same cell index (the caret
  *  stays on the cell), so the identity change never reshapes the row. */
-function exprUnitGrow(ctx: Ctx, exprPath: Path, cellIndex: number, grown: string, to: Caret): EditingState {
-  return unitGrow(ctx, refOfPath([...exprPath, cellIndex]), grown, to);
-}
 
 /** The seam index a station reads as inside the expr row: a row seam is its
  *  own index; a token edge is the adjacent seam (offset 0 → before the cell,
@@ -2053,14 +2028,6 @@ function exprDigitKey(ctx: Ctx, exprPath: Path, station: Station, digits: string
       const at = offset === 0 ? ref.index : ref.index + 1;
       return spliceExprCell(ctx, exprPath, at, num, freshCellCaret(exprPath, at, num));
     }
-    if (node.type === 'unit' && !ctx.flagged) {
-      // The label re-validates at the edit (a digit making an unknown label
-      // turns the cell back into that symbol).
-      const grown = text.slice(0, offset) + digits + text.slice(offset);
-      return exprUnitGrow(ctx, exprPath, ref.index, grown, {
-        kind: 'token', path: station.path, index: offset + digits.length,
-      });
-    }
     const at = offset === 0 ? ref.index : ref.index + 1;
     return spliceExprCell(ctx, exprPath, at, num, freshCellCaret(exprPath, at, num));
   }
@@ -2082,9 +2049,6 @@ function exprDigitKey(ctx: Ctx, exprPath: Path, station: Station, digits: string
           kind: 'token', path: [...exprPath, i - 1], index: tokenText(grown).length,
         });
       }
-    }
-    if (left.type === 'unit') {
-      return exprUnitGrow(ctx, exprPath, i - 1, tokenText(left) + digits, ctx.caret);
     }
   }
   if (right !== null && right.type === 'num') {
@@ -2110,12 +2074,6 @@ function exprLetterKey(ctx: Ctx, exprPath: Path, station: Station, letters: stri
     if (node.type === 'sym' && !ctx.flagged) {
       const grown = text.slice(0, offset) + letters + text.slice(offset);
       return placeExprSymCell(ctx, ref, grown, { kind: 'token', path: station.path, index: offset + letters.length });
-    }
-    if (node.type === 'unit' && !ctx.flagged) {
-      const grown = text.slice(0, offset) + letters + text.slice(offset);
-      return exprUnitGrow(ctx, exprPath, ref.index, grown, {
-        kind: 'token', path: station.path, index: offset + letters.length,
-      });
     }
     if (node.type === 'num') {
       // In the flat row: at the edges a fresh sym cell splices in; interior
@@ -2150,13 +2108,6 @@ function exprLetterKey(ctx: Ctx, exprPath: Path, station: Station, letters: stri
     return placeExprSymCell(ctx, refOfPath([...exprPath, i - 1]), grown, {
       kind: 'token', path: [...exprPath, i - 1], index: grown.length,
     });
-  }
-  if (!ctx.flagged && right !== null && right.type === 'unit') {
-    const grown = letters + tokenText(right);
-    return exprUnitGrow(ctx, exprPath, i, grown, { kind: 'token', path: [...exprPath, i], index: letters.length });
-  }
-  if (!ctx.flagged && left !== null && left.type === 'unit') {
-    return exprUnitGrow(ctx, exprPath, i - 1, tokenText(left) + letters, ctx.caret);
   }
   // Plain adjacency, for EVERY right-hand cell kind: a letter at the boundary
   // in front of a structure is a fresh symbol CELL, never a reach through the
@@ -2378,6 +2329,11 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
   // A sealed slot's bare token takes no cell: the key acts at the cell's exit.
   const sealed = sealedSlotExit(env, state.caret, token);
   if (sealed !== null) return typeToken({ ...state, caret: sealed }, token, opts);
+  // An ATOMIC cell (a unit label) has no in-token station either: a caret fed
+  // into its text types at the row edge it is nearest to, never inside the
+  // label — the label only changes by an explicit conversion.
+  const atomic = atomicCellSeatOf(env, state.caret);
+  if (atomic !== null) return typeToken({ ...state, caret: atomic }, token, opts);
   const station0 = stationOf(env, state.caret);
   // The flat-row surface: a caret directly inside an expr's cells types
   // literal cells (glyphs included). A flush structure's retired content

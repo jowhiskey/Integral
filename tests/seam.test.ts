@@ -12,7 +12,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { env, expr, fn, glyph, num, pow, sym, tk, unit } from '../demo/builders.js';
+import { env, expr, fn, glyph, num, pow, rw, sym, tk, unit } from '../demo/builders.js';
 import { fromJSON, type Envelope, type NodeJson } from '../src/ast/index.js';
 import { backspace, forwardDelete, initSession, resolveMove, typeToken } from '../src/engine/index.js';
 import { caretFromHit } from '../src/editor/index.js';
@@ -61,10 +61,14 @@ describe('criterion 1 — a legal adjacency exposes exactly ONE caret station', 
     expect(walk(e, tk([1], 1), 'left', 6)).toEqual([tk([0], 1), tk([0], 0)]);
   });
 
-  it('`50 mm`: one station between the value and the unit', () => {
+  it('`50 mm`: one station between the value and the unit — the number\'s exit', () => {
     const e = env(expr(num(50), unit(null, 'mm')));
     const right = walk(e, tk([0], 0), 'right', 8);
-    expect(right.slice(0, 3)).toEqual([tk([0], 1), tk([0], 2), tk([1], 1)]);
+    // the seam is the number's own exit (one station); the label is ATOMIC, so
+    // it owns no in-label station and the next rest is the row gap behind it
+    expect(right.slice(0, 3)).toEqual([tk([0], 1), tk([0], 2), rw([], 2)]);
+    expect(right).not.toContainEqual(tk([1], 1));
+    expect(right).not.toContainEqual(tk([1], 2));
   });
 
   it('`5 (a+b)`: the next rest after the seam is inside the span, never on its fence', () => {
@@ -258,6 +262,29 @@ describe('criterion 7 — a flush structure has ONE left station: the row bounda
   it('a click at the base left edge seats the boundary, not the retired state', () => {
     const e = env(expr(pow(sym('x'), num(2))));
     expect(caretFromHit(e, { kind: 'node', path: [0], fraction: 0.01 })).toEqual({ kind: 'row', path: [], index: 0 });
+  });
+
+  it('a unit label is ATOMIC: whatever the key, the label never grows or shrinks', () => {
+    const root = expr(num(50), unit(null, 'mm'));
+    const behind: Caret = { kind: 'row', path: [], index: 2 };
+    const inFront = tk([0], 2); // the seam's one station = the number's own exit
+    // BS behind the label deletes the WHOLE cell, the number staying put
+    const bs = backspace(at(root, behind));
+    expect(cellsOf(bs)).toEqual([num(50)]);
+    expect(bs.caret).toEqual({ kind: 'row', path: [], index: 1 });
+    // and Del in front of it does the same (the mirror)
+    expect(cellsOf(forwardDelete(at(root, inFront)))).toEqual([num(50)]);
+    // a caret fed INTO the label types at the row edge it is nearest, never in
+    // the label: a letter there is a fresh cell, and `mm` stays `mm`
+    const seeded = typed(root, tk([1], 1), TOKEN.b);
+    expect(cellsOf(seeded).map((c) => c.type)).toEqual(['num', 'sym', 'unit']);
+    expect(cellsOf(seeded)[2]).toEqual(unit(null, 'mm'));
+    // a unit pair NEVER merges: the key takes the whole cell beside the seam
+    // (two symbols would re-join into one; two units have no legal join)
+    const pair = expr(unit(null, 'mm'), unit(null, 'cm'));
+    const merged = backspace(at(pair, { kind: 'row', path: [], index: 1 }));
+    expect(cellsOf(merged)).toEqual([unit(null, 'cm')]);
+    expect(merged.caret).toEqual({ kind: 'row', path: [], index: 0 });
   });
 
   it('BS at a call argument start promotes the argument INTO the row (no nested row)', () => {

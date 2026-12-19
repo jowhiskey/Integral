@@ -33,82 +33,69 @@ const kohmCells = (): NodeJson[] => [num(4.7), unit(null, 'kohm')];
 const applied = (root: NodeJson, caret: Caret, ops: readonly Op[]): EditingState =>
   applyOps({ ...initSession(env(root)), caret }, ops);
 
-describe('a shrunk label run keeps one cell', () => {
-  it('Backspace at the label end reverts the run to a symbol in place', () => {
+describe('a unit label is ATOMIC: the cell deletes whole', () => {
+  it('Backspace at the label end deletes the cell; the number beside it stays', () => {
     const root = asg(expr(sym('U')), kohm());
     const at = rw(['rhs'], 2);
-    const state = applied(root, at, decideBackspace(env(root), at).ops);
-    // one cell changing identity: no pair, no promotion
-    expect(envelopeOf(state).root).toEqual(asg(expr(sym('U')), expr(num(4.7), sym('koh'))));
-    expect(state.caret).toEqual(rw(['rhs'], 2)); // the seam station the key fired from
-  });
-
-  it('keeps the surrounding cells of the row in place', () => {
-    const root = asg(expr(sym('U')), expr(num(2), glyph('*'), ...kohmCells(), glyph('+'), num(3)));
-    const at = tk(['rhs', 3], 2); // inside `kohm`, at the `o` (drops the `o`)
-    const state = applied(root, at, decideBackspace(env(root), at).ops);
-    expect(envelopeOf(state).root).toEqual(
-      asg(expr(sym('U')), expr(num(2), glyph('*'), num(4.7), sym('khm'), glyph('+'), num(3))),
-    );
-    expect(state.caret).toEqual(tk(['rhs', 3], 1));
-  });
-
-  it('inside the run, at every offset', () => {
-    const root = asg(expr(sym('U')), kohm());
-    // "kohm" minus one char reads khm | kom | koh — none of them a unit
-    const cases: [number, string, number][] = [
-      [2, 'khm', 1],
-      [3, 'kom', 2],
-      [4, 'koh', 3],
-    ];
-    for (const [station, run, index] of cases) {
-      const at = tk(['rhs', 1], station);
-      const state = applied(root, at, decideBackspace(env(root), at).ops);
-      expect(envelopeOf(state).root).toEqual(asg(expr(sym('U')), expr(num(4.7), sym(run))));
-      expect(state.caret).toEqual(tk(['rhs', 1], index));
-    }
-  });
-
-  it('a run that is still a unit name stays a unit', () => {
-    const root = asg(expr(sym('U')), kohm());
-    const at = tk(['rhs', 1], 1); // drop the leading `k`: kohm → ohm
-    const state = applied(root, at, decideBackspace(env(root), at).ops);
-    expect(envelopeOf(state).root).toEqual(asg(expr(sym('U')), expr(num(4.7), unit(null, 'ohm'))));
-    expect(state.caret).toEqual(tk(['rhs', 1], 0));
-  });
-
-  it('an empty label kills the cell; the number beside it stays', () => {
-    const root = asg(expr(sym('U')), expr(num(4.7), unit(null, 'm')));
-    const at = tk(['rhs', 1], 1);
     const state = applied(root, at, decideBackspace(env(root), at).ops);
     expect(envelopeOf(state).root).toEqual(asg(expr(sym('U')), expr(num(4.7))));
     expect(state.caret).toEqual(rw(['rhs'], 1));
   });
+
+  it('keeps the surrounding cells of the row in place', () => {
+    const root = asg(expr(sym('U')), expr(num(2), glyph('*'), ...kohmCells(), glyph('+'), num(3)));
+    const at = tk(['rhs', 3], 2); // fed INTO the label: no in-token carriage
+    const state = applied(root, at, decideBackspace(env(root), at).ops);
+    expect(envelopeOf(state).root).toEqual(
+      asg(expr(sym('U')), expr(num(2), glyph('*'), num(4.7), glyph('+'), num(3))),
+    );
+    expect(state.caret).toEqual(rw(['rhs'], 3));
+  });
+
+  it('at every in-label offset, the same whole-cell death', () => {
+    const root = asg(expr(sym('U')), kohm());
+    for (const station of [1, 2, 3, 4]) {
+      const at = tk(['rhs', 1], station);
+      const state = applied(root, at, decideBackspace(env(root), at).ops);
+      expect(envelopeOf(state).root, `offset ${station}`).toEqual(asg(expr(sym('U')), expr(num(4.7))));
+      expect(state.caret, `offset ${station}`).toEqual(rw(['rhs'], 1));
+    }
+  });
+
+  it('a label never demotes to a symbol: a partial run is not a state', () => {
+    // `kohm` minus `k` used to leave the ordinary symbol `ohm` in place — the
+    // label now changes only by an explicit conversion, never by a keystroke
+    const root = asg(expr(sym('U')), kohm());
+    for (const station of [1, 2, 3, 4]) {
+      const at = tk(['rhs', 1], station);
+      const state = applied(root, at, decideBackspace(env(root), at).ops);
+      const rhs = (envelopeOf(state).root as { readonly rhs: NodeJson }).rhs;
+      expect(JSON.stringify(rhs), `offset ${station}`).toBe('{"type":"expr","cells":[{"type":"num","value":4.7}]}');
+    }
+  });
 });
 
-describe('the mirrors revert the same way', () => {
-  it('Ctrl+Backspace drops everything left of the caret', () => {
-    // "kg" minus "k" is "g" — still a unit, so it stays attached
+describe('the mirrors delete the same cell', () => {
+  it('Ctrl+Backspace deletes the whole label, not a run left of the caret', () => {
     const kg = asg(expr(sym('U')), expr(num(2), unit(null, 'kg')));
     const at = tk(['rhs', 1], 1);
     const state = applied(kg, at, decideBackspace(env(kg), at, { ctrl: true }).ops);
-    expect(envelopeOf(state).root).toEqual(asg(expr(sym('U')), expr(num(2), unit(null, 'g'))));
-    expect(state.caret).toEqual(tk(['rhs', 1], 0));
-  });
-
-  it('Ctrl+Backspace kills the cell when nothing survives', () => {
-    const kg = asg(expr(sym('U')), expr(num(2), unit(null, 'kg')));
-    const at = tk(['rhs', 1], 2);
-    const state = applied(kg, at, decideBackspace(env(kg), at, { ctrl: true }).ops);
     expect(envelopeOf(state).root).toEqual(asg(expr(sym('U')), expr(num(2))));
+    expect(state.caret).toEqual(rw(['rhs'], 1));
   });
 
-  it('Delete drops the character right of the caret', () => {
+  it('Delete at the seam in front takes the whole label', () => {
+    const root = asg(expr(sym('U')), kohm());
+    const at = tk(['rhs', 0], 3); // the number's own exit — the seam's one station
+    const state = applied(root, at, decideDelete(env(root), at).ops);
+    expect(envelopeOf(state).root).toEqual(asg(expr(sym('U')), expr(num(4.7))));
+  });
+
+  it('Delete fed INTO the label takes the whole label too', () => {
     const root = asg(expr(sym('U')), kohm());
     const at = tk(['rhs', 1], 1);
     const state = applied(root, at, decideDelete(env(root), at).ops);
-    expect(envelopeOf(state).root).toEqual(asg(expr(sym('U')), expr(num(4.7), sym('khm'))));
-    expect(state.caret).toEqual(tk(['rhs', 1], 1)); // the next char is now at the caret
+    expect(envelopeOf(state).root).toEqual(asg(expr(sym('U')), expr(num(4.7))));
   });
 });
 

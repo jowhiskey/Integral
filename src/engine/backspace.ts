@@ -113,7 +113,6 @@ import {
   subLabelShapeOk,
   subWithLabel,
   symOf,
-  unitOf,
   withRefSet,
 } from './internal.js';
 import { edgeStation, entryStation, exitStation, NAV_PROFILES, rowEndStation } from './nav.js';
@@ -141,9 +140,6 @@ export interface BackspaceOpts {
   readonly ctrl?: boolean;
   /** The armed highlight target (the confirming BS deletes it with content). */
   readonly highlighted?: Path | null;
-  /** The session's unit names for the label re-validation; the
-   *  `backspace` wrapper derives this from the state. */
-  readonly units?: ReadonlySet<string>;
   /** The session's function names for the call-adjacency fold; the
    *  `backspace` wrapper derives this from the state. */
   readonly functions?: ReadonlySet<string>;
@@ -175,7 +171,6 @@ export interface BackspaceDecision {
 interface BsCtx {
   readonly ctrl: boolean;
   readonly highlighted?: Path | null;
-  readonly units: ReadonlySet<string>;
   /** The served function names: a deletion that leaves one directly before a
    *  `(` glyph hands the span to the call (see callFoldAt). */
   readonly functions: ReadonlySet<string>;
@@ -203,7 +198,6 @@ const freedSpot = (ref: Ref): Caret => {
 
 // ——— JSON furniture (the shared builders live in internal.js) ———
 
-const dfltUnits = (): ReadonlySet<string> => new Set(defaultStaticVocabulary.units);
 
 const dfltFunctions = (): ReadonlySet<string> => new Set(defaultStaticVocabulary.functions);
 
@@ -269,12 +263,6 @@ function d5Gate(
 }
 
 // ——— token surgery ———
-
-/** Re-labelling on a unit's label edit: a still-known run stays a unit (the
- *  retyped node); an unknown run is no longer a unit, so it reverts to the
- *  ordinary SYMBOL of the same text (null — the caller emits that case). */
-const unitRetype = (run: string, units: ReadonlySet<string>): NodeJson | null =>
-  units.has(run) ? unitOf(run) : null;
 
 /** The whole-cell death of an expr row cell: a plain deleteAt splice at the
  *  cell's row position — the reducer's adjustRowCaret lands every caret that
@@ -385,15 +373,6 @@ function charDrop(env: Envelope, node: NodeJson, path: Path, drop: number, to: C
     }
     return { kind: 'char', ops: [{ op: 'place', node: replacement, at: replacePosOfRef(ref), to }], caret: to };
   }
-  if (node.type === 'unit') {
-    const text = tokenText(node);
-    const next = text.slice(0, drop) + text.slice(drop + 1);
-    if (next === '') return tokenDeath(env, path, ctx.functions); // the emptied label kills the token
-    // A still-known run stays a unit; an unknown one is an ordinary symbol
-    // again (the label and a symbol name are one text channel).
-    const known = unitRetype(next, ctx.units) ?? symOf(next);
-    return { kind: 'char', ops: [{ op: 'place', node: known, at: replacePosOfRef(ref), to }], caret: to };
-  }
   return noopDecision(to);
 }
 
@@ -410,12 +389,6 @@ function ctrlLeftRun(env: Envelope, node: NodeJson, path: Path, index: number, c
     }
     const replacement = node.type === 'sym' ? symOf(rest) : (numFromText(rest) as NodeJson);
     return { kind: 'char', ops: [{ op: 'place', node: replacement, at: replacePosOfRef(ref), to }], caret: to };
-  }
-  if (node.type === 'unit') {
-    const rest = tokenText(node).slice(index);
-    if (rest === '') return tokenDeath(env, path, ctx.functions); // the emptied label kills the token
-    const known = unitRetype(rest, ctx.units) ?? symOf(rest);
-    return { kind: 'char', ops: [{ op: 'place', node: known, at: replacePosOfRef(ref), to }], caret: to };
   }
   return tokenDeath(env, path); // ctrl at a non-text token: the rejection pattern
 }
@@ -750,11 +723,19 @@ function tail(env: Envelope, path: Path, station: Caret, ctx: BsCtx): BackspaceD
   if (node === null) return noopDecision(station);
   switch (node.type) {
     case 'num':
-    case 'sym':
-    case 'unit': {
+    case 'sym': {
       if (tokenText(node) === '') return noopDecision(station); // nothing visible to take
       if (ctx.ctrl) return tokenDeath(env, path, ctx.functions); // word-delete at a gap
       return charDrop(env, node, path, tokenText(node).length - 1, station, ctx);
+    }
+    case 'unit': {
+      // A unit label is ATOMIC: BS deletes the cell whole (like a structure),
+      // never a letter of it. An emptied label is not a state the AST holds, so
+      // there is no per-character run to re-validate.
+      const ref = refOfPath(path);
+      return ref.at === 'cell'
+        ? exprCellDeath(env, ref, 'token-death', ctx.functions)
+        : tokenDeath(env, path, ctx.functions);
     }
     case 'sub':
     case 'frac':
@@ -884,7 +865,9 @@ function rowSeam(env: Envelope, rowPath: Path, index: number, station: Caret, ct
         // Different kinds: the first press only steps the caret to the left
         // flank, the next press nibbles that cell (a structure keeps its own
         // highlight seat — the tail dispatch below).
-        if (isTokenNode(pair.left) && pair.left.type !== 'sub') {
+        // An ATOMIC cell (a unit) has no in-label flank to step onto: the
+        // press takes the whole cell in one go (two units never merge).
+        if (isTokenNode(pair.left) && pair.left.type !== 'sub' && pair.left.type !== 'unit') {
           return { kind: 'noop', ...seamStep('left', flankStation([...rowPath, index - 1], pair.left, 'right')) };
         }
       }
@@ -973,6 +956,14 @@ function tokenStation(env: Envelope, caret: Extract<Caret, { kind: 'token' }>, c
     if (caret.label === undefined) return noopDecision(caret);
     if (caret.index > 0) return subLabelChar(node, caret.path, caret.label, caret.index);
     return subLabelAtStart(env, node, caret.path, caret.label, ctx);
+  }
+  // An ATOMIC cell (a unit label) has no in-token carriage: a state fed into
+  // its text deletes the WHOLE cell, exactly like the gap behind it.
+  if (node.type === 'unit') {
+    const ref = refOfPath(caret.path);
+    return ref.at === 'cell'
+      ? exprCellDeath(env, ref, 'token-death', ctx.functions)
+      : tokenDeath(env, caret.path, ctx.functions);
   }
   if (caret.index > 0) {
     if (ctx.ctrl) return ctrlLeftRun(env, node, caret.path, caret.index, ctx);
@@ -1147,8 +1138,7 @@ function rowStationEntry(env: Envelope, caret: Extract<Caret, { kind: 'row' }>, 
  * The pure BS decision at `caret` in `env`: the rule kind, at most one
  * mechanical op, the caret afterward, and the structure-highlight target (kind
  * 'highlight' applies nothing — the controller arms the transient UI state).
- * Throws caret-invalid on an unresolvable caret. `opts.units` gates the label
- * re-validation (the `backspace` wrapper derives it from the session).
+ * Throws caret-invalid on an unresolvable caret.
  */
 export function decideBackspace(env: Envelope, caret: Caret, opts: BackspaceOpts = {}): BackspaceDecision {
   if (!caretResolvesIn(env, caret)) {
@@ -1157,7 +1147,6 @@ export function decideBackspace(env: Envelope, caret: Caret, opts: BackspaceOpts
   const ctx: BsCtx = {
     ctrl: opts.ctrl === true,
     highlighted: opts.highlighted,
-    units: opts.units ?? dfltUnits(),
     functions: opts.functions ?? dfltFunctions(),
   };
   switch (caret.kind) {
@@ -1180,7 +1169,6 @@ export function decideBackspace(env: Envelope, caret: Caret, opts: BackspaceOpts
 export function backspace(state: EditingState, opts: BackspaceOpts = {}): EditingState {
   const decision = decideBackspace(envelopeOf(state), state.caret, {
     ...opts,
-    units: opts.units ?? new Set(state.vocabulary?.units ?? defaultStaticVocabulary.units),
     functions: opts.functions ?? new Set(state.vocabulary?.functions ?? defaultStaticVocabulary.functions),
   });
   return applyOps(state, decision.ops); // one key = one undo unit
@@ -1192,7 +1180,6 @@ export interface DeleteOpts {
   readonly ctrl?: boolean;
   /** The armed highlight target (the confirming Del deletes it with content). */
   readonly highlighted?: Path | null;
-  readonly units?: ReadonlySet<string>;
   /** The session's function names for the call-adjacency fold; the
    *  `forwardDelete` wrapper derives this from the state. */
   readonly functions?: ReadonlySet<string>;
@@ -1275,14 +1262,9 @@ function forwardText(
   path: Path,
   keep: string,
   to: Caret,
-  ctx: { ctrl: boolean; units: ReadonlySet<string>; functions: ReadonlySet<string> },
+  ctx: { ctrl: boolean; functions: ReadonlySet<string> },
 ): DeleteDecision {
   const ref = refOfPath(path);
-  if (node.type === 'unit') {
-    if (keep === '') return delTokenDeath(env, path, ctx.functions); // the emptied label kills the token
-    const known = unitRetype(keep, ctx.units) ?? symOf(keep);
-    return { kind: 'char', ops: [{ op: 'place', node: known, at: replacePosOfRef(ref), to }], caret: to };
-  }
   if (node.type === 'sym') {
     if (keep === '') return delTokenDeath(env, path, ctx.functions);
     const replacement = symOf(keep);
@@ -1336,7 +1318,6 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
   const ctx = {
     ctrl: opts.ctrl === true,
     highlighted: opts.highlighted,
-    units: opts.units ?? dfltUnits(),
     functions: opts.functions ?? dfltFunctions(),
   };
   switch (caret.kind) {
@@ -1353,6 +1334,14 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
         if (next !== '' && !subLabelShapeOk(caret.label, next)) return delNoop(caret);
         const grown = subWithLabel(node, caret.label, next);
         return { kind: 'char', ops: [{ op: 'place', node: grown, at: replacePosOfRef(refOfPath(caret.path)), to: caret }], caret };
+      }
+      // An ATOMIC cell (a unit label) has no in-token carriage: a state fed
+      // into its text deletes the WHOLE cell, like the gap behind it.
+      if (node.type === 'unit') {
+        const ref = refOfPath(caret.path);
+        return ref.at === 'cell'
+          ? delExprCell(env, ref, caret, ctx.functions)
+          : delTokenDeath(env, caret.path, ctx.functions);
       }
       const text = tokenText(node);
       if (caret.index < text.length) {
@@ -1413,13 +1402,18 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
       if (pair !== null) {
         const joined = seamJoin(env, caret.path, caret.index, pair);
         if (joined !== null) return { kind: 'gap', ops: joined.ops, caret: joined.caret };
-        if (isTokenNode(pair.right) && pair.right.type !== 'sub') {
+        if (isTokenNode(pair.right) && pair.right.type !== 'sub' && pair.right.type !== 'unit') {
           return { kind: 'noop', ...seamStep('right', flankStation([...caret.path, caret.index], pair.right, 'left')) };
         }
       }
       // A flat glyph cell right-adjacent to the seam dies whole (the expr
       // row's forward glyph rule): one deleteAt splice.
       if (target.type === 'glyph') {
+        return delExprCell(env, { at: 'cell', path: caret.path, index: caret.index }, caret, ctx.functions);
+      }
+      // An ATOMIC cell (a unit label) dies WHOLE from the seam in front — the
+      // forward mirror of the backspace behind it.
+      if (target.type === 'unit') {
         return delExprCell(env, { at: 'cell', path: caret.path, index: caret.index }, caret, ctx.functions);
       }
       // Del at the seam facing a fenceless 2D structure arms the structure
@@ -1451,7 +1445,7 @@ function flipCloseFwd(env: Envelope, containerPath: Path, container: NodeJson): 
 function forwardGap(
   env: Envelope,
   caret: Caret,
-  ctx: { ctrl: boolean; units: ReadonlySet<string>; functions: ReadonlySet<string> },
+  ctx: { ctrl: boolean; functions: ReadonlySet<string> },
 ): DeleteDecision {
   if (caret.kind === 'empty') return delNoop(caret);
   const path = caret.path as Path;
@@ -1488,7 +1482,7 @@ function forwardGap(
   if (pair !== null) {
     const joined = seamJoin(env, ref.path, next, pair);
     if (joined !== null) return { kind: 'gap', ops: joined.ops, caret: joined.caret };
-    if (isTokenNode(pair.right) && pair.right.type !== 'sub') {
+    if (isTokenNode(pair.right) && pair.right.type !== 'sub' && pair.right.type !== 'unit') {
       return { kind: 'noop', ...seamStep('right', flankStation([...ref.path, next], pair.right, 'left')) };
     }
   }
@@ -1499,6 +1493,10 @@ function forwardGap(
   }
   if (isD5Structure(target) || isRowNode(target) || target.type === 'fn') {
     return delNoop(caret); // structures/nested rows/containers: unruled mirrors
+  }
+  if (target.type === 'unit') {
+    // the atomic cell ahead dies whole (the BS mirror)
+    return delExprCell(env, { at: 'cell', path: ref.path, index: next }, caret, ctx.functions);
   }
   if (ctx.ctrl) return delTokenDeath(env, [...ref.path, next], ctx.functions);
   return forwardText(env, target, [...ref.path, next], tokenText(target).slice(1), caret, ctx);
@@ -1552,7 +1550,6 @@ export function forwardDelete(state: EditingState, opts: DeleteOpts = {}): Editi
   const decision = decideDelete(envelopeOf(state), state.caret, {
     ctrl: opts.ctrl,
     highlighted: opts.highlighted,
-    units: opts.units ?? new Set(state.vocabulary?.units ?? defaultStaticVocabulary.units),
     functions: opts.functions ?? new Set(state.vocabulary?.functions ?? defaultStaticVocabulary.functions),
   });
   return applyOps(state, decision.ops); // one key = one undo unit

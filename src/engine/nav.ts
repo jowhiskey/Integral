@@ -399,11 +399,12 @@ function containerExitFlank(env: Envelope, owner: NodeJson, ownerPath: Path, dir
   return cellFlank(env, ownerPath, dir);
 }
 
-/** True iff the node is a text-like in-token token (num/sym/unit labels, sub
- *  label runs): its in-token end IS its visual right edge (no seam/station
- *  beyond it). */
+/** True iff the node's own drawn right edge IS an in-token end, i.e. it claims
+ *  the row gap beside it. A unit is NOT one of them: its label is ONE atomic
+ *  cell with no in-token station, so the gap behind it is a station of the row,
+ *  never a twin of a token offset. */
 function textLikeEnd(node: NodeJson): boolean {
-  return node.type === 'num' || node.type === 'sym' || node.type === 'sub' || node.type === 'unit';
+  return node.type === 'num' || node.type === 'sym' || node.type === 'sub';
 }
 
 /** True iff the node CLAIMS the row gap beside it — its own in-token edge IS
@@ -532,6 +533,9 @@ function crossGlyph(env: Envelope, rowPath: Path, index: number, side: Side, reg
     if (next >= args.length) return rowEndStation(env, rowPath, 'right', registry);
     const cell = args[next];
     if (cell === null || isGlyphCell(cell)) return { kind: 'row', path: rowPath, index: next };
+    // An ATOMIC cell is a DRAWN spot of its own: the gap in front of it is a
+    // station, so the entry stops there instead of diving past the label.
+    if (cell.type === 'unit') return { kind: 'row', path: rowPath, index: next };
     if (isFencelessStructure(cell)) {
       // A power whose base is a bare token starts flush at the pow's own left
       // edge, so its base's offset 0 IS this seam (one visual spot, one state):
@@ -552,10 +556,30 @@ function crossGlyph(env: Envelope, rowPath: Path, index: number, side: Side, reg
   // gap between the two is the operand boundary (the delete seat) — resting
   // there is what makes the seam reachable at all, and the next inward press
   // enters the content.
-  if (isGlyphCell(cell) || cell.type === 'fn' || isFencelessStructure(cell)) {
+  if (isGlyphCell(cell) || cell.type === 'fn' || cell.type === 'unit' || isFencelessStructure(cell)) {
     return { kind: 'row', path: rowPath, index };
   }
   return cellFlank(env, [...rowPath, prev], 'right') ?? enterFromSide(env, [...rowPath, prev], 'right', registry);
+}
+
+/**
+ * The two seats an ATOMIC cell (a unit label) leaves behind it. A unit owns no
+ * in-token station: its text is never addressable, so the caret stands in front
+ * of it and behind it only. `before` is the seam in front — the LEFT cell's own
+ * exit when that adjacency is a legal seam (`50|mm`), the row's gap otherwise —
+ * and `after` is the row gap behind it. Null when the unit is not a row cell.
+ */
+function atomicCellSeats(
+  env: Envelope,
+  rowPath: Path,
+  index: number,
+  registry: NavRegistry,
+): { readonly before: Caret; readonly after: Caret } | null {
+  const row = nodeAt(env, rowPath);
+  if (row === null || !isRowNode(row)) return null;
+  const before = boundarySeat(env, rowPath, index, registry);
+  if (before === null) return null;
+  return { before, after: { kind: 'row', path: rowPath, index: index + 1 } };
 }
 
 /**
@@ -576,8 +600,17 @@ function bench(env: Envelope, path: Path, side: Side, registry: NavRegistry): Ca
   switch (node.type) {
     case 'num':
     case 'sym':
-    case 'unit':
       return tokenEdgeCaret(path, node, side);
+    case 'unit': {
+      // A unit label is atomic: entering it means crossing it — from the left
+      // the caret rests BEHIND it, from the right at the seam IN FRONT of it.
+      const ref = refOfPath(path);
+      if (ref.at === 'cell') {
+        const seats = atomicCellSeats(env, ref.path, ref.index, registry);
+        if (seats !== null) return side === 'left' ? seats.after : seats.before;
+      }
+      return { kind: 'node', path, side };
+    }
     case 'sub':
       return side === 'left'
         ? { kind: 'token', path, index: 0, label: 'base' }
@@ -694,8 +727,7 @@ function contentEnd(env: Envelope, path: Path, registry: NavRegistry): Caret | n
   if (node === null) return null;
   switch (node.type) {
     case 'num':
-    case 'sym':
-    case 'unit': {
+    case 'sym': {
       const len = tokenText(node).length;
       return len > 0 ? tokenEdgeCaret(path, node, 'right') : bench(env, path, 'left', registry);
     }
@@ -730,7 +762,9 @@ function contentEnd(env: Envelope, path: Path, registry: NavRegistry): Caret | n
       // fenceless 2D structures stop the dive: the seam right after the
       // structure IS the region's end ("first possible resting position");
       // a trailing glyph ends the row past its own drawn width the same way.
-      if (isFencelessStructure(last) || last.type === 'glyph') {
+      // An ATOMIC cell ends at its own drawn edge too: no in-token state, so
+      // the row's end seam IS the end of the region.
+      if (isFencelessStructure(last) || last.type === 'glyph' || last.type === 'unit') {
         return { kind: 'row', path, index: args.length };
       }
       return contentEnd(env, [...path, args.length - 1], registry);
@@ -769,6 +803,8 @@ export function rowEndStation(
   if (textLikeEnd(cell)) {
     return bench(env, [...ownerPath, i], dir, registry);
   }
+  // a unit border cell has no in-token end either: the row's border seam is
+  // its only station there (its back edge IS that seam).
   // a structure boundary cell keeps the seam state
   return { kind: 'row', path: ownerPath, index: dir === 'right' ? args.length : 0 };
 }
@@ -1186,6 +1222,16 @@ function stepOnce(
       // (the climb the node caret would do). Vertical keys behave like the
       // token's owning structural station for the move itself.
       if (!isTokenNode(node)) return null;
+      // A unit label is ATOMIC: no in-token station, so a state seeded inside
+      // one crosses to the row edge on that side instead of walking letters.
+      if (node.type === 'unit') {
+        const ref = refOfPath(caret.path);
+        const seats = ref.at === 'cell' ? atomicCellSeats(env, ref.path, ref.index, registry) : null;
+        if (seats === null) return climb(env, caret.path, dir, registry, caret);
+        if (dir === 'left') return seats.before;
+        if (dir === 'right') return seats.after;
+        return climb(env, caret.path, dir, registry, caret);
+      }
       const len = tokenText(node).length;
       if (!Number.isInteger(caret.index) || caret.index < 0 || caret.index > len) return null;
       if (dir === 'right') {
@@ -1257,12 +1303,34 @@ function flushLeftBoundary(env: Envelope, caret: Caret): { readonly path: Path; 
   return { path: cellRef.path, index: cellRef.index };
 }
 
-/** The station a caret must rest on, for every reader that resolves one: a
- *  retired flush-structure content start maps to the row boundary that owns
+/** The row edge an ATOMIC cell's in-label caret rests on — the nearer of the
+ *  seam in front of a unit and the gap behind it; null for every other caret.
+ *  A unit's text is never addressable, so a token offset inside one (a click on
+ *  the label, a seeded state) is not a station of its own. */
+export function atomicCellSeatOf(
+  env: Envelope,
+  caret: Caret,
+  registry: NavRegistry = NAV_PROFILES,
+): Caret | null {
+  if (caret.kind !== 'token' || caret.label !== undefined) return null;
+  const node = nodeAt(env, caret.path);
+  if (node === null || node.type !== 'unit') return null;
+  const ref = refOfPath(caret.path);
+  if (ref.at !== 'cell') return null;
+  const seats = atomicCellSeats(env, ref.path, ref.index, registry);
+  if (seats === null) return null;
+  return caret.index * 2 <= tokenText(node).length ? seats.before : seats.after;
+}
+
+/** The station a caret must rest on, for every reader that resolves one: an
+ *  in-label caret on an atomic cell (a unit) rests at its nearer row edge, and
+ *  a retired flush-structure content start maps to the row boundary that owns
  *  its spot (one spot, one station); every other state is itself. The walk,
  *  the click resolver and the typing surface all pass through here or through
  *  the same retirement, so no reader can seat a state the others skip. */
 export function seatOf(env: Envelope, caret: Caret, registry: NavRegistry = NAV_PROFILES): Caret {
+  const unit = atomicCellSeatOf(env, caret, registry);
+  if (unit !== null) return unit;
   const flush = flushLeftBoundary(env, caret);
   if (flush === null) return caret;
   return boundarySeat(env, flush.path, flush.index, registry) ?? caret;
@@ -1387,8 +1455,14 @@ function nodeRegionBoundary(env: Envelope, path: Path, side: Side, registry: Nav
   switch (node.type) {
     case 'num':
     case 'sym':
-    case 'unit':
       return tokenEdgeCaret(path, node, side);
+    case 'unit': {
+      // atomic: the boundary of a unit cell is the row gap on that side
+      const ref = refOfPath(path);
+      return ref.at === 'cell'
+        ? { kind: 'row', path: ref.path, index: side === 'left' ? ref.index : ref.index + 1 }
+        : { kind: 'node', path };
+    }
     case 'sub':
       return side === 'left'
         ? { kind: 'token', path, index: 0, label: 'base' }

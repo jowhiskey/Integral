@@ -44,7 +44,6 @@ import {
   typeToken,
   undo,
   functionSetOf,
-  unitSetOf,
   type Caret,
   type EditingState,
   type FenceRef,
@@ -1121,7 +1120,6 @@ export class EditorController {
       decide(toJSON(this.state.root), this.state.caret, {
         ctrl,
         highlighted: confirm,
-        units: unitSetOf(this.state),
         functions: functionSetOf(this.state),
       }),
     );
