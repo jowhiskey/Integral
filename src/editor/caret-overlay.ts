@@ -36,8 +36,8 @@
 import type { Envelope, NodeJson } from '../ast/json.js';
 import { exprSeamIndicesJson } from '../ast/validation.js';
 
-import { isRowNode, nodeAt, rowArgs, tokenText, type Caret, type Path } from '../engine/caret.js';
-import { atomicCellSeatOf } from '../engine/nav.js';
+import { isRowNode, nodeAt, rowArgs, sameCaret, tokenText, type Caret, type Path } from '../engine/caret.js';
+import { seated } from '../engine/stations.js';
 
 import { fenceRefKey, caretKey, pathKey, type RenderedMath } from './mathml-dom.js';
 
@@ -349,10 +349,14 @@ function glyphBoundaryX(
  */
 export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath): CaretAnchor | null {
   // One inventory with the engine: an in-label offset inside an ATOMIC cell (a
-  // unit) paints where it actually seats — the row edge it belongs to — never
-  // inside a label the caret cannot edit.
-  const seated = atomicCellSeatOf(env, caret);
-  if (seated !== null) return caretAnchor(env, seated, rendered);
+  // unit) paints where it actually seats — the row edge it belongs to, the
+  // station the typing surface would act on — never inside a label the caret
+  // cannot edit. Every other caret paints in its own shape, so the anchor
+  // rules below stay exact.
+  if (caret.kind === 'token' && caret.label === undefined && nodeAt(env, caret.path)?.type === 'unit') {
+    const seat = seated(env, caret);
+    if (seat !== null && !sameCaret(seat, caret)) return caretAnchor(env, seat, rendered);
+  }
   switch (caret.kind) {
     case 'empty': {
       const r = rectOf(rendered.math);

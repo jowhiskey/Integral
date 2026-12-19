@@ -39,6 +39,8 @@ const TOKEN = {
   a: { t: 'leaf', node: { type: 'sym', name: 'a' } } as TypedToken,
   b: { t: 'leaf', node: { type: 'sym', name: 'b' } } as TypedToken,
   five: { t: 'leaf', node: { type: 'num', value: 5 } } as TypedToken,
+  seven: { t: 'leaf', node: { type: 'num', value: 7 } } as TypedToken,
+  dot: { t: 'dot' } as TypedToken,
   mul: { t: 'operator', fn: 'multiply' } as TypedToken,
   plus: { t: 'operator', fn: 'add' } as TypedToken,
   divide: { t: 'divide' } as TypedToken,
@@ -300,6 +302,40 @@ describe('criterion 7 — a flush structure has ONE left station: the content st
     const scriptEnd = { kind: 'token', path: [0], index: 3, label: 'sub' } as Caret;
     expect(cellsOf(typed(sub, labelEnd, TOKEN.plus)).map((c) => c.type)).toEqual(['sub', 'glyph']);
     expect(cellsOf(typed(sub, scriptEnd, TOKEN.plus)).map((c) => c.type)).toEqual(['sub', 'glyph']);
+  });
+
+  it('a key the name cannot take acts at the CELL exit — never a dead key', () => {
+    // A sealed slot's token is text: a letter or digit joins a NAME, a digit or
+    // the dot joins a NUMBER. Everything the token cannot take is a sibling
+    // cell outside the power — the ruling's "exists OUTSIDE the power" — never
+    // the silent no-op it used to be (typing never blocks: it paints or it
+    // splices). `space` is the exception: it arms the boundary IN PLACE (T3).
+    const numeric = expr(num(5), glyph('+'), pow(num(5), num(2)));
+    // a letter into a NUMBER base: a sibling cell at the boundary in front …
+    expect(cellsOf(typed(numeric, tk([2, 'base'], 0), TOKEN.b)).map((c) => c.type)).toEqual([
+      'num', 'glyph', 'sym', 'pow',
+    ]);
+    // … and outside it at the base's own end (that spot is not a row boundary)
+    expect(cellsOf(typed(numeric, tk([2, 'base'], 1), TOKEN.b)).map((c) => c.type)).toEqual([
+      'num', 'glyph', 'pow', 'sym',
+    ]);
+    const named = expr(num(5), glyph('+'), pow(sym('xy'), num(2)));
+    // a digit at a symbol base's START is a new factor (a name never leads with
+    // a digit); after the first character it joins the name
+    expect(cellsOf(typed(named, tk([2, 'base'], 0), TOKEN.seven)).map((c) => c.type)).toEqual([
+      'num', 'glyph', 'num', 'pow',
+    ]);
+    expect(cellsOf(typed(named, tk([2, 'base'], 2), TOKEN.seven))[2]).toEqual(pow(sym('xy7'), num(2)));
+    // the dot joins a number, and is a sibling `0.` cell beside a symbol
+    expect(cellsOf(typed(numeric, tk([2, 'base'], 1), TOKEN.dot))[2]).toEqual(
+      pow({ type: 'num', value: 5, dot: true } as NodeJson, num(2)),
+    );
+    expect(cellsOf(typed(named, tk([2, 'base'], 2), TOKEN.dot)).map((c) => c.type)).toEqual([
+      'num', 'glyph', 'pow', 'num',
+    ]);
+    // space never moves: it arms the flag on the spot it stands on
+    const armed = typed(numeric, tk([2, 'base'], 1), TOKEN.space);
+    expect(armed.caret).toEqual({ kind: 'token', path: [2, 'base'], index: 1, boundary: true });
   });
 
   it('a click at the base left edge seats the content start — the one station of that pixel', () => {

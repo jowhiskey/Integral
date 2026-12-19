@@ -19,12 +19,6 @@
 // - `exitStation` — the station directly outside a node, by the climb;
 // - `edgeStation` — the station AT a whole container's own edge (the flanks);
 // - `rowEndStation` — a row's own visual border, with its twin collapse;
-// - `flushLeftSeatOf` / `legalSeamSeatOf` / `atomicCellSeatOf` — the seat
-//   retirements the typing surface still reads (one spot, one state: a flush
-//   structure's content start belongs to the row, an atomic unit label has no
-//   in-label station). The CLICK no longer asks: it resolves every candidate
-//   through the station inventory, so a retired spelling arrives as the one
-//   station that owns the spot.
 // - `resolveBoundary` — Home/End and its region chain.
 //
 // The semantics those readers encode, as pinned by the editing-layer
@@ -431,24 +425,6 @@ const claimsGap = textLikeEnd;
  *  the walk must be able to rest on). */
 const startsAtOwnEdge = (node: NodeJson): boolean => claimsGap(node) || leftEdgeIsContentStart(node);
 const endsAtOwnEdge = (node: NodeJson): boolean => claimsGap(node) && node.type !== 'sub';
-
-/** True iff the boundary in front of row cell `index` is a LEGAL seam the left
- *  cell's own drawn edge claims: both cells filled, no glyph between, the gate
- *  positive, and the left cell a text token (a structure's content end is a
- *  station of its own interior, never the row's seam). The right cell's ENTRY
- *  state then paints on the spot the left cell's exit already holds, so it is
- *  not a station: the seam has exactly ONE (OA-visual-trumps). */
-function claimsSeamBefore(env: Envelope, rowPath: Path, index: number): boolean {
-  if (index <= 0) return false;
-  const row = nodeAt(env, rowPath);
-  if (row === null || !isRowNode(row)) return false;
-  const args = rowArgs(row);
-  const left = args[index - 1];
-  const right = args[index];
-  if (left === null || left === undefined || right === null || right === undefined) return false;
-  if (isGlyphCell(left) || isGlyphCell(right)) return false;
-  return endsAtOwnEdge(left) && exprAdjacencyLegal(left, right);
-}
 
 /** Entering a slot whose content is a flankable container rests at the
  *  container's slot-boundary flank first when that flank is a distinct visual
@@ -1049,97 +1025,6 @@ function boundarySeat(env: Envelope, rowPath: Path, index: number, registry: Nav
     return enterFromSide(env, [...rowPath, index - 1], 'right', registry);
   }
   return { kind: 'row', path: rowPath, index };
-}
-
-/** The row boundary whose cell's CONTENT START the caret IS, when that cell's
- *  left edge IS its content start (a flush structure: a power's base, a sub's
- *  base label). One spot, one station: the content-start state is retired and
- *  the boundary owns it, so typing and deleting there act on the row. A
- *  structure inside a SLOT has no row boundary in front of it and keeps its
- *  content start. */
-function flushLeftBoundary(env: Envelope, caret: Caret): { readonly path: Path; readonly index: number } | null {
-  if (caret.kind === 'token') {
-    if (caret.index !== 0) return null;
-    if (caret.label === 'base') {
-      // A sub's base label IS its left edge (the label is the cell, there is
-      // no slot step to it).
-      const ref = refOfPath(caret.path);
-      if (ref.at !== 'cell') return null;
-      const sub = nodeAt(env, caret.path);
-      if (sub === null || sub.type !== 'sub') return null;
-      return { path: ref.path, index: ref.index };
-    }
-    if (caret.label !== undefined) return null;
-  } else if (caret.kind === 'row') {
-    if (caret.index !== 0) return null;
-  } else {
-    return null;
-  }
-  // A power's base is its only leading slot: the exponent (and any other
-  // slot) is a distinct spot, never the left edge.
-  const slotRef = refOfPath(caret.path);
-  if (slotRef.at !== 'slot' || slotRef.slot !== 'base') return null;
-  const cellRef = refOfPath(slotRef.path);
-  if (cellRef.at !== 'cell') return null;
-  const cell = nodeAt(env, slotRef.path);
-  if (cell === null || !leftEdgeIsContentStart(cell)) return null;
-  return { path: cellRef.path, index: cellRef.index };
-}
-
-/** The row edge an ATOMIC cell's in-label caret rests on — the nearer of the
- *  seam in front of a unit and the gap behind it; null for every other caret.
- *  A unit's text is never addressable, so a token offset inside one (a click on
- *  the label, a seeded state) is not a station of its own. */
-export function atomicCellSeatOf(
-  env: Envelope,
-  caret: Caret,
-  registry: NavRegistry = NAV_PROFILES,
-): Caret | null {
-  if (caret.kind !== 'token' || caret.label !== undefined) return null;
-  const node = nodeAt(env, caret.path);
-  if (node === null || node.type !== 'unit') return null;
-  const ref = refOfPath(caret.path);
-  if (ref.at !== 'cell') return null;
-  const seats = atomicCellSeats(env, ref.path, ref.index, registry);
-  if (seats === null) return null;
-  return caret.index * 2 <= tokenText(node).length ? seats.before : seats.after;
-}
-
-/** The row boundary a retired content-start caret belongs to, when that row is
- *  an EXPR row (the flat typing surface) — null otherwise, so a caret inside
- *  a call's args row keeps its own reading. */
-export function flushLeftSeatOf(
-  env: Envelope,
-  caret: Caret,
-  registry: NavRegistry = NAV_PROFILES,
-): { readonly path: Path; readonly index: number } | null {
-  void registry;
-  const boundary = flushLeftBoundary(env, caret);
-  if (boundary === null) return null;
-  const row = nodeAt(env, boundary.path);
-  return row !== null && row.type === 'expr' ? boundary : null;
-}
-
-/** The row boundary a caret IS the single station of, when that boundary is a
- *  legal seam — `{ path, index }` of the row, else null. Exported for the
- *  typing surface: such a caret types as the row gap it paints on, so the
- *  natural host cell flank decides (a digit the number, a letter the symbol,
- *  anything else a fresh cell), never the inside of the cell it sits in. */
-export function legalSeamSeatOf(
-  env: Envelope,
-  caret: Caret,
-  registry: NavRegistry = NAV_PROFILES,
-): { readonly path: Path; readonly index: number } | null {
-  const path = caret.kind === 'empty' ? [] : caret.path;
-  for (let len = path.length; len > 0; len -= 1) {
-    const prefix = path.slice(0, len);
-    const ref = refOfPath(prefix);
-    if (ref.at !== 'cell') continue;
-    if (!claimsSeamBefore(env, ref.path, ref.index + 1)) continue;
-    const seat = enterFromSide(env, prefix, 'right', registry);
-    if (seat !== null && sameCaret(seat, caret)) return { path: ref.path, index: ref.index + 1 };
-  }
-  return null;
 }
 
 // ——— Home/End: local boundary first, then iterative outward ———

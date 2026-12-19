@@ -54,7 +54,11 @@
 // - `paint`: how the overlay anchors it (an in-token offset paints between
 //   two characters, a flank at the structure's edge, …).
 // - `spot`: the typing station (token / seam / after / void) — the model the
-//   key policy reads instead of re-deriving it from the caret's shape.
+//   key policy reads instead of re-deriving it from the caret's shape;
+// - `bounds`: the row boundary the station IS, when a token edge spells it (a
+//   legal seam's one station is the left cell's end; a structure's content
+//   start is the boundary in front of its cell). The policy needs it because a
+//   token edge can spell the ROW's boundary — and then the row owns the key.
 // - `prev` / `next`: the horizontal neighbours in flow order. A stacked slot
 //   (a fraction's denominator) is NOT the numerator's next: the numerator
 //   exits the fraction and the denominator is entered vertically. Its two OUTER
@@ -134,6 +138,16 @@ export interface Station {
   /** The flank side, present exactly on `paint: 'flank'` stations. */
   readonly flank?: FlankSide;
   readonly spot: Spot;
+  /** The row boundary this station IS, when the boundary is spelled
+   *  IN-TOKEN. A legal seam's single station is the left cell's own end; a
+   *  flush structure's content start is the boundary in front of its cell;
+   *  a subscript's base label starts at its cell's left edge. In all three
+   *  the caret's shape says "token offset" while the place is a boundary, so
+   *  the typing surface cannot re-derive it: it reads this. Absent on every
+   *  place that is not a boundary (§ a gap, a flank, a void, a token's
+   *  interior) and on the plain `seam` place, whose own `path`/`index` say
+   *  it. */
+  readonly bounds?: { readonly path: Path; readonly index: number };
   readonly prev: number | null;
   readonly next: number | null;
   readonly up: number | null;
@@ -169,6 +183,17 @@ type Place =
   | { readonly k: 'empty' };
 
 const pathKey = (path: Path): string => path.map((step) => String(step)).join('/');
+
+/** The nearest CELL holding the node at `path` — the cell a slot path descends
+ *  from (a power's base token sits in the power's cell of the enclosing row).
+ *  Null when the node is not inside a row (the root, a lone structure). */
+function enclosingCell(path: Path): { readonly path: Path; readonly index: number } | null {
+  for (let len = path.length; len > 0; len -= 1) {
+    const ref = refOfPath(path.slice(0, len));
+    if (ref.at === 'cell') return { path: ref.path, index: ref.index };
+  }
+  return null;
+}
 
 const placeKey = (place: Place): string => {
   switch (place.k) {
@@ -497,6 +522,7 @@ interface MutableStation {
   paint: PaintKind;
   flank?: FlankSide;
   spot: Spot;
+  bounds?: { readonly path: Path; readonly index: number };
   prev: number | null;
   next: number | null;
   up: number | null;
@@ -574,6 +600,45 @@ class Builder {
   private edge(node: NodeJson, path: Path, side: FlankSide, v: Vertical): number | null {
     const place = edgePlace(this.env, node, path, side);
     return place === null ? null : this.place(place, v);
+  }
+
+  /** Record that the station at `id` IS the boundary in front of cell `index`
+   *  of `rowPath`, when a TOKEN EDGE spells that boundary. The junction place is
+   *  the evidence: it is what the ownership rule answered for this boundary, so
+   *  a token place that came back from it is the boundary in-token.
+   *
+   *  Not every boundary the row spells belongs to the row: an ILLEGAL split
+   *  draws two faces, and each face types in its own cell (`x|y` grows `x` from
+   *  the left one, `y` from the right one). Both faces claim only when both
+   *  cells are tokens and the adjacency is illegal — the one case where a second
+   *  station stands on the boundary (`startRetired` is that very decision). A
+   *  glyph or a structure beside a token owns no station there, so the token's
+   *  edge is the boundary's ONLY station and the row owns it, on every key. A
+   *  token one step INSIDE its cell — a power's base, a subscript's label — is
+   *  its structure's content start, the same one-station case. */
+  private bound(id: number, place: Place, rowPath: Path, index: number): void {
+    if (place.k !== 'token' || this.list[id].bounds !== undefined) return;
+    const ref = enclosingCell(place.path);
+    if (ref === null || pathKey(ref.path) !== pathKey(rowPath)) return;
+    const node = nodeAt(this.env, place.path);
+    if (node === null) return;
+    const len = place.label === undefined
+      ? (isTokenNode(node) ? tokenText(node).length : -1)
+      : subLabelText(node, place.label).length;
+    const at = place.offset === 0 ? ref.index : place.offset === len ? ref.index + 1 : -1;
+    if (at !== index) return;
+    // The token one step inside the cell (a slot path, a label) vs the cell itself.
+    const inside = place.label !== undefined || pathKey(place.path) !== pathKey([...ref.path, ref.index]);
+    if (!inside) {
+      const args = rowArgs(nodeAt(this.env, rowPath) as NodeJson);
+      const left = index > 0 ? args[index - 1] : null;
+      const right = index < args.length ? args[index] : null;
+      const leftOwns = left !== null && left !== undefined && claimsEdge(left, 'right');
+      const rightOwns = right !== null && right !== undefined && claimsEdge(right, 'left');
+      if (!leftOwns && !rightOwns) return;
+      if (leftOwns && rightOwns && !startRetired(this.env, rowPath, index)) return;
+    }
+    this.list[id].bounds = { path: rowPath, index };
   }
 
   /** Wire `a`'s next to `b`'s prev. Self-links are dropped: a boundary that
@@ -680,6 +745,7 @@ class Builder {
       const place = junctions[i] ?? null;
       if (place !== null) {
         const id = this.place(place, v);
+        this.bound(id, place, path, i);
         seq.push({ first: id, exits: [id], all: [id], backstops: [] });
       }
       if (i < args.length) {
@@ -796,6 +862,7 @@ class Builder {
       up: m.up,
       down: m.down,
       ...(m.flank === undefined ? {} : { flank: m.flank }),
+      ...(m.bounds === undefined ? {} : { bounds: m.bounds }),
     }));
     const byKey = new Map<string, Station>();
     for (const station of stations) byKey.set(station.key, station);
@@ -971,4 +1038,12 @@ function unitEdgePlace(env: Envelope, path: Path, offset: number, len: number): 
  *  resolves to null. */
 export function stations(env: Envelope): Inventory {
   return new Builder(env).build();
+}
+
+/** The ONE caret that spells the place `caret` addresses, or null when it
+ *  addresses none — `stations(env).stationOf(caret)?.caret`, for a reader that
+ *  only needs the seat (a paint anchor, a seeding host). Note it normalises: a
+ *  unit's in-label offset comes back as the row edge it rests on. */
+export function seated(env: Envelope, caret: Caret): Caret | null {
+  return stations(env).stationOf(caret)?.caret ?? null;
 }

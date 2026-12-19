@@ -21,7 +21,8 @@ import {
   type Caret,
   type Inventory,
 } from '../src/engine/index.js';
-import type { Envelope } from '../src/ast/index.js';
+import { fromJSON, type Envelope } from '../src/ast/index.js';
+import type { TypedToken } from '../src/engine/index.js';
 
 // ——— Reading an inventory ———
 
@@ -372,11 +373,16 @@ describe('the fence keys: an alias is a station that can type', () => {
     }
   });
 
-  it('throws today at the alias caret that spells the same pixel', () => {
-    // Pinned as the DEFECT, not as behaviour to keep: once the typing surface
-    // reads the inventory (chunk 6), this assertion inverts.
-    const state = { ...initSession(doc), caret: rw([0], 0) };
-    expect(() => typeToken(state, { t: 'divide' } as never, { coalesce: false })).toThrow(/normalization/);
+  it('types the same formula from the alias, and from a node caret on the cell', () => {
+    // The typing surface reads the inventory: the row gap, the token's own
+    // start and a node caret on the cell are one place, so they type one
+    // formula. Before the migration the alias threw ("caret normalization
+    // failed") on the very pixel the station typed fine.
+    const from = (caret: Caret): string =>
+      JSON.stringify(envelopeOf(typeToken({ ...initSession(doc), caret }, { t: 'divide' } as never, { coalesce: false })).root);
+    const canonical = from(tk([0, 0], 0));
+    expect(from(rw([0], 0))).toBe(canonical);
+    expect(from(nd([0, 0]))).toBe(canonical);
   });
 });
 
@@ -556,5 +562,129 @@ describe('the spots the migration fixed', () => {
     const e = env(expr(num(5), glyph('+'), pow(null, num(2))));
     expect(seat(stations(e), sl([2], 'base'))).toBe('sl[2].base');
     expect(stations(e).stations.some((s) => s.paint === 'flank')).toBe(true);
+  });
+});
+
+// ——— The typing surface is the inventory ———
+//
+// The migration's acceptance property, asserted rather than described: a key
+// typed at a station leaves the caret on a place of the result, and every
+// spelling of one place types one formula. A reader that still derived its
+// station from the caret's SHAPE would fail both halves — the failure family
+// this arc exists to delete.
+
+describe('the typing surface reads the inventory', () => {
+  /** The corpus documents `fromJSON` accepts. The generator is total — the walk
+   *  runs on any tree — but a TYPED key goes through the contract gate, so the
+   *  typing properties run on storable states. (A paren span held as a cell is
+   *  the one tolerant shape: `fromJSON` refuses a nested expr cell.) */
+  const storable = (doc: Envelope): boolean => {
+    try {
+      fromJSON(doc);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const TYPING_CORPUS = CORPUS.filter(([, doc]) => storable(doc));
+
+  const KEYS: readonly (readonly [string, TypedToken])[] = [
+    ['7', { t: 'leaf', node: { type: 'num', value: 7 } }],
+    ['a', { t: 'leaf', node: { type: 'sym', name: 'a' } }],
+    ['.', { t: 'dot' }],
+    ['+', { t: 'operator', fn: 'add' }],
+    ['/', { t: 'divide' }],
+    ['^', { t: 'pow' }],
+    ['(', { t: 'groupOpen' }],
+    [')', { t: 'groupClose' }],
+    [',', { t: 'comma' }],
+    ['space', { t: 'space' }],
+    ['=', { t: 'assign' }],
+  ];
+
+  /** The carets that spell one place: the station's own, plus the spellings a
+   *  host or an old reader can hand in for the SAME place — the row gap on the
+   *  boundary it is, and a node caret on the cell it belongs to. A token's
+   *  interior offsets and an illegal split's two faces have no second spelling
+   *  (they are places of their own), so nothing is added there. */
+  const spellings = (station: Inventory['stations'][number]): Caret[] => {
+    const out: Caret[] = [station.caret];
+    if (station.bounds !== undefined && station.caret.kind === 'token' && station.caret.label === undefined) {
+      out.push({ kind: 'row', path: station.bounds.path, index: station.bounds.index });
+      // A node caret paints at its node's LEFT edge, so it spells the station
+      // only where the station IS the cell's start (a token's end has no node
+      // spelling: the `side` field is a whole-structure border, refused on a
+      // leaf by the contract).
+      if (station.caret.index === 0) out.push({ kind: 'node', path: [...station.bounds.path, station.bounds.index] });
+    }
+    return out.filter((caret, i, all) => all.findIndex((c) => JSON.stringify(c) === JSON.stringify(caret)) === i);
+  };
+
+  it('leaves the caret on a place of the result, for every key at every station', () => {
+    expect(TYPING_CORPUS.length).toBeGreaterThanOrEqual(CORPUS.length - 1);
+    for (const [name, doc] of TYPING_CORPUS) {
+      for (const station of stations(doc).stations) {
+        for (const [key, token] of KEYS) {
+          let next;
+          try {
+            next = typeToken({ ...initSession(doc), caret: station.caret }, token, { coalesce: false });
+          } catch (e) {
+            throw new Error(`${name}: ${show(station.caret)} + ${key} threw: ${(e as Error).message}`);
+          }
+          const env2 = envelopeOf(next);
+          const seat = stations(env2).stationOf(next.caret);
+          expect(seat, `${name}: ${show(station.caret)} + ${key} left the caret at ${show(next.caret)}, which addresses no place`).not.toBeNull();
+        }
+      }
+    }
+  });
+
+  it('types one formula from every spelling of one place', () => {
+    for (const [name, doc] of TYPING_CORPUS) {
+      const inv = stations(doc);
+      for (const station of inv.stations) {
+        const spine = spellings(station);
+        if (spine.length < 2) continue;
+        for (const [key, token] of KEYS) {
+          const answers = spine.map((caret) => {
+            const state = { ...initSession(doc), caret };
+            const out = typeToken(state, token, { coalesce: false });
+            // A rejected key hands the SAME state back (its caret keeps the
+            // caller's spelling), so only an accepted key's caret is compared.
+            return JSON.stringify({ root: envelopeOf(out).root, caret: out === state ? null : out.caret });
+          });
+          for (let i = 1; i < answers.length; i += 1) {
+            expect(answers[i], `${name}: ${show(spine[0])} + ${key} vs ${show(spine[i])}`).toBe(answers[0]);
+          }
+        }
+      }
+    }
+  });
+
+  it('joins a letter into the symbol beside a number, from either spelling', () => {
+    // The ruled reversal (N2): a same-type character joins the symbol, so `5|x`
+    // plus `a` is `5ax` whatever spells the seam — the row gap, or the left
+    // cell's own end (which is the station the walk rests on).
+    const doc = env(expr(num(5), sym('x')));
+    const letter: TypedToken = { t: 'leaf', node: { type: 'sym', name: 'a' } };
+    const from = (caret: Caret): unknown =>
+      envelopeOf(typeToken({ ...initSession(doc), caret }, letter, { coalesce: false })).root;
+    const want = env(expr(num(5), sym('ax'))).root;
+    expect(from({ kind: 'token', path: [0], index: 1 })).toEqual(want);
+    expect(from({ kind: 'row', path: [], index: 1 })).toEqual(want);
+    expect(from({ kind: 'node', path: [1] })).toEqual(want);
+  });
+
+  it('gives a token one edge a boundary for the ROW, and an illegal split two faces', () => {
+    // A boundary whose right cell is a glyph has ONE station: the left token's
+    // end, and that station is the row's (a structure key splices at the
+    // boundary, never inside the cell). An ILLEGAL split has two faces and
+    // neither is the row's.
+    const legal = stations(env(expr(sym('a'), glyph('+'), num(2))));
+    expect(seat(legal, tk([0], 1))).toBe('tk[0]@1');
+    expect(legal.stationOf(tk([0], 1))?.bounds).toEqual({ path: [], index: 1 });
+    const illegal = stations(env(expr(sym('x'), sym('y'))));
+    expect(illegal.stationOf(tk([0], 1))?.bounds).toBeUndefined();
+    expect(illegal.stationOf(tk([1], 0))?.bounds).toBeUndefined();
   });
 });

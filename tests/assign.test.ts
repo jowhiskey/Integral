@@ -134,21 +134,29 @@ describe('A1 — `=` inserts eagerly at the root expr, one op = one undo unit', 
 
   it('a lone structure at the root grabs whole: after-station `(a+b)/2|` → LHS the frac, □ RHS; left flank → □ LHS + the frac RHS', () => {
     const f = frac(expr(sym('a'), glyph('+'), sym('b')), expr(num(2)));
-    const after = typeToken(at(f, nodeC([])), EQ);
+    // A side-less node caret paints at the structure's LEFT edge, so it IS the
+    // left flank — the side has to be written for the after-station. `=` acts on
+    // the spot the caret paints on, whatever spelling it came in on.
+    const after = typeToken(at(f, nodeC([], 'right')), EQ);
     expectTree(after, asg(expr(f), null));
     expect(after.caret).toEqual({ kind: 'slot', path: [], slot: 'rhs' });
     const before = typeToken(at(f, nodeC([], 'left')), EQ);
     expectTree(before, asg(null, expr(f)));
     expect(before.caret).toEqual({ kind: 'node', path: ['rhs', 0], side: 'left' });
+    expect(envelopeOf(typeToken(at(f, nodeC([])), EQ)).root).toEqual(envelopeOf(before).root);
     expectLegal(after);
     expectLegal(before);
   });
 
-  it('a paren-wrapped root expr (the v2 group) grabs whole at its node caret: `(a+b)|` → LHS the paren span, □ RHS', () => {
+  it('a paren-wrapped root expr (the v2 group) grabs whole at its row end: `(a+b)|` → LHS the paren span, □ RHS', () => {
     const pe = expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'));
-    const next = typeToken(at(pe, nodeC([])), EQ);
+    // A row has no flank of its own: its two edges are its first/last cell's
+    // own places, so the after-station is the row end (a side-less node caret
+    // on the row is its LEFT edge — the row start — and puts the span in the RHS).
+    const next = typeToken(at(pe, row([], 5)), EQ);
     expectTree(next, asg(pe, null));
     expect(next.caret).toEqual({ kind: 'slot', path: [], slot: 'rhs' });
+    expectTree(typeToken(at(pe, nodeC([])), EQ), asg(null, pe));
     expectLegal(next);
   });
 

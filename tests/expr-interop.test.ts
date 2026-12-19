@@ -120,11 +120,16 @@ describe('chunk 5 — structure keys (/ ^) inside an expr', () => {
     expect(cellsOf(s1)).toEqual([frac(expr(num(1)), expr(num(23)))]);
     expect(s1.caret).toEqual(row([0, 'den'], 0));
   });
-  it('token left edge: □ left slot, the whole token in the right slot', () => {
+  it('a row start splices the empty template — the token stays where it stands', () => {
+    // At the first cell's own start there is no operand unit ENDING at the caret
+    // to grab, so `/` inserts the empty template at the boundary and nothing
+    // moves. The row-gap spelling of that boundary (`row([],0)`) is the same
+    // place and types the same formula — one spot, one answer.
     const s1 = typeToken(at(expr(num(123)), token([0], 0)), { t: 'divide' });
     legal(s1);
-    expect(cellsOf(s1)).toEqual([frac(null, expr(num(123)))]);
-    expect(s1.caret).toEqual(row([0, 'den'], 0));
+    expect(cellsOf(s1)).toEqual([frac(null, null), num(123)]);
+    expect(s1.caret).toEqual(slotc([0], 'num'));
+    expect(envelopeOf(typeToken(at(expr(num(123)), row([], 0)), { t: 'divide' })).root).toEqual(envelopeOf(s1).root);
   });
   it('pow grabs a paren span whole — ruling 8: the base is fully paren-wrapped', () => {
     const s1 = typeToken(at(expr(glyph('('), num(2), glyph('+'), num(3), glyph(')')), row([], 5)), { t: 'pow' });

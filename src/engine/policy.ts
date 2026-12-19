@@ -6,13 +6,15 @@
 // never here. One typed token = exactly one mechanical op = one log entry;
 // typing-run coalescing folds consecutive typed tokens into the open unit.
 //
-// Station model: every resolvable caret is one of four typing stations —
-// a VOID (operand-expected: empty root, empty fixed slot, null args cell —
-// also the natural-continue dive of a node caret on an incomplete container),
-// a TOKEN (a num/sym at a text offset; a node caret on a leaf reads as the
-// token's right edge), a SEAM (an args-row station, the one-station gap),
-// or an AFTER station (directly after a complete non-row node — a caret on a
-// complete group/fn/frac keeps typing against it as a whole).
+// Station model: every key reads the STATION the caret addresses
+// (`stations(env)`), never the caret's shape. Each place is one of four spots
+// — a VOID (operand-expected: empty root, empty fixed slot, null args cell),
+// a TOKEN (a num/sym/label at a text offset), a SEAM (a row's junction), or an
+// AFTER flank (against a structure as a whole) — plus `bounds`: the row
+// boundary a token edge spells. So every spelling of one place types one
+// formula, and a token whose edge IS a boundary types the ROW there (a digit
+// joins the number, a letter the symbol, a key the name cannot take lands in
+// the sibling cell at the cell's exit).
 //
 // Seam adjacency: a typed character lands directly before the
 // right-adjacent cell (the one-station gap around a glyph has no glyph
@@ -50,9 +52,8 @@ import {
   type SubLabel,
 } from './caret.js';
 import { EngineError } from './errors.js';
-import { atomicCellSeatOf, flushLeftSeatOf, legalSeamSeatOf } from './nav.js';
 import { reportNoop } from './noop.js';
-import { stations } from './stations.js';
+import { stations, type Spot, type Station as Place } from './stations.js';
 
 import {
   refPosition,
@@ -66,11 +67,10 @@ import {
   withRefSet,
 } from './internal.js';
 
-import { edgeStation, entryStation, exitStation, isBareHead } from './nav.js';
+import { edgeStation, entryStation, exitStation } from './nav.js';
 import {
   applyOp,
   envelopeOf,
-  firstEmpty,
   type EditingState,
   type Op,
   type PlaceOp,
@@ -238,70 +238,103 @@ const stationText = (station: TokenStation): string =>
 const juxtaposeSide = (offset: number, len: number): 'before' | 'after' | 'split' =>
   offset === 0 ? 'before' : offset === len ? 'after' : 'split';
 
-function stationOf(env: Envelope, caret: Caret): Station {
-  switch (caret.kind) {
-    case 'empty':
-      return { kind: 'void', ref: { at: 'root' }, path: [] };
-    case 'slot':
-      return { kind: 'void', ref: { at: 'slot', path: caret.path, slot: caret.slot }, path: caret.path };
-    case 'row': {
-      const row = nodeAt(env, caret.path) as NodeJson;
-      const args = rowArgs(row);
-      if (caret.index < args.length && args[caret.index] === null) {
-        return { kind: 'void', ref: { at: 'cell', path: caret.path, index: caret.index }, path: caret.path };
-      }
-      return { kind: 'seam', row, path: caret.path, index: caret.index, args };
-    }
-    case 'node': {
-      const node = nodeAt(env, caret.path) as NodeJson;
-      if (caret.side !== undefined) {
-        // The flank is a typing station against the structure AS A WHOLE —
-        // a typed token wraps directly adjacent (before/after per the
-        // side); the void natural-continue never applies through a flank
-        // (the side field wins).
-        return {
-          kind: 'after',
-          node,
-          ref: refOfPath(caret.path),
-          path: caret.path,
-          before: caret.side === 'left',
-        };
-      }
-      if (isTokenNode(node)) {
-        return { kind: 'tok', node, ref: refOfPath(caret.path), path: caret.path, offset: tokenText(node).length };
-      }
-      const empty = firstEmpty(node);
-      if (empty !== null) {
-        // Natural continue: typing at a container with a pending
-        // slot/cell continues inside it.
-        return 'slot' in empty
-          ? { kind: 'void', ref: { at: 'slot', path: caret.path, slot: empty.slot }, path: caret.path }
-          : { kind: 'void', ref: { at: 'cell', path: caret.path, index: empty.index }, path: caret.path };
-      }
-      if (node.type === 'fn' || node.type === 'expr') {
-        // A bare head owns no interior station (T5), so a node caret on it reads
-        // as its after-call edge — never as a seam INSIDE its empty args row,
-        // which would build the open-call-with-arguments shape the contract
-        // refuses (a swallowed key instead of an insertion).
-        if (isBareHead(node)) {
-          return { kind: 'after', node, ref: refOfPath(caret.path), path: caret.path, before: false };
-        }
-        // An expr's cells are never null, so a node caret on the expr itself
-        // always reads as the row's END seam.
-        return { kind: 'seam', row: node, path: caret.path, index: rowArgs(node).length, args: rowArgs(node) };
-      }
-      return { kind: 'after', node, ref: refOfPath(caret.path), path: caret.path };
-    }
-    case 'token':
+/** The typing station a SPOT is, with the nodes the handlers read attached.
+ *  This is the whole of the policy's station reading: the inventory says which
+ *  kind the place is, the tree supplies the node the key edits. Nothing here
+ *  re-derives a station from the caret's shape. */
+function stationFromSpot(env: Envelope, spot: Spot): Station {
+  switch (spot.kind) {
+    case 'void':
+      return { kind: 'void', ref: spot.ref, path: pathOfRef(spot.ref) };
+    case 'tok':
       return {
         kind: 'tok',
-        node: nodeAt(env, caret.path) as NodeJson,
-        ref: refOfPath(caret.path),
-        path: caret.path,
-        offset: caret.index,
-        ...(caret.label !== undefined ? { label: caret.label } : {}),
+        node: nodeAt(env, spot.path) as NodeJson,
+        ref: refOfPath(spot.path),
+        path: spot.path,
+        offset: spot.offset,
+        ...(spot.label === undefined ? {} : { label: spot.label }),
+      };
+    case 'seam': {
+      const row = nodeAt(env, spot.path) as NodeJson;
+      return { kind: 'seam', row, path: spot.path, index: spot.index, args: rowArgs(row) };
+    }
+    case 'after':
+      return {
+        kind: 'after',
+        node: nodeAt(env, spot.path) as NodeJson,
+        ref: refOfPath(spot.path),
+        path: spot.path,
+        before: spot.before,
       };
   }
+}
+
+/** The row gap a seam station types at. */
+const seamStation = (row: NodeJson, path: Path, index: number): SeamStation => ({
+  kind: 'seam',
+  row,
+  path,
+  index,
+  args: rowArgs(row),
+});
+
+/** The row boundary a station's typing acts on, when the station is that
+ *  boundary's own one station: the gap itself (a `seam` spot), or the token
+ *  edge that spells it (a legal seam's left cell end, a structure's content
+ *  start — `bounds`). Null for a flank (typing there acts against the
+ *  structure as a whole) and for a void.
+ *
+ *  A structure's content start is a boundary for the ROW: a cell-adding key
+ *  there must splice beside the structure, never inside a sealed slot. A legal
+ *  seam's one station is a boundary for the same reason — drifting into the
+ *  token edge it is spelled as would make one spot type two formulas. */
+function boundaryOf(seat: Place): { readonly path: Path; readonly index: number } | null {
+  if (seat.spot.kind === 'seam') return { path: seat.spot.path, index: seat.spot.index };
+  if (seat.spot.kind === 'tok' && seat.bounds !== undefined) return seat.bounds;
+  return null;
+}
+
+/** True iff the token place is a SEALED slot's content: a power's bare base or
+ *  a subscript's label strings. One operand unit as a token, no second cell. */
+function isSealedToken(env: Envelope, spot: Spot & { readonly kind: 'tok' }): boolean {
+  const ref = refOfPath(spot.path);
+  if (spot.label !== undefined) return ref.at === 'cell';
+  return ref.at === 'slot' && ref.slot === 'base' && nodeAt(env, ref.path)?.type === 'pow';
+}
+
+/** Whether a text key EDITS the sealed token in place — the flat row's cell
+ *  interior rules, which are the only ones a name accepts: letters and digits
+ *  of a symbol name (never a leading digit), the digits and the single dot of a
+ *  number, whatever a label's shape allows. False means the key has no home
+ *  inside the slot — it belongs to the cell's exit, never to a silent no-op. */
+function nameEdit(
+  station: TokenStation,
+  token: TypedToken,
+): boolean {
+  const text = stationText(station);
+  const offset = station.offset;
+  if (token.t === 'dot') return station.node.type === 'num' && !text.includes('.');
+  if (token.t !== 'leaf') return false;
+  const typed = token.node.type === 'sym'
+    ? token.node.name
+    : token.node.type === 'num'
+      ? String(token.node.value)
+      : null;
+  if (typed === null) return false;
+  if (station.label !== undefined) return subLabelShapeOk(station.label, text.slice(0, offset) + typed + text.slice(offset));
+  if (station.node.type === 'num') return /^[\d.]*$/.test(typed) && !(typed.includes('.') && text.includes('.'));
+  if (station.node.type === 'sym') return offset > 0 || !/^\d/.test(typed);
+  return false;
+}
+
+/** The row gap AFTER the row cell a sealed token belongs to — where a
+ *  cell-adding key at the token acts (the cell's own exit), or null when the
+ *  cell is not a row cell (a lone structure at the root or in a slot). */
+function sealedCellExit(spot: Spot & { readonly kind: 'tok' }): Caret | null {
+  const ref = refOfPath(spot.path);
+  const cell = ref.at === 'slot' ? refOfPath(ref.path) : ref;
+  return cell.at === 'cell' ? { kind: 'row', path: cell.path, index: cell.index + 1 } : null;
 }
 
 // ——— Fn fence pairing: the paren-highlight matcher for fn containers ———
@@ -493,7 +526,13 @@ export function exprSeamIndices(env: Envelope, exprPath: Path): readonly number[
 interface Ctx {
   readonly env: Envelope;
   readonly state: EditingState;
+  /** The ONE spelling of the place the state's caret addresses. */
   readonly caret: Caret;
+  /** The typing station that place is — read once per key, so no handler
+   *  re-derives it (or rebuilds the inventory) from the caret's shape. */
+  readonly spot: Spot;
+  /** The row boundary the place IS, when it is one (`boundaryOf`). */
+  readonly bounds: { readonly path: Path; readonly index: number } | null;
   readonly flagged: boolean;
   /** The controller asked for typing-run coalescing (the last action was
    *  typing and this token is typing-class). Structural emissions (the
@@ -717,10 +756,17 @@ function nonExprLeaf(ctx: Ctx, station: Station, tok: NodeJson, text: string): E
     case 'tok': {
       const { node, ref, offset } = station;
       const label = stationText(station);
-      if (node.type === 'sym' && tok.type === 'sym' && !ctx.flagged) {
-        return place(ctx, symFromText(label.slice(0, offset) + text + label.slice(offset)), replacePosOfRef(ref), {
-          kind: 'token', path: station.path, index: offset + text.length,
-        });
+      // A symbol NAME takes letters and digits alike (the flat row's digit-glue
+      // rule); a name can never lead with a digit, so the contract gate refuses
+      // that one and the key stays the defined no-op.
+      if (node.type === 'sym' && (tok.type === 'sym' || tok.type === 'num') && !ctx.flagged) {
+        const name = label.slice(0, offset) + text + label.slice(offset);
+        const grown = legalTypedSym(ctx.state, name) ? symFromText(name) : null;
+        if (grown !== null) {
+          return place(ctx, grown, replacePosOfRef(ref), {
+            kind: 'token', path: station.path, index: offset + text.length,
+          });
+        }
       }
       if (node.type === 'num' && tok.type === 'num' && !ctx.flagged) {
         const next = numFromText(label.slice(0, offset) + text + label.slice(offset));
@@ -911,7 +957,7 @@ function afterCall(env: Envelope, fnPath: Path): Caret {
 function closeFence(ctx: Ctx): EditingState | null {
   // A `(` glyph standing open in the caret's OWN row takes the `)` first: the
   // typed paren pairs with the glyph, whatever call surrounds it.
-  if (openGlyphLeft(ctx.env, ctx.caret)) return null;
+  if (openGlyphLeft(ctx)) return null;
   // A bare head standing as a direct cell of the caret's own args row is the
   // innermost open fence there, and its single station is that row's gap after
   // it — the one the caret occupies. A `)` typed on it closes the call on an
@@ -929,7 +975,7 @@ function closeFence(ctx: Ctx): EditingState | null {
   const rowPath = exprRowAt(ctx.env, ctx.caret);
   if (rowPath !== null) {
     const cells = rowArgs(nodeAt(ctx.env, rowPath) as NodeJson);
-    const fence = exprSeamOfStation(stationOf(ctx.env, ctx.caret), rowPath, cells.length);
+    const fence = exprSeamOfStation(stationFromSpot(ctx.env, ctx.spot), rowPath, cells.length);
     if (fence !== null) {
       for (let i = fence - 1; i >= 0; i -= 1) {
         const cell = cells[i];
@@ -953,6 +999,31 @@ function closeFence(ctx: Ctx): EditingState | null {
   return null;
 }
 
+/** The flat row the caret types into one step below a call, with the seam index
+ *  in it: the expr arg the caret's place belongs to. A fn-row boundary
+ *  delegates into the adjacent argument (left at the row end, right at its
+ *  start) — the same delegation the non-expr surface uses, so a `)` typed on a
+ *  bare head's seam fences inside the call whichever cell spells the spot. */
+function flatSeamAt(ctx: Ctx): { readonly exprPath: Path; readonly seam: number } | null {
+  const exprPath = exprRowAt(ctx.env, ctx.caret);
+  if (exprPath !== null) {
+    const seam = exprSeamOfStation(
+      stationFromSpot(ctx.env, ctx.spot),
+      exprPath,
+      rowArgs(nodeAt(ctx.env, exprPath) as NodeJson).length,
+    );
+    return seam === null ? null : { exprPath, seam };
+  }
+  if (ctx.spot.kind === 'seam') {
+    const station = stationFromSpot(ctx.env, ctx.spot);
+    if (station.kind === 'seam') {
+      const target = fnSeamExprTarget(station);
+      if (target !== null) return { exprPath: target.exprPath, seam: target.index };
+    }
+  }
+  return null;
+}
+
 /** The `)` typed on an authored head's single station: a `close:false` head
  *  sitting as a direct cell of the caret's own args row — the shape the `(`
  *  press mints outside expr rows (T10). Arguments right of the head stay
@@ -960,15 +1031,18 @@ function closeFence(ctx: Ctx): EditingState | null {
  *  stands directly after the completed call. Null when no bare head stands
  *  left of the caret in its own row. */
 function closeAuthoredHead(ctx: Ctx): EditingState | null {
-  if (ctx.caret.kind !== 'row') return null;
-  const owner = nodeAt(ctx.env, ctx.caret.path);
+  // The boundary the caret is on, whatever spells it: a bare head owns no
+  // station of its own, so its single seam is the boundary in front of the next
+  // cell as often as not (T5).
+  const bounds = ctx.bounds;
+  if (bounds === null) return null;
+  const owner = nodeAt(ctx.env, bounds.path);
   if (owner === null || owner.type !== 'fn') return null;
   const args = rowArgs(owner);
-  const at = ctx.caret.index - 1;
-  const head = args[at];
+  const head = bounds.index > 0 ? args[bounds.index - 1] : undefined;
   if (head === null || head === undefined || head.type !== 'fn' || containerClosed(head)) return null;
   if (rowArgs(head).length !== 0) return null; // a bare head only: an unclosed call owns no arguments
-  return closeCallAt(ctx, [...ctx.caret.path, at]);
+  return closeCallAt(ctx, [...bounds.path, bounds.index - 1]);
 }
 
 /** Re-fence a call that is ALREADY closed at the caret (T5): the argument
@@ -989,10 +1063,9 @@ function refenceClosedCall(ctx: Ctx, call: Ancestor): EditingState | null {
   // nothing to spill into — the `)` closes nothing new and only the caret leaves.
   const owner = nodeAt(ctx.env, ref.path);
   if (owner === null || owner.type !== 'expr') return null;
-  const rowPath = exprRowAt(ctx.env, ctx.caret);
-  if (rowPath === null) return null;
-  const seam = exprSeamOfStation(stationOf(ctx.env, ctx.caret), rowPath, rowArgs(nodeAt(ctx.env, rowPath) as NodeJson).length);
-  if (seam === null) return null;
+  const flat = flatSeamAt(ctx);
+  if (flat === null) return null;
+  const { exprPath: rowPath, seam } = flat;
   const args = rowArgs(call.node as NodeJson);
   // The split sits in the argument the caret's row belongs to, cut at the
   // caret's seam inside it. The row can only be an ARGUMENT's cells (one step
@@ -1042,11 +1115,11 @@ const insideCall = (caret: Caret, fnPath: Path): boolean =>
 
 /** True when an open `(` glyph cell of the caret's own row stands unmatched to
  *  its left — a `)` typed there belongs to that glyph, not to a call. */
-function openGlyphLeft(env: Envelope, caret: Caret): boolean {
-  const rowPath = exprRowAt(env, caret);
+function openGlyphLeft(ctx: Ctx): boolean {
+  const rowPath = exprRowAt(ctx.env, ctx.caret);
   if (rowPath === null) return false;
-  const cells = rowArgs(nodeAt(env, rowPath) as NodeJson);
-  const seam = exprSeamOfStation(stationOf(env, caret), rowPath, cells.length);
+  const cells = rowArgs(nodeAt(ctx.env, rowPath) as NodeJson);
+  const seam = exprSeamOfStation(stationFromSpot(ctx.env, ctx.spot), rowPath, cells.length);
   if (seam === null) return false;
   let depth = 0;
   for (let i = 0; i < seam; i += 1) {
@@ -1190,7 +1263,15 @@ function nonExprAssign(ctx: Ctx, station: Station): EditingState {
 
 /** The insertion guard typeToken uses: an unresolvable caret is a typed
  *  rejection, never a silent wrong placement. */
-function resolvableStationOf(state: EditingState): { ctx: Ctx; station: Station } {
+/** The dispatch context of one keyboard read. `caret` is the ONE spelling of
+ *  the place the state's caret addresses (`stations(env)`), so every handler
+ *  works on the station and a host's alias types the same formula as the
+ *  walk's own spelling. A caret that resolves structurally but addresses no
+ *  place is a refused read — never a silent wrong placement. */
+function typingCtx(
+  state: EditingState,
+  opts: { readonly coalesce?: boolean } = {},
+): { readonly ctx: Ctx; readonly spot: Spot } {
   const env = envelopeOf(state);
   if (!caretResolvesIn(env, state.caret)) {
     throw new EngineError(
@@ -1198,11 +1279,47 @@ function resolvableStationOf(state: EditingState): { ctx: Ctx; station: Station 
       `caret does not resolve in this envelope (${JSON.stringify(state.caret)})`,
     );
   }
-  return {
-    ctx: { env, state, caret: state.caret, flagged: state.caret.boundary === true, coalesce: false },
-    station: stationOf(env, state.caret),
+  const seat = stations(env).stationOf(state.caret);
+  if (seat === null) {
+    throw new EngineError(
+      'not-a-typing-point',
+      `caret addresses no place in this envelope (${JSON.stringify(state.caret)})`,
+    );
+  }
+  const flagged = state.caret.boundary === true;
+  const ctx: Ctx = {
+    env,
+    state,
+    caret: flagged ? ({ ...seat.caret, boundary: true } as Caret) : seat.caret,
+    spot: seat.spot,
+    bounds: boundaryOf(seat),
+    flagged,
+    coalesce: opts.coalesce === true,
   };
+  return { ctx, spot: seat.spot };
 }
+
+/** The station a programmatic insertion starts from: the same context every
+ *  typed key reads (`typingCtx`), with the caret's own station attached. */
+function resolvableStationOf(state: EditingState): { ctx: Ctx; station: Station } {
+  const { ctx, spot } = typingCtx(state);
+  return { ctx, station: stationFromSpot(ctx.env, spot) };
+}
+
+/** The same, for an insertion that acts on the ROW: a structure key or `_` at
+ *  a boundary splices/grasp around the boundary, exactly like a typed key, so
+ *  the station is the boundary rather than the token edge that spells it. */
+function resolvableRowStationOf(state: EditingState): { ctx: Ctx; station: Station } {
+  const { ctx, spot } = typingCtx(state);
+  const bounds = ctx.bounds;
+  if (bounds !== null) {
+    const row = nodeAt(ctx.env, bounds.path);
+    if (row !== null && row.type === 'expr') return { ctx, station: seamStation(row, bounds.path, bounds.index) };
+  }
+  return { ctx, station: stationFromSpot(ctx.env, spot) };
+}
+
+
 
 /** Shift a caret that pointed at/into the grabbed subtree one level down:
  *  after the grab the content sits under the fresh radicand slot of the
@@ -1243,7 +1360,7 @@ export function insertRoot(state: EditingState, opts: { readonly mroot?: boolean
       ? { type: 'root', radicand, index: null, mroot: true }
       : { type: 'root', radicand }) as NodeJson;
   const emptyInto = (rootPath: Path): Caret => ({ kind: 'slot', path: rootPath, slot: 'radicand' });
-  const { ctx, station } = resolvableStationOf(state);
+  const { ctx, station } = resolvableRowStationOf(state);
   const exprPath = exprRowAt(ctx.env, state.caret);
   if (exprPath !== null) return insertRootInExpr(ctx, exprPath, station, rootOf);
   switch (station.kind) {
@@ -1303,7 +1420,7 @@ export function insertRoot(state: EditingState, opts: { readonly mroot?: boolean
  *  anywhere else the empty template juxtaposes as an expr-wrapped cell. */
 export function insertSubscript(state: EditingState): EditingState {
   const empty = subJson('', '');
-  const { ctx, station } = resolvableStationOf(state);
+  const { ctx, station } = resolvableRowStationOf(state);
   const exprPath = exprRowAt(ctx.env, state.caret);
   if (exprPath !== null) return insertSubscriptInExpr(ctx, exprPath, station);
   const baseCaret = (path: Path): Caret => ({ kind: 'token', path, index: 0, label: 'base' });
@@ -2176,9 +2293,12 @@ function exprGlyphKey(ctx: Ctx, exprPath: Path, station: Station, glyph: ExprGly
  *  force-a-fresh-cell channel. A row edge has nothing to cut and nothing to
  *  force: the defined no-op. Units and subs are atomic cells, never cut. */
 function exprSpaceKey(ctx: Ctx, exprPath: Path, station: Station): EditingState {
-  if (station.kind === 'seam') {
-    return station.index === 0 || station.index >= station.args.length ? ctx.state : armed(ctx);
-  }
+  const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
+  // The ROW edge has nothing to cut and nothing to force: the defined no-op,
+  // whatever spells the spot (the cell's own start/end included).
+  const seam = exprSeamOfStation(station, exprPath, cells.length);
+  if (seam === 0 || seam === cells.length) return ctx.state;
+  if (station.kind === 'seam') return armed(ctx);
   if (station.kind !== 'tok' || station.ref.at !== 'cell') return ctx.state;
   const { node, ref, offset } = station;
   const text = stationText(station);
@@ -2186,7 +2306,6 @@ function exprSpaceKey(ctx: Ctx, exprPath: Path, station: Station): EditingState 
   if (node.type === 'unit' || node.type === 'sub') return armed(ctx);
   const split = tokenSplitAt(node, text, offset, exprTokenHalf);
   if (split === null) return armed(ctx);
-  const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
   const newCells = [...cells.slice(0, ref.index), split.left, split.right, ...cells.slice(ref.index + 1)];
   return replaceExprCells(ctx, exprPath, newCells, {
     kind: 'token',
@@ -2248,7 +2367,9 @@ export function birthsImplicitPair(state: EditingState, token: TypedToken): bool
   if (token.t !== 'leaf') return false;
   const env = envelopeOf(state);
   if (!caretResolvesIn(env, state.caret)) return false;
-  const station = stationOf(env, state.caret);
+  const seat = stations(env).stationOf(state.caret);
+  if (seat === null || seat.spot.kind !== 'tok') return false;
+  const station = stationFromSpot(env, seat.spot);
   if (station.kind !== 'tok') return false;
   const offset = station.offset;
   const len = stationText(station).length;
@@ -2280,57 +2401,6 @@ function addsCell(token: TypedToken): boolean {
   }
 }
 
-/** A SEALED slot holds ONE operand unit as a bare token: a power's base, and a
- *  sub's two label strings. A second cell has no home in there (a base would
- *  need a fence first, a label is text), so a cell-adding key at a token inside
- *  one acts at the CELL's own exit — the row gap after the structure — exactly
- *  as the retired content start acts at the boundary in front of it. The slot's
- *  interior is text; it is never a splice target. */
-function sealedSlotExit(env: Envelope, caret: Caret, token: TypedToken): Caret | null {
-  if (caret.kind !== 'token' || !addsCell(token)) return null;
-  // The RETIRED content start belongs to the row boundary in front of the
-  // cell (its spot on the cell's own left edge); only a caret the walk can
-  // actually rest on inside the slot reaches the exit behind it.
-  if (flushLeftSeatOf(env, caret) !== null) return null;
-  const ref = refOfPath(caret.path);
-  const sealed =
-    caret.label !== undefined
-      ? ref.at === 'cell'
-      : ref.at === 'slot' && ref.slot === 'base' && nodeAt(env, ref.path)?.type === 'pow';
-  if (!sealed) return null;
-  const cell = ref.at === 'slot' ? refOfPath(ref.path) : ref;
-  return cell.at === 'cell' ? { kind: 'row', path: cell.path, index: cell.index + 1 } : null;
-}
-
-/**
- * A same-type character typed into a SEALED token — a power's bare base, a
- * sub's label strings. The key belongs to the NAME, not to the row that holds
- * the cell: `5+x²` + `a` → `5+ax²`, exactly the answer the base's inner offsets
- * give (`x|²` + `a` → `xa²`) and the answer every context without a flat row
- * gives (a call argument, a fixed slot, the root). Every other key stays the
- * row's.
- *
- * The place has several spellings — the token's own offset 0, the row boundary
- * in front of the cell, a node caret on it — so the reading runs on the
- * station's own caret: `resolveMove` rests on the canonical one, and a host
- * that seeds another gets the same formula.
- *
- * A DIGIT is not one of these characters: a digit in front of a number reads as
- * a new factor (`7·5²`), never as the number growing.
- */
-function sealedTokenJoin(ctx: Ctx, caret: Caret, token: TypedToken): EditingState | null {
-  if (ctx.flagged || token.t !== 'leaf' || token.node.type !== 'sym') return null;
-  const canonical = stations(ctx.env).stationOf(caret)?.caret ?? caret;
-  const station = stationOf(ctx.env, canonical);
-  if (station.kind !== 'tok') return null;
-  const ref = station.ref;
-  const sealed =
-    station.label !== undefined
-      ? ref.at === 'cell'
-      : ref.at === 'slot' && ref.slot === 'base' && nodeAt(ctx.env, ref.path)?.type === 'pow';
-  return sealed ? nonExprLeaf(ctx, station, token.node, token.node.name) : null;
-}
-
 /** Type one token into the session. Pure: returns the next state. Rejected
  *  keys are silent no-ops (the standing rejection pattern): the same state
  *  object comes back, nothing is logged. Throws EngineError only on an
@@ -2339,16 +2409,23 @@ function sealedTokenJoin(ctx: Ctx, caret: Caret, token: TypedToken): EditingStat
  *  typing), the emitted op extends the open undo unit instead of starting a
  *  new one — except at the structural emission sites (the function
  *  conversion), which always split the run (the `(`-press + conversion is one
- *  unit of its own). */
+ *  unit of its own).
+ *
+ *  The reading runs on the STATION the caret addresses, never on the caret's
+ *  own shape: `stations(env)` says which place it is, and every spelling of
+ *  that place (a row gap, the token edge it is spelled as, a node caret on the
+ *  cell, a host's seeded state) types the same formula. So the four spot kinds
+ *  are the whole dispatch:
+ *  - a TOKEN: the key edits that token's text — except at a token whose edge
+ *    IS a row boundary, where the key acts on the row (a legal seam's one
+ *    station, a sealed structure's content start);
+ *  - a SEAM: the key acts at the row gap (glue left, glue right, splice);
+ *  - an AFTER flank: the key pairs against the structure as a whole;
+ *  - a VOID: the key fills the empty cell/slot.
+ */
 export function typeToken(state: EditingState, token: TypedToken, opts: { readonly coalesce?: boolean } = {}): EditingState {
-  const env = envelopeOf(state);
-  if (!caretResolvesIn(env, state.caret)) {
-    throw new EngineError(
-      'not-a-typing-point',
-      `caret does not resolve in this envelope (${JSON.stringify(state.caret)})`,
-    );
-  }
-  const ctx: Ctx = { env, state, caret: state.caret, flagged: state.caret.boundary === true, coalesce: opts.coalesce === true };
+  const { ctx, spot } = typingCtx(state, opts);
+  const seat = stations(ctx.env).stationOf(state.caret) as Place;
   // A `)` with a call open to the caret's left completes THAT call and fences
   // in the content standing between — ahead of every station reading, so the
   // fence never becomes a flat `)` glyph and never fills a □ argument.
@@ -2356,54 +2433,64 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
     const fenced = closeFence(ctx);
     if (fenced !== null) return fenced;
   }
-  // A sealed slot's bare token takes no cell: the key acts at the cell's exit.
-  const sealed = sealedSlotExit(env, state.caret, token);
-  if (sealed !== null) return typeToken({ ...state, caret: sealed }, token, opts);
-  // An ATOMIC cell (a unit label) has no in-token station either: a caret fed
-  // into its text types at the row edge it is nearest to, never inside the
-  // label — the label only changes by an explicit conversion.
-  const atomic = atomicCellSeatOf(env, state.caret);
-  if (atomic !== null) return typeToken({ ...state, caret: atomic }, token, opts);
-  const station0 = stationOf(env, state.caret);
-  // A letter inside a sealed token grows the name there, whatever spelling the
-  // caret came in on — one rule for the row boundary in front of a power's base
-  // and for the base's own offsets.
-  const joined = sealedTokenJoin(ctx, state.caret, token);
-  if (joined !== null) return joined;
-  // A flush structure's content start is ONE place with two spellings (its
-  // token's offset 0 and the row boundary in front of the cell). Every key that
-  // is not a letter acts on the ROW there, so a glyph or a fraction can never
-  // splice inside a power's base without a fence.
-  const flush = flushLeftSeatOf(env, state.caret);
-  const exprPath = flush !== null ? flush.path : exprRowAt(env, state.caret);
-  if (exprPath !== null) {
-    // A legal seam's single station types as the ROW GAP it paints on, never
-    // inside the cell it happens to sit in: a digit joins the number on the
-    // left, a letter the symbol on either flank, an operator splices a glyph
-    // cell between the two cells.
-    const seam = flush ?? legalSeamSeatOf(env, state.caret);
-    if (seam === null) return exprTypeToken(ctx, exprPath, station0, token);
-    const row = nodeAt(env, seam.path) as NodeJson;
-    return exprTypeToken(
-      ctx,
-      seam.path,
-      { kind: 'seam', row, path: seam.path, index: seam.index, args: rowArgs(row) },
-      token,
-    );
+  const station0 = stationFromSpot(ctx.env, spot);
+  // A SEALED slot (a power's bare base, a subscript's label strings) holds one
+  // operand as a token: a text key belongs to the NAME — `5+x²` + `a` →
+  // `5+ax²`, the base's own inner offsets included. A key the name cannot take
+  // (a letter into a NUMBER base, a dot into a symbol) is not a dead key: it
+  // acts at the CELL's own exit, the sibling cell the ruling puts outside the
+  // power. Only a spot that is NOT the row boundary does that — at a boundary
+  // the row's own reading decides, and `space` always stays where it stands
+  // (it arms the flag in place, T3).
+  if (spot.kind === 'tok' && isSealedToken(ctx.env, spot) && station0.kind === 'tok' && token.t !== 'space') {
+    const atBoundary = seat.bounds !== undefined;
+    // At the ROW boundary only a same-type LETTER joins the name (the ruled
+    // reversal); every other key is the row's — a digit in front of a number
+    // reads as a new factor (`7·5²`), never as the number growing.
+    const edit = atBoundary
+      ? !ctx.flagged && token.t === 'leaf' && token.node.type === 'sym' &&
+        (station0.node.type === 'sym' || station0.label !== undefined)
+      : !ctx.flagged && nameEdit(station0, token);
+    if (edit) {
+      if (token.t === 'dot') return nonExprDot(ctx, station0);
+      if (token.t === 'leaf') {
+        if (token.node.type === 'num') return nonExprLeaf(ctx, station0, token.node, String(token.node.value));
+        if (token.node.type === 'sym') return nonExprLeaf(ctx, station0, token.node, token.node.name);
+      }
+    }
+    if (!atBoundary && (addsCell(token) || token.t === 'leaf' || token.t === 'dot')) {
+      const exit = sealedCellExit(spot);
+      if (exit !== null) return typeToken({ ...state, caret: exit }, token, opts);
+    }
   }
+  // The row boundary this place IS: typing acts on the ROW there — a digit
+  // joins the number on the left, a letter the symbol on either flank, an
+  // operator splices a glyph cell between the two cells, a structure key grabs
+  // the operand unit ending at the boundary.
+  const bounds = ctx.bounds;
+  if (bounds !== null) {
+    const row = nodeAt(ctx.env, bounds.path);
+    if (row !== null && row.type === 'expr') {
+      return exprTypeToken(ctx, bounds.path, seamStation(row, bounds.path, bounds.index), token);
+    }
+  }
+  // A flat row holds the caret: a token's interior offset, a flank on a cell of
+  // it, a pending cell. The station is what the handlers read.
+  const exprPath = exprRowAt(ctx.env, seat.caret);
+  if (exprPath !== null) return exprTypeToken(ctx, exprPath, station0, token);
   // An empty position holds flat content as ONE expr (root = expr | assign |
   // null, slots hold exprs) — the root, any structure slot, fn arg cells,
   // anything inside an expr subtree. Leaves, the dot, and glyph tokens wrap;
   // structure keys / assign / comma / space fall through to the non-expr
   // handlers below.
-  if (station0.kind === 'void') {
+  if (spot.kind === 'void') {
     const wrapped = voidExprCell(token);
     if (wrapped !== null) {
-      const hostPath = pathOfRef(station0.ref);
+      const hostPath = pathOfRef(spot.ref);
       const to: Caret = wrapped.cell.type === 'glyph'
         ? { kind: 'row', path: hostPath, index: 1 }
         : tokenEndCaret([...hostPath, 0], wrapped.cell);
-      return place(ctx, wrapped.expr, posOf(station0.ref), to);
+      return place(ctx, wrapped.expr, posOf(spot.ref), to);
     }
   }
   switch (token.t) {
