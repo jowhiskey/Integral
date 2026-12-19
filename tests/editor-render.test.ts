@@ -138,8 +138,10 @@ describe('editor renderer: per-type pinned structure', () => {
     const legalGap = legal.math.querySelector('.integral-gap')!;
     expect(legalGap.getAttribute('width')).toBe('0.1667em');
     expect(legalGap.getAttribute('style')).toBeNull();
-    expect(legalGap.getAttribute('height')).toBeNull();
-    expect(legal.seamGaps.get(legalGap)).toEqual({ path: [], index: 1, oneStation: true });
+    // a digit's own box: the pointer hits the gap itself, the row does not grow
+    expect(legalGap.getAttribute('height')).toBe('0.65em');
+    expect(legalGap.getAttribute('depth')).toBeNull();
+    expect(legal.seamGaps.get(legalGap)).toEqual({ path: [], index: 1, seat: 'pair' });
     expect(legal.gapBySeam.get(`${pathKey([])}/1`)).toBe(legalGap);
     // OA-seam-family (2) seam: the classed mspace renders between the two
     // numbers — VISIBLY WIDE + RED (inline style), mirroring the string
@@ -154,7 +156,7 @@ describe('editor renderer: per-type pinned structure', () => {
     expect(seamEl.getAttribute('height')).toBe('0.75em');
     expect(seamEl.getAttribute('depth')).toBe('0.2em');
     expect(seamEl.getAttribute('style')).toBe('background:#c62828');
-    expect(seam.seamGaps.get(seamEl)).toEqual({ path: [], index: 1, oneStation: false });
+    expect(seam.seamGaps.get(seamEl)).toEqual({ path: [], index: 1, seat: 'flanks' });
     expect(seam.gapBySeam.get(`${pathKey([])}/1`)).toBe(seamEl);
     // Dangling parens: an open row stands open; a close glyph cell is a fenced
     // mo carrying its own uid AND a fence-map entry (cell path, side close).
@@ -170,8 +172,8 @@ describe('editor renderer: per-type pinned structure', () => {
     expect(bare.math.querySelectorAll('.integral-seam').length).toBe(1);
     const edge = bare.math.querySelector('.integral-seam')!;
     expect(edge.getAttribute('style')).toBe('background:#c62828');
-    // the call's open-edge marker is the after-call station: ONE station
-    expect(bare.seamGaps.get(edge)).toEqual({ path: [], index: 1, oneStation: true });
+    // the call's open-edge marker seats its own after-call station
+    expect(bare.seamGaps.get(edge)).toEqual({ path: [], index: 1, seat: 'open-edge' });
     expect(built('fnNoClose').fencesMissingClose.get(pathKey([0]))!.localName).toBe('mrow');
     const dc = built('danglingClose');
     expect(shape(dc.math)).toBe('<math><mrow><mi>#x</mi><mo>#+</mo><mo>#)</mo></mrow></math>');

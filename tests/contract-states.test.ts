@@ -40,7 +40,7 @@ import { stubRects } from './editor-support.js';
 const SEAM =
   '<mspace class="integral-seam" width="0.5em" height="0.75em" depth="0.2em" style="background:#c62828"/>';
 /** The legal-gap carrier at an ALLOWED adjacency: thin, unpainted, no box. */
-const GAP = '<mspace class="integral-gap" width="0.1667em"/>';
+const GAP = '<mspace class="integral-gap" width="0.1667em" height="0.65em"/>';
 
 const num = (value: number): NodeJson => ({ type: 'num', value });
 const sym = (name: string): NodeJson => ({ type: 'sym', name });

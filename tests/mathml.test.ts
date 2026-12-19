@@ -43,7 +43,7 @@ const SEAM = M`<mspace class="integral-seam" width="0.5em" height="0.75em" depth
 
 /** The legal-gap carrier the gate renders at an ALLOWED adjacency (byte-pinned):
  *  thin, unpainted, no height/depth — the row's ONE station's own pixel. */
-const GAP = M`<mspace class="integral-gap" width="0.1667em"/>`;
+const GAP = M`<mspace class="integral-gap" width="0.1667em" height="0.65em"/>`;
 
 
 describe('toMathML: structural rendering per node type', () => {

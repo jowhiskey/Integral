@@ -7,7 +7,7 @@
 // station there.
 import { describe, expect, it } from 'vitest';
 
-import { env, expr, fn, glyph, num, pow, sub, sym } from '../demo/builders.js';
+import { env, expr, fn, frac, glyph, num, pow, sub, sym } from '../demo/builders.js';
 import { caretFromHit } from '../src/editor/index.js';
 import type { ClickHit } from '../src/editor/index.js';
 
@@ -33,32 +33,48 @@ describe('click on a glyph cell resolves to a neighbouring gap', () => {
 });
 
 describe('a gap carrier seats the gap it paints', () => {
-  const gapHit = (index: number, oneStation: boolean, fraction: number): ClickHit => ({
+  const gapHit = (index: number, seat: 'pair' | 'open-edge' | 'flanks', fraction: number): ClickHit => ({
     kind: 'seamGap',
     path: [],
     index,
-    oneStation,
+    seat,
     fraction,
   });
 
-  it('a LEGAL gap seats its one station — the left cell exit — on either half', () => {
+  it('a LEGAL pair with a TOKEN on the left seats that token\'s own exit, on either half', () => {
     const e = env(expr(num(5), sym('a')));
     const station = { kind: 'token', path: [0], index: 1 };
-    expect(caretFromHit(e, gapHit(1, true, 0.1))).toEqual(station);
-    expect(caretFromHit(e, gapHit(1, true, 0.9))).toEqual(station);
+    expect(caretFromHit(e, gapHit(1, 'pair', 0.1))).toEqual(station);
+    expect(caretFromHit(e, gapHit(1, 'pair', 0.9))).toEqual(station);
   });
 
-  it('a STRUCTURE-left legal gap still seats the structure content end — the known-open twin', () => {
-    // `sin(x)|y`: the engine keeps TWO states across this gap (chunk 1 known
-    // open: the call's content end inside the parens, the `y` entry at the
-    // gap), so the click seats the left one. Pinned as it is, not as designed.
-    const e = env(expr(fn('sin', expr(sym('x'))), sym('y')));
-    expect(caretFromHit(e, gapHit(1, true, 0.5))).toEqual({ kind: 'token', path: [0, 0, 0], index: 1 });
+  it('a LEGAL pair with a STRUCTURE on the left seats the gap after it — the right cell\'s entry', () => {
+    // The structure's content end is a station of its own interior (end of the
+    // argument / the exponent / the denominator); the SEAM is the gap after the
+    // whole cell, and that is what a carrier click must seat.
+    for (const e of [
+      env(expr(fn('sin', expr(sym('x'))), sym('y'))),
+      env(expr(pow(sym('x'), num(2)), sym('y'))),
+      env(expr(frac(num(1), num(2)), sym('y'))),
+    ]) {
+      expect(caretFromHit(e, gapHit(1, 'pair', 0.1))).toEqual({ kind: 'token', path: [1], index: 0 });
+      expect(caretFromHit(e, gapHit(1, 'pair', 0.9))).toEqual({ kind: 'token', path: [1], index: 0 });
+    }
+  });
+
+  it('a LEGAL pair ending in a non-token seats the row gap', () => {
+    const e = env(expr(pow(sym('x'), num(2)), frac(num(1), num(2))));
+    expect(caretFromHit(e, gapHit(1, 'pair', 0.5))).toEqual({ kind: 'row', path: [], index: 1 });
   });
 
   it('an ILLEGAL seam seats the nearer flank by half', () => {
     const e = env(expr(sym('a'), sym('b')));
-    expect(caretFromHit(e, gapHit(1, false, 0.1))).toEqual({ kind: 'token', path: [0], index: 1 });
-    expect(caretFromHit(e, gapHit(1, false, 0.9))).toEqual({ kind: 'token', path: [1], index: 0 });
+    expect(caretFromHit(e, gapHit(1, 'flanks', 0.1))).toEqual({ kind: 'token', path: [0], index: 1 });
+    expect(caretFromHit(e, gapHit(1, 'flanks', 0.9))).toEqual({ kind: 'token', path: [1], index: 0 });
+  });
+
+  it('an open call\'s own open-edge carrier seats the after-call station, not a half', () => {
+    const e = env(expr({ type: 'fn', name: 'sin', args: [], close: false }, num(1), glyph('+'), num(2)));
+    expect(caretFromHit(e, gapHit(1, 'open-edge', 0.9))).toEqual({ kind: 'row', path: [], index: 1 });
   });
 });

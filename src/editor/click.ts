@@ -67,7 +67,7 @@ import {
   type SubLabel,
 } from '../engine/index.js';
 
-import { pathKey, type RenderedMath } from './mathml-dom.js';
+import { pathKey, type GapSeat, type RenderedMath } from './mathml-dom.js';
 import { unionRect } from './caret-overlay.js';
 
 /** What a click hit, after resolving the event against the element maps. */
@@ -79,7 +79,7 @@ export type ClickHit =
       readonly kind: 'seamGap';
       readonly path: Path;
       readonly index: number;
-      readonly oneStation: boolean;
+      readonly seat: GapSeat;
       readonly fraction: number;
     }
   | { readonly kind: 'fence'; readonly path: Path; readonly side: 'open' | 'close'; readonly fraction: number }
@@ -125,7 +125,7 @@ export function hitFromMouseEvent(event: MouseEvent, rendered: RenderedMath): Cl
   // closest-uid fallbacks)
   const gap = rendered.seamGaps.get(target);
   if (gap) {
-    return { kind: 'seamGap', path: gap.path, index: gap.index, oneStation: gap.oneStation, fraction: fractionOf(event.clientX, target) };
+    return { kind: 'seamGap', path: gap.path, index: gap.index, seat: gap.seat, fraction: fractionOf(event.clientX, target) };
   }
   // An assign's `=` binding glyph is the shared gap between its slots —
   // its own click target (no uid — checked before the closest-uid
@@ -265,7 +265,7 @@ function nearestBackgroundHit(clientX: number, rendered: RenderedMath): ClickHit
       kind: 'seamGap',
       path: gap.path,
       index: gap.index,
-      oneStation: gap.oneStation,
+      seat: gap.seat,
       fraction: f,
     }));
   }
@@ -354,12 +354,14 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
       break;
     }
     case 'seamGap': {
-      // A click on a gap carrier. At a LEGAL pair the carrier is the pair's
-      // ONE station — the left cell's own exit, the state the walk rests in —
-      // so the click's half is irrelevant (OA-seam-family (1)); at an ILLEGAL
-      // split the wide red carrier seats the two edge stations by half: left
-      // half → the left cell's right edge, right half → the right cell's left
-      // edge (OA-seam-family (2)).
+      // A click on a gap carrier (OA-seam-family (1) + the Clicks bullet). At a
+      // LEGAL pair the carrier stands for the pair's ONE station, so the
+      // clicked half is irrelevant: when the left cell is a token that station
+      // is its own exit (the state the walk rests in), and when the left cell
+      // is a structure — whose content end is a station of its own interior —
+      // it is the gap after it (the right cell's entry, or the row gap). An
+      // open call's carrier seats its own after-call station. An ILLEGAL split
+      // keeps the two edge stations, by half.
       const row = nodeAt(env, hit.path);
       const gap = gapStation(env, hit.path, hit.index);
       const left = hit.index > 0 ? gap.left : null;
@@ -369,9 +371,14 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
           ? { kind: 'token', path: [...hit.path, hit.index], index: 0 }
           : { kind: 'row', path: hit.path, index: hit.index };
         const leftEdge = entryStation(env, [...hit.path, hit.index - 1], 'right', registry) ?? rightEdge;
-        caret = hit.oneStation
-          ? (firstResolving(env, [leftEdge]) ?? fallback)
-          : (firstResolving(env, clickHalves(hit.fraction, leftEdge, rightEdge)) ?? fallback);
+        if (hit.seat === 'pair') {
+          const seat = isTokenNode(left) ? leftEdge : gap.station;
+          caret = firstResolving(env, [seat, leftEdge]) ?? fallback;
+        } else if (hit.seat === 'open-edge') {
+          caret = firstResolving(env, [leftEdge]) ?? fallback;
+        } else {
+          caret = firstResolving(env, clickHalves(hit.fraction, leftEdge, rightEdge)) ?? fallback;
+        }
         break;
       }
       caret = { kind: 'row', path: hit.path, index: hit.index };

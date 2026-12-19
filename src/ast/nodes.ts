@@ -113,15 +113,15 @@ const SEAM_MARKER =
 
 /**
  * The legal-gap carrier: rendered between two cells whose pairing the gate
- * ALLOWS (`5a`, `50 mm`, `(a+b)x`). A legal adjacency has exactly ONE caret
- * station — the left cell's own exit (N2) — so this carrier paints nothing:
- * it is a THIN mspace that keeps the two cells from reading as one glyph run
- * and gives that one station a pixel to be clicked. No height/depth on
- * purpose: a box on every legal juxtaposition would move every formula's
- * vertical metrics, and the carrier never paints. Styling-level only — never
- * stored; byte-parallel with the editor DOM builder's classed mspace.
+ * ALLOWS (`5a`, `50 mm`, `(a+b)x`). It paints nothing — a legal adjacency is
+ * not an error state — but it must still be a real BOX: it carries the height
+ * of a digit (`0.65em`, no depth) so a pointer lands on the gap itself instead
+ * of falling through to the row's coarse fraction, and matching a digit's own
+ * box keeps a `5a` row's height/depth exactly as they were. No background, no
+ * error paint. Styling-level only — never stored; byte-parallel with the
+ * editor DOM builder's classed mspace.
  */
-const GAP_MARKER = '<mspace class="integral-gap" width="0.1667em"/>';
+const GAP_MARKER = '<mspace class="integral-gap" width="0.1667em" height="0.65em"/>';
 
 /** XML-escape text content — sym/fn names and unit strings are host-provided. */
 const escapeMathml = (text: string): string =>
