@@ -174,6 +174,21 @@ describe('the inventory of a document', () => {
     ]);
   });
 
+  it('lets a stacked line leave the structure at its outer ends', () => {
+    // Ruled: ← at the denominator's start is the same move as ← at the
+    // numerator's start — in front of the fraction; → at its end is behind it.
+    // A line end that goes nowhere is a dead end no reader can interpret.
+    const inv = stations(env(expr(frac(num(1), num(2)), glyph('+'), sym('x'))));
+    const denStart = inv.stationOf(tk([0, 'den'], 0));
+    const numStart = inv.stationOf(tk([0, 'num'], 0));
+    expect(denStart?.prev).not.toBeNull();
+    expect(denStart?.prev).toBe(numStart?.prev);
+    expect(show(inv.stations[denStart?.prev ?? 0].caret)).toBe('nd[0]:left');
+    expect(show(inv.stations[denStart?.next ?? 0].caret)).toBe('tk[0,"den"]@1');
+    const denEnd = inv.stationOf(tk([0, 'den'], 1));
+    expect(show(inv.stations[denEnd?.next ?? 0].caret)).toBe('nd[0]:right');
+  });
+
   it('drops a unit label’s interior and keeps the gaps on its two sides', () => {
     // A unit label is atomic: no in-token station, so the cell is crossed. The
     // gap behind the last label is the row's own end seam.
@@ -240,9 +255,12 @@ describe('one place, one station', () => {
       const inv = stations(doc);
       for (const station of inv.stations) {
         // Several sources may flow into one target (a stacked layout has two
-        // exits into the same station), so only the back-pointer is exact.
-        if (station.prev !== null) {
-          expect(inv.stations[station.prev].next, `${name}: ${show(station.caret)} <- but no forward link`).toBe(station.id);
+        // exits into the same station), and several stations may share one
+        // entry place, so neither direction is a bijection: every link just
+        // has to point at a station.
+        for (const id of [station.prev, station.next, station.up, station.down]) {
+          if (id === null) continue;
+          expect(Number.isInteger(id) && id >= 0 && id < inv.stations.length, `${name}: ${show(station.caret)} link out of range`).toBe(true);
         }
         if (station.up !== null) {
           expect(inv.stations[station.up].down, `${name}: ${show(station.caret)} climbs nowhere back`).not.toBeNull();
@@ -408,11 +426,6 @@ const DIVERGENCES: readonly Divergence[] = [
   // A power's edge station IS the base row's boundary, so it inherits the base
   // slot's vertical edge: ↑ from beside a fenced power reaches its exponent.
   { doc: 'a fenced power base', caret: 'nd[]:left', dir: 'up', expected: 'tk["exp"]@1' },
-  // A stacked slot's start is the start of its line: ← no-ops. The old reader
-  // climbed out of the fraction instead, which made ←/→ asymmetric.
-  { doc: 'a fraction then a symbol', caret: 'tk[0,"den"]@0', dir: 'left', expected: null },
-  { doc: 'a fraction cell', caret: 'tk[1,"den"]@0', dir: 'left', expected: null },
-  { doc: 'a grouped numerator', caret: 'tk["den"]@0', dir: 'left', expected: null },
   // A nested call's pre- and post-fence spots are real pixels the old walk
   // skipped (it dived straight through to the argument).
   { doc: 'nested calls', caret: 'tk[0,0]@0', dir: 'left', expected: 'nd[0]:left' },

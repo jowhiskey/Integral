@@ -57,8 +57,12 @@
 //   key policy reads instead of re-deriving it from the caret's shape.
 // - `prev` / `next`: the horizontal neighbours in flow order. A stacked slot
 //   (a fraction's denominator) is NOT the numerator's next: the numerator
-//   exits the fraction and the denominator is entered vertically. That is why
-//   the links are explicit and not `index ± 1`.
+//   exits the fraction and the denominator is entered vertically. Its two OUTER
+//   ends still leave the structure sideways — ← at the denominator's start goes
+//   where ← at the numerator's start goes (in front of the fraction), → at its
+//   end goes behind it — because a line's ends are the structure's edges on
+//   screen, and a dead end there is a wall no one can read. That is why the
+//   links are explicit and not `index ± 1`.
 // - `up` / `down`: the vertical neighbours — the content end of the slot the
 //   container's vertical edge names (a power's base climbs to its exponent's
 //   end, a fraction's numerator drops to its denominator's end), inherited
@@ -441,15 +445,18 @@ interface MutableStation {
 }
 
 /** The built ends of one region: its first/last station in flow order, every
- *  station it holds, and the stations whose `next` the parent must set. */
+ *  station it holds, the stations whose `next` the parent must set, and the
+ *  stations whose `prev` is the place the region is ENTERED from (a stacked
+ *  line's start exits the structure sideways, the same way its end does). */
 interface Ends {
   readonly first: number | null;
   readonly last: number | null;
   readonly all: readonly number[];
   readonly exits: readonly number[];
+  readonly backstops: readonly number[];
 }
 
-const NO_ENDS: Ends = { first: null, last: null, all: [], exits: [] };
+const NO_ENDS: Ends = { first: null, last: null, all: [], exits: [], backstops: [] };
 
 /** The vertical continuations a region inherits: the stations its stations
  *  climb to when the region has no vertical edge of its own. `depth` is the
@@ -519,12 +526,17 @@ class Builder {
 
   /** Flow `sources` forward into `target`: every source's next is the target,
    *  the first source also becoming its prev (a stacked layout has several
-   *  exits, and the flow's reverse is the main line — a fraction's numerator). */
-  private flowInto(sources: readonly number[], target: number | null): void {
+   *  exits, and the flow's reverse is the main line — a fraction's numerator).
+   *  A region's BACKSTOPS take the same prev: they are the starts of the lines
+   *  the flow does not enter through, and pressing ← there leaves the structure
+   *  where its main line does. */
+  private flowInto(sources: readonly number[], target: number | null, backstops: readonly number[] = []): void {
     if (target === null) return;
     for (const id of sources) if (id !== target) this.list[id].next = target;
     const back = sources.find((id) => id !== target);
-    if (back !== undefined) this.list[target].prev = back;
+    if (back === undefined) return;
+    this.list[target].prev = back;
+    for (const id of backstops) if (this.list[id].prev === null) this.list[id].prev = back;
   }
 
   // ——— Document ———
@@ -541,7 +553,7 @@ class Builder {
       // the whole container: the continuation the document inherited (none).
       const left = this.edge(root, [], 'left', NO_VERTICAL);
       const right = this.edge(root, [], 'right', NO_VERTICAL);
-      if (left !== null) this.link(left, ends.first);
+      if (left !== null) this.flowInto([left], ends.first, ends.backstops);
       if (right !== null) this.flowInto(ends.exits, right);
       if (ends.all.length === 0 && left === null && right === null) {
         // A document with no place of its own (a lone unit label): the node
@@ -580,7 +592,7 @@ class Builder {
     for (let i = 1; i < ids.length; i += 1) this.link(ids[i - 1], ids[i]);
     const first = ids[0] ?? null;
     const last = ids[ids.length - 1] ?? null;
-    return { first, last, all: ids, exits: last === null ? [] : [last] };
+    return { first, last, all: ids, exits: last === null ? [] : [last], backstops: [] };
   }
 
   /** A row (an expr's cells, a call's args): cells left to right with one
@@ -604,19 +616,21 @@ class Builder {
     // The flow sequence: junction, cell, junction, cell, …, junction. A
     // junction that is a neighbour's station is the same id as that
     // neighbour's first/last, and `link` drops the self-link.
-    const seq: { first: number | null; exits: readonly number[]; all: readonly number[] }[] = [];
+    const seq: { first: number | null; exits: readonly number[]; all: readonly number[]; backstops: readonly number[] }[] = [];
     for (let i = 0; i <= args.length; i += 1) {
       const place = junctions[i] ?? null;
       if (place !== null) {
         const id = this.place(place, v);
-        seq.push({ first: id, exits: [id], all: [id] });
+        seq.push({ first: id, exits: [id], all: [id], backstops: [] });
       }
       if (i < args.length) {
         const cell = cells[i];
         if (cell !== null && cell.first !== null) seq.push(cell);
       }
     }
-    for (let i = 1; i < seq.length; i += 1) this.flowInto(seq[i - 1].exits, seq[i].first);
+    for (let i = 1; i < seq.length; i += 1) {
+      this.flowInto(seq[i - 1].exits, seq[i].first, seq[i].backstops);
+    }
 
     const seen = new Set<number>();
     const all: number[] = [];
@@ -631,7 +645,7 @@ class Builder {
     const first = seq[0]?.first ?? null;
     const lastPart = seq[seq.length - 1];
     const last = lastPart?.exits[lastPart.exits.length - 1] ?? lastPart?.first ?? null;
-    return { first, last, all, exits: last === null ? [] : [last] };
+    return { first, last, all, exits: last === null ? [] : [last], backstops: [] };
   }
 
   /** A fixed-slot container (fraction, power, radical, assignment). */
@@ -670,7 +684,16 @@ class Builder {
     const endSlot = slotContentEnd[node.type] ?? slots[slots.length - 1];
     const first = regions.get(slots[0])?.first ?? null;
     const last = (enterRight === undefined ? regions.get(endSlot) : regions.get(enterRight))?.last ?? null;
-    return { first, last, all, exits };
+    // Every line the flow does not enter through takes the container's entry
+    // place as its own ← target: a fraction's denominator start sits at the
+    // structure's left edge, so ← there leaves the fraction, the same way →
+    // at its end leaves it on the right.
+    const entered = new Set(chain.slice(1));
+    const backstops = slots
+      .filter((slot) => !entered.has(slot))
+      .map((slot) => regions.get(slot)?.first ?? null)
+      .filter((id): id is number => id !== null);
+    return { first, last, all, exits, backstops };
   }
 
   /** One fixed slot's content. */
@@ -678,7 +701,7 @@ class Builder {
     const content = slotValue(owner, slot);
     if (content === null) {
       const id = this.place({ k: 'slot', path, slot }, v);
-      return { first: id, last: id, all: [id], exits: [id] };
+      return { first: id, last: id, all: [id], exits: [id], backstops: [] };
     }
     return this.buildNode(content, [...path, slot], v);
   }
