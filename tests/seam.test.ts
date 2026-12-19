@@ -12,7 +12,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { env, expr, fn, glyph, num, pow, rw, sym, tk, unit } from '../demo/builders.js';
+import { env, expr, fn, frac, glyph, num, pow, rw, sub, sym, tk, unit } from '../demo/builders.js';
 import { fromJSON, type Envelope, type NodeJson } from '../src/ast/index.js';
 import { backspace, forwardDelete, initSession, resolveMove, typeToken } from '../src/engine/index.js';
 import { caretFromHit } from '../src/editor/index.js';
@@ -224,6 +224,28 @@ describe('criterion 7 — a flush structure has ONE left station: the row bounda
     const frac = typed(root, boundary, TOKEN.divide);
     expect(cellsOf(frac).map((c) => c.type)).toEqual(['frac', 'pow']);
     expect(cellsOf(frac)[0]).toEqual({ type: 'frac', num: null, den: null });
+  });
+
+  it('a letter at a flush structure’s boundary is a CELL in a flat row, and the name where no flat row holds it', () => {
+    // Ruled 2026-12-19 (owner). The flat row wins at a structure's outer edge:
+    // growing the base's name there (`ax²`) would silently square what the
+    // user meant as a factor, so the letter is a sibling cell — `a·x²`.
+    const boundary: Caret = { kind: 'row', path: [], index: 0 };
+    expect(cellsOf(typed(expr(pow(sym('x'), num(2))), boundary, TOKEN.a))).toEqual([sym('a'), pow(sym('x'), num(2))]);
+    expect(cellsOf(typed(expr(sub('x', '0')), boundary, TOKEN.a))).toEqual([sym('a'), sub('x', '0')]);
+    // A call's argument, a fixed slot and the root hold the structure
+    // themselves: there is no row to act on, so the letter grows the name —
+    // and the name still grows at the base's in-token offsets either way.
+    expect(typed(fn('sin', pow(sym('x'), num(2))), tk([0, 'base'], 0), TOKEN.a).root?.toJSON()).toEqual(
+      fn('sin', pow(sym('ax'), num(2))),
+    );
+    expect(typed(frac(pow(sym('x'), num(2)), num(1)), tk(['num', 'base'], 0), TOKEN.a).root?.toJSON()).toEqual(
+      frac(pow(sym('ax'), num(2)), num(1)),
+    );
+    expect(typed(pow(sym('x'), num(2)), tk(['base'], 0), TOKEN.a).root?.toJSON()).toEqual(pow(sym('ax'), num(2)));
+    expect(typed(expr(pow(sym('x'), num(2))), tk([0, 'base'], 1), TOKEN.a).root?.toJSON()).toEqual(
+      expr(pow(sym('xa'), num(2))),
+    );
   });
 
   it('the retired state, fed directly, reads as the boundary it belongs to', () => {
