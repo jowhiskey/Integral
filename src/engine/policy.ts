@@ -41,7 +41,6 @@ import {
   pathOfRef,
   refOfPath,
   rowArgs,
-  slotValue,
   subLabelText,
   tokenText,
   type Caret,
@@ -2159,30 +2158,12 @@ function exprLetterKey(ctx: Ctx, exprPath: Path, station: Station, letters: stri
   if (!ctx.flagged && left !== null && left.type === 'unit') {
     return exprUnitGrow(ctx, exprPath, i - 1, tokenText(left) + letters, ctx.caret);
   }
-  // A FLUSH structure on the right has no entry station of its own (its left
-  // edge IS its content start), so a letter typed at the boundary before it
-  // reaches through that edge into the content's own symbol — `x²` typed at
-  // the boundary becomes `ax²`, never a fresh cell squeezed in front of it.
-  if (!ctx.flagged && right !== null) {
-    if (right.type === 'pow') {
-      const base = slotValue(right, 'base');
-      if (base !== null && base.type === 'sym') {
-        const grown = symFromText(letters + tokenText(base));
-        return place(ctx, { ...right, base: grown } as NodeJson, replacePosOfRef(refOfPath([...exprPath, i])), {
-          kind: 'token', path: [...exprPath, i, 'base'], index: letters.length,
-        });
-      }
-    }
-    if (right.type === 'sub') {
-      const grown = letters + subLabelText(right, 'base');
-      if (subLabelShapeOk('base', grown)) {
-        return place(ctx, subWithLabel(right, 'base', grown), replacePosOfRef(refOfPath([...exprPath, i])), {
-          kind: 'token', path: [...exprPath, i], index: letters.length, label: 'base',
-        });
-      }
-    }
-  }
-  // plain adjacency: splice a fresh sym cell at the seam
+  // Plain adjacency, for EVERY right-hand cell kind: a letter at the boundary
+  // in front of a structure is a fresh symbol CELL, never a reach through the
+  // cell's own edge into its content. Growing `x²` into the variable `ax²` is
+  // a different formula than the `a·x²` the user typed — and the same boundary
+  // in front of a number, a fraction or a call already splices a cell, so a
+  // reach-through would also be the one place the seam gate never sees.
   return spliceExprSym(ctx, exprPath, i, letters);
 }
 
@@ -2329,6 +2310,46 @@ export function birthsImplicitPair(state: EditingState, token: TypedToken): bool
   return false;
 }
 
+/** Whether a typed token asks for a CELL of its own beside the cell it stands
+ *  in. The text keys (a letter, a digit, the dot) edit the token they sit in
+ *  and add nothing; a space arms a boundary. */
+function addsCell(token: TypedToken): boolean {
+  switch (token.t) {
+    case 'operator':
+    case 'groupOpen':
+    case 'groupClose':
+    case 'divide':
+    case 'pow':
+    case 'assign':
+    case 'comma':
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** A SEALED slot holds ONE operand unit as a bare token: a power's base, and a
+ *  sub's two label strings. A second cell has no home in there (a base would
+ *  need a fence first, a label is text), so a cell-adding key at a token inside
+ *  one acts at the CELL's own exit — the row gap after the structure — exactly
+ *  as the retired content start acts at the boundary in front of it. The slot's
+ *  interior is text; it is never a splice target. */
+function sealedSlotExit(env: Envelope, caret: Caret, token: TypedToken): Caret | null {
+  if (caret.kind !== 'token' || !addsCell(token)) return null;
+  // The RETIRED content start belongs to the row boundary in front of the
+  // cell (its spot on the cell's own left edge); only a caret the walk can
+  // actually rest on inside the slot reaches the exit behind it.
+  if (flushLeftSeatOf(env, caret) !== null) return null;
+  const ref = refOfPath(caret.path);
+  const sealed =
+    caret.label !== undefined
+      ? ref.at === 'cell'
+      : ref.at === 'slot' && ref.slot === 'base' && nodeAt(env, ref.path)?.type === 'pow';
+  if (!sealed) return null;
+  const cell = ref.at === 'slot' ? refOfPath(ref.path) : ref;
+  return cell.at === 'cell' ? { kind: 'row', path: cell.path, index: cell.index + 1 } : null;
+}
+
 /** Type one token into the session. Pure: returns the next state. Rejected
  *  keys are silent no-ops (the standing rejection pattern): the same state
  *  object comes back, nothing is logged. Throws EngineError only on an
@@ -2354,6 +2375,9 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
     const fenced = closeFence(ctx);
     if (fenced !== null) return fenced;
   }
+  // A sealed slot's bare token takes no cell: the key acts at the cell's exit.
+  const sealed = sealedSlotExit(env, state.caret, token);
+  if (sealed !== null) return typeToken({ ...state, caret: sealed }, token, opts);
   const station0 = stationOf(env, state.caret);
   // The flat-row surface: a caret directly inside an expr's cells types
   // literal cells (glyphs included). A flush structure's retired content
