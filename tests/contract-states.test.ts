@@ -39,6 +39,8 @@ import { stubRects } from './editor-support.js';
 // (inline style): an illegal split renders as an error state.
 const SEAM =
   '<mspace class="integral-seam" width="0.5em" height="0.75em" depth="0.2em" style="background:#c62828"/>';
+/** The legal-gap carrier at an ALLOWED adjacency: thin, unpainted, no box. */
+const GAP = '<mspace class="integral-gap" width="0.1667em"/>';
 
 const num = (value: number): NodeJson => ({ type: 'num', value });
 const sym = (name: string): NodeJson => ({ type: 'sym', name });
@@ -264,9 +266,10 @@ describe('unbalanced states: round-trip identity, refusal, render — and the v2
 
 describe('expr juxtaposition: legal pairs render glyph-less and evaluate; illegal pairs render the wide red seam and refuse', () => {
   it('renders WITHOUT any operator glyph — byte-pinned', () => {
-    expect(mathOf(expr(num(5), sym('x')))).toBe('<math><mrow><mn>5</mn><mi>x</mi></mrow></math>');
+    expect(mathOf(expr(num(5), sym('x')))).toBe(`<math><mrow><mn>5</mn>${GAP}<mi>x</mi></mrow></math>`);
+    // `5 (a+b)`: the gap sits before the SPAN's open fence (a span is one unit)
     expect(mathOf(expr(num(5), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')))).toBe(
-      '<math><mrow><mn>5</mn><mo fence="true">(</mo><mi>a</mi><mo>+</mo><mi>b</mi><mo fence="true">)</mo></mrow></math>',
+      `<math><mrow><mn>5</mn>${GAP}<mo fence="true">(</mo><mi>a</mi><mo>+</mo><mi>b</mi><mo fence="true">)</mo></mrow></math>`,
     );
   });
 
@@ -326,20 +329,21 @@ describe('expr juxtaposition: legal pairs render glyph-less and evaluate; illega
     expect(mathOf(expr(num(5), num(3)))).toBe(`<math><mrow><mn>5</mn>${SEAM}<mn>3</mn></mrow></math>`);
   });
 
-  it('OA-seam-family (2): EVERY illegal pair renders the wide red carrier; legal pairs render NO marker', () => {
+  it('OA-seam-family (2): EVERY illegal pair renders the wide red carrier; legal pairs render the thin gap instead', () => {
     // sym-before-X and X-before-num are the illegal splits → the marker
     expect(mathOf(expr(sym('x'), num(3)))).toBe(`<math><mrow><mi>x</mi>${SEAM}<mn>3</mn></mrow></math>`);
     expect(mathOf(expr(sym('x'), sym('y')))).toBe(`<math><mrow><mi>x</mi>${SEAM}<mi>y</mi></mrow></math>`);
-    // legal pairs (num/span/structure before non-num, sym before X): plain
-    // glyph-less spacing, NO seam element
+    // legal pairs (num/span/structure before non-num, sym before X): the thin
+    // unpainted gap carrier, never the red seam element
     expect(mathOf(expr(num(5), sym('x')))).not.toContain('integral-seam');
     expect(mathOf(expr(sym('x'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')))).not.toContain('integral-seam');
     expect(mathOf(expr(num(5), glyph('('), sym('a'), glyph(')')))).not.toContain('integral-seam');
     expect(mathOf(expr(glyph('('), sym('a'), glyph(')'), sym('x')))).not.toContain('integral-seam');
     expect(mathOf(expr(num(5), frac(sym('a'), num(2))))).not.toContain('integral-seam');
-    // a 3-cell row: the marker only at the illegal gap (x|23), not the legal one (1|x)
+    // a 3-cell row: the marker only at the illegal gap (x|23), the thin carrier
+    // at the legal one (1|x)
     const three = mathOf(expr(num(1), sym('x'), num(23)));
-    expect(three).toBe(`<math><mrow><mn>1</mn><mi>x</mi>${SEAM}<mn>23</mn></mrow></math>`);
+    expect(three).toBe(`<math><mrow><mn>1</mn>${GAP}<mi>x</mi>${SEAM}<mn>23</mn></mrow></math>`);
     // fences never seam: a dangling `)` next to a unit carries no marker
     expect(mathOf(expr(glyph(')'), sym('x')))).not.toContain('integral-seam');
   });

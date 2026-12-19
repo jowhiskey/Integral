@@ -18,7 +18,7 @@ import {
   AssignNode,
   ExprNode,
   GLYPH_DISPLAY,
-  exprRenderedSeams,
+  exprRenderedGaps,
   isOpenCall,
   FunctionNode,
   GlyphNode,
@@ -61,6 +61,15 @@ const SEAM_WIDTH = '0.5em';
 const SEAM_HEIGHT = '0.75em';
 const SEAM_DEPTH = '0.2em';
 const SEAM_STYLE = 'background:#c62828';
+
+/** The legal-gap carrier (styling-level): the classed mspace at an ALLOWED
+ *  adjacency of an expr row (mirrors the string renderer's GAP_MARKER bytes;
+ *  the parity pin catches drift). It paints nothing — a legal adjacency is not
+ *  an error state — and carries no height/depth: it is horizontal spacing
+ *  only, keeping the two cells from reading as one glyph run and giving the
+ *  row's ONE station (the left cell's own exit) a pixel of its own. */
+const GAP_CLASS = 'integral-gap';
+const GAP_WIDTH = '0.1667em';
 
 /**
  * A bare-cell caret anchor (a null fn arg cell beyond the first renders NO
@@ -114,13 +123,15 @@ export interface RenderedMath {
   readonly placeholderByCaret: ReadonlyMap<string, Element>;
   /** row separator <mo> element (operator glyphs, fn commas) → the seam it sits on. */
   readonly separators: ReadonlyMap<Element, { readonly path: Path; readonly index: number }>;
-  /** The seam-marker mspace element of an expr row → the gap it carries
+  /** The gap-carrier mspace element of an expr row → the gap it carries
    *  (row path + the boundary index, i.e. between cells index-1 and
-   *  index). Click target for the gap: the two edge stations across the
-   *  wide red gap. */
-  readonly seamGaps: ReadonlyMap<Element, { readonly path: Path; readonly index: number }>;
-  /** Seam key (`pathKey(rowPath)/index`) → the seam-marker element at that
-   *  boundary (the gap carrier; includes pending-null gaps). */
+   *  index). Click target for the gap: `oneStation` = the gap's single
+   *  station (a legal pair — the left cell's own exit), false = the two
+   *  edge stations across the wide red illegal seam. */
+  readonly seamGaps: ReadonlyMap<Element, { readonly path: Path; readonly index: number; readonly oneStation: boolean }>;
+  /** Seam key (`pathKey(rowPath)/index`) → the gap-carrier element at that
+   *  boundary (thin legal gap or wide red seam marker; includes pending-null
+   *  gaps). */
   readonly gapBySeam: ReadonlyMap<string, Element>;
   /** Seam key (`pathKey(rowPath)/index`) → the separator element rendered AT
    *  that boundary — the left-adjacent element whose height a seam station's
@@ -178,7 +189,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
   const placeholders = new Map<Element, Caret>();
   const placeholderByCaret = new Map<string, Element>();
   const separators = new Map<Element, { path: Path; index: number }>();
-  const seamGaps = new Map<Element, { path: Path; index: number }>();
+  const seamGaps = new Map<Element, { path: Path; index: number; oneStation: boolean }>();
   const gapBySeam = new Map<string, Element>();
   const separatorBySeam = new Map<string, Element>();
   const bareAnchors = new Map<string, BareAnchor>();
@@ -220,13 +231,25 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
     return seam;
   };
 
-  /** The classed seam-marker mspace at boundary `index` of the expr row at
-   *  `path`: registered as the gap's click target (seamGaps + gapBySeam). */
-  const seamMarker = (path: Path, index: number): Element => {
-    const seam = seamMspace();
-    seamGaps.set(seam, { path, index });
-    gapBySeam.set(`${pathKey(path)}/${index}`, seam);
-    return seam;
+  /** The bare legal-gap mspace: the thin unpainted carrier, byte-parallel with
+   *  the string renderer's GAP_MARKER bytes (the parity pin catches drift). */
+  const legalMspace = (): Element => {
+    const gap = el('mspace');
+    gap.setAttribute('class', GAP_CLASS);
+    gap.setAttribute('width', GAP_WIDTH);
+    return gap;
+  };
+
+  /** The gap carrier at boundary `index` of the expr row at `path` — the wide
+   *  red seam marker at an illegal pair, the thin legal gap at an allowed one.
+   *  Registered as the gap's click target (seamGaps + gapBySeam); `oneStation`
+   *  tells the click resolver whether the carrier seats the gap's single
+   *  station (a legal pair) or its two edge flanks (an illegal split). */
+  const gapMarker = (path: Path, index: number, oneStation: boolean): Element => {
+    const gap = oneStation ? legalMspace() : seamMspace();
+    seamGaps.set(gap, { path, index, oneStation });
+    gapBySeam.set(`${pathKey(path)}/${index}`, gap);
+    return gap;
   };
 
   /** The open-edge ownership marker of an OPEN call (T5), appended directly
@@ -238,7 +261,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
   const openEdgeMarker = (path: Path): Element => {
     const seam = seamMspace();
     const index = path[path.length - 1];
-    if (typeof index === 'number') seamGaps.set(seam, { path: path.slice(0, -1), index: index + 1 });
+    if (typeof index === 'number') seamGaps.set(seam, { path: path.slice(0, -1), index: index + 1, oneStation: true });
     return seam;
   };
 
@@ -446,15 +469,17 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
       }
       case 'expr': {
         // The expr node: the plain mrow of its cell fragments, each cell
-        // addressed by its index step; an ILLEGAL juxtaposition boundary (the
-        // gate's own exprRenderedSeams) renders the classed seam marker —
-        // byte-parallel with the string renderer. A boundary an open call
-        // owns is not marked here: that call paints the marker itself.
+        // addressed by its index step; a no-glyph adjacency renders its carrier
+        // (the gate's own exprRenderedGaps) — the thin legal gap at an allowed
+        // pair, the wide red seam marker at an illegal one, byte-parallel with
+        // the string renderer. A boundary an open call owns is not marked here:
+        // that call paints the marker itself.
         const expr = node as ExprNode;
-        const seams = new Set(exprRenderedSeams(expr.cells));
+        const gapByIndex = new Map(exprRenderedGaps(expr.cells).map((gap) => [gap.index, gap.legal]));
         const mrow = el('mrow');
         expr.cells.forEach((cell, i) => {
-          if (i > 0 && seams.has(i)) mrow.appendChild(seamMarker(path, i));
+          const legal = gapByIndex.get(i);
+          if (legal !== undefined) mrow.appendChild(gapMarker(path, i, legal));
           for (const f of fragment(cell, [...path, i])) mrow.appendChild(f);
         });
         return own(path, [mrow], mrow);

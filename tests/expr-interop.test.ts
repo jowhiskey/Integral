@@ -372,6 +372,9 @@ describe('chunk 5 — editor: structure cells inside an expr render byte-paralle
       assign(expr(sym('x')), expr(num(2), glyph('+'), num(3))),
       expr(fn('sin', expr(num(2), glyph('+'), num(3)))),
       expr(frac(expr(num(1)), null)),
+      // the two gap carriers: the thin legal gap and the wide red seam marker
+      expr(num(5), sym('x')),
+      expr(sym('a'), sym('b')),
     ];
     for (const root of roots) {
       const parsed = fromJSON(env(root))!;

@@ -105,12 +105,23 @@ const EMPTY_SLOT = '<mi>□</mi>';
  * stations are two distinct visual spots) and RED by default (inline style,
  * so it renders as an error even where the host styles nothing). The mspace
  * carries explicit MathML Core height/depth (its default height is 0 — a
- * background-only paint would render a zero-height strip). Legal pairs render
- * glyph-less with plain spacing and NO marker. Styling-level only — never
- * stored.
+ * background-only paint would render a zero-height strip). Styling-level only
+ * — never stored.
  */
 const SEAM_MARKER =
   '<mspace class="integral-seam" width="0.5em" height="0.75em" depth="0.2em" style="background:#c62828"/>';
+
+/**
+ * The legal-gap carrier: rendered between two cells whose pairing the gate
+ * ALLOWS (`5a`, `50 mm`, `(a+b)x`). A legal adjacency has exactly ONE caret
+ * station — the left cell's own exit (N2) — so this carrier paints nothing:
+ * it is a THIN mspace that keeps the two cells from reading as one glyph run
+ * and gives that one station a pixel to be clicked. No height/depth on
+ * purpose: a box on every legal juxtaposition would move every formula's
+ * vertical metrics, and the carrier never paints. Styling-level only — never
+ * stored; byte-parallel with the editor DOM builder's classed mspace.
+ */
+const GAP_MARKER = '<mspace class="integral-gap" width="0.1667em"/>';
 
 /** XML-escape text content — sym/fn names and unit strings are host-provided. */
 const escapeMathml = (text: string): string =>
@@ -645,41 +656,66 @@ export function scanExprUnits<T>(
   return tokens;
 }
 
-/** The seams of a token scan: the cell index where an operand unit directly
- *  follows another with no separator glyph between and exprSeamLegal rejects
- *  the pair. Fences never seam. Both renderers place the marker at exactly
- *  these indices — this is the gate's own pairwise check. */
-export function tokenSeams(tokens: readonly ExprUnitToken[]): number[] {
-  const seams: number[] = [];
+/** An interior adjacency of a token scan: the RIGHT cell's index plus the two
+ *  operand kinds. Only operand units pair — a separator glyph or a fence
+ *  between them is the row's own separator, never a seam. */
+interface ExprTokenPair {
+  readonly index: number;
+  readonly left: ExprOperandKind;
+  readonly right: ExprOperandKind;
+}
+
+function tokenPairs(tokens: readonly ExprUnitToken[]): ExprTokenPair[] {
+  const pairs: ExprTokenPair[] = [];
   for (let t = 1; t < tokens.length; t += 1) {
     const prev = tokens[t - 1].kind;
     const cur = tokens[t].kind;
-    if (prev !== 'sep' && prev !== 'fence' && cur !== 'sep' && cur !== 'fence' && !exprSeamLegal(prev, cur)) {
-      seams.push(tokens[t].start);
-    }
+    if (prev === 'sep' || prev === 'fence' || cur === 'sep' || cur === 'fence') continue;
+    pairs.push({ index: tokens[t].start, left: prev, right: cur });
   }
-  return seams;
+  return pairs;
 }
+
+/** The seams of a token scan: the cell index where an operand unit directly
+ *  follows another with no separator glyph between and exprSeamLegal rejects
+ *  the pair. Fences never seam. This is the gate's own pairwise check. */
+export function tokenSeams(tokens: readonly ExprUnitToken[]): number[] {
+  return tokenPairs(tokens)
+    .filter((pair) => !exprSeamLegal(pair.left, pair.right))
+    .map((pair) => pair.index);
+}
+
+/** The token scan of an expr's cells — the cell readers both projections use. */
+const exprCellTokens = (cells: readonly MathNode[]): ExprUnitToken[] =>
+  scanExprUnits(
+    cells,
+    (cell) => (cell.type === 'glyph' ? (cell as GlyphNode).glyph : null),
+    (cell) => exprOperandKindOf(cell)!,
+  );
 
 /** The illegal-juxtaposition seam indices of an expr's cells: the gate's
  *  pairwise check, byte-parallel with validation.ts exprSeamIndicesJson. */
 export function exprSeamIndicesOf(cells: readonly MathNode[]): number[] {
-  return tokenSeams(
-    scanExprUnits(
-      cells,
-      (cell) => (cell.type === 'glyph' ? (cell as GlyphNode).glyph : null),
-      (cell) => exprOperandKindOf(cell)!,
-    ),
-  );
+  return tokenSeams(exprCellTokens(cells));
 }
 
-/** The seam indices an expr row MARKS, as rendered: the gate's illegal-
- *  juxtaposition boundaries minus the one an OPEN call owns — that call paints
- *  its own open-edge ownership marker at the same pixel (T5), so the row must
- *  not paint a second one there. Marking only: the pair stays illegal for
- *  evaluation, which keeps reading exprSeamIndicesOf. */
-export function exprRenderedSeams(cells: readonly MathNode[]): number[] {
-  return exprSeamIndicesOf(cells).filter((i) => !isOpenCall(cells[i - 1]));
+/** One gap a row PAINTS: the boundary index (the right cell's) and whether the
+ *  gate allows the juxtaposition there. */
+export interface ExprGap {
+  readonly index: number;
+  readonly legal: boolean;
+}
+
+/** The gaps an expr row MARKS, as rendered: every no-glyph adjacency, minus
+ *  the one an OPEN call owns — that call paints its own open-edge ownership
+ *  marker at the same pixel (T5), so the row must not paint a second carrier
+ *  there. The gate decides the carrier each remaining gap gets: the thin legal
+ *  carrier at an allowed pair, the wide red seam marker at a rejected one.
+ *  Marking only: legality for evaluation keeps reading exprSeamIndicesOf. */
+export function exprRenderedGaps(cells: readonly MathNode[]): ExprGap[] {
+  return tokenPairs(exprCellTokens(cells))
+    .filter((pair) => !isOpenCall(cells[pair.index - 1]))
+    .map((pair) => ({ index: pair.index, legal: exprSeamLegal(pair.left, pair.right) }));
 }
 
 /**
@@ -766,13 +802,15 @@ export class ExprNode extends MathNode {
     });
   }
   protected mathmlContent(): string {
-    // An ILLEGAL juxtaposition boundary renders the seam marker (rendered
-    // from the gate at exprRenderedSeams), byte-parallel with the editor DOM
+    // A no-glyph adjacency renders its carrier (rendered from the gate at
+    // exprRenderedGaps): the thin unpainted gap when the pair is legal, the
+    // wide red seam marker when it is not — byte-parallel with the editor DOM
     // builder's classed mspace.
-    const seams = new Set(exprRenderedSeams(this.cells));
+    const gaps = new Map(exprRenderedGaps(this.cells).map((gap) => [gap.index, gap.legal]));
     const parts: string[] = [];
     this.cells.forEach((cell, i) => {
-      if (i > 0 && seams.has(i)) parts.push(SEAM_MARKER);
+      const legal = gaps.get(i);
+      if (legal !== undefined) parts.push(legal ? GAP_MARKER : SEAM_MARKER);
       parts.push(this.childMathml(cell));
     });
     return `<mrow>${parts.join('')}</mrow>`;

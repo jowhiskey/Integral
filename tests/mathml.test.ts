@@ -41,6 +41,10 @@ const env = (root: NodeJson | null): Envelope => ({ v: 2, root });
 /** The OA-seam-family (2) marker the gate renders at an illegal seam (byte-pinned). */
 const SEAM = M`<mspace class="integral-seam" width="0.5em" height="0.75em" depth="0.2em" style="background:#c62828"/>`;
 
+/** The legal-gap carrier the gate renders at an ALLOWED adjacency (byte-pinned):
+ *  thin, unpainted, no height/depth — the row's ONE station's own pixel. */
+const GAP = M`<mspace class="integral-gap" width="0.1667em"/>`;
+
 
 describe('toMathML: structural rendering per node type', () => {
 
@@ -100,9 +104,9 @@ describe('toMathML: incomplete trees render, never throw (display, not evaluatio
         M`<math><mrow><mi>a</mi>${SEAM}<mi>b</mi></mrow></math>`,
       ],
       [
-        'legal juxtaposition 5x renders NO seam marker',
+        'legal juxtaposition 5x renders the thin gap carrier, never a seam marker',
         env(expr(num(5), sym('x'))),
-        M`<math><mrow><mn>5</mn><mi>x</mi></mrow></math>`,
+        M`<math><mrow><mn>5</mn>${GAP}<mi>x</mi></mrow></math>`,
       ],
       [
         'dangling ) carries no seam marker (fences never seam)',
@@ -167,12 +171,12 @@ describe('toMathML: incomplete trees render, never throw (display, not evaluatio
       [
         'quantity row (50 mm) in a denominator — the label sits upright beside its number',
         env({ type: 'frac', num: sym('x'), den: expr(num(50), { type: 'unit', unit: 'mm' }) }),
-        M`<math><mfrac><mi>x</mi><mrow><mn>50</mn><mi mathvariant="normal">mm</mi></mrow></mfrac></math>`,
+        M`<math><mfrac><mi>x</mi><mrow><mn>50</mn>${GAP}<mi mathvariant="normal">mm</mi></mrow></mfrac></math>`,
       ],
       [
         'null numerator next to a quantity-row denominator',
         env({ type: 'frac', num: null, den: expr(num(50), { type: 'unit', unit: 'mm' }) }),
-        M`<math><mfrac><mi>□</mi><mrow><mn>50</mn><mi mathvariant="normal">mm</mi></mrow></mfrac></math>`,
+        M`<math><mfrac><mi>□</mi><mrow><mn>50</mn>${GAP}<mi mathvariant="normal">mm</mi></mrow></mfrac></math>`,
       ],
       [
         'unit label in a pow exponent slot (bare label, no □)',
@@ -187,12 +191,12 @@ describe('toMathML: incomplete trees render, never throw (display, not evaluatio
       [
         'quantity row in a square root (msqrt slot)',
         env({ type: 'root', radicand: expr(num(50), { type: 'unit', unit: 'mm' }) }),
-        M`<math><msqrt><mrow><mn>50</mn><mi mathvariant="normal">mm</mi></mrow></msqrt></math>`,
+        M`<math><msqrt><mrow><mn>50</mn>${GAP}<mi mathvariant="normal">mm</mi></mrow></msqrt></math>`,
       ],
       [
         'quantity row as an nth-root index (mroot slot)',
         env({ type: 'root', radicand: num(16), index: expr(num(50), { type: 'unit', unit: 'mm' }) }),
-        M`<math><mroot><mn>16</mn><mrow><mn>50</mn><mi mathvariant="normal">mm</mi></mrow></mroot></math>`,
+        M`<math><mroot><mn>16</mn><mrow><mn>50</mn>${GAP}<mi mathvariant="normal">mm</mi></mrow></mroot></math>`,
       ],
       [
         'dot flag renders 5. inside an expr',
@@ -210,9 +214,10 @@ describe('toMathML: incomplete trees render, never throw (display, not evaluatio
 
   it('a structure cell mid-row splices as one unit, no seam: 2 + 1/2 x', () => {
     const ast = fromJSON(env(expr(num(2), glyph('+'), { type: 'frac', num: num(1), den: num(2) }, sym('x'))))!;
-    // tokens: num, sep, structure, sym — structure-before-sym is legal, no marker
+    // tokens: num, sep, structure, sym — structure-before-sym is legal, so the
+    // thin gap carrier, never a marker
     expect(toMathML(ast)).toBe(
-      M`<math><mrow><mn>2</mn><mo>+</mo><mfrac><mn>1</mn><mn>2</mn></mfrac><mi>x</mi></mrow></math>`,
+      M`<math><mrow><mn>2</mn><mo>+</mo><mfrac><mn>1</mn><mn>2</mn></mfrac>${GAP}<mi>x</mi></mrow></math>`,
     );
   });
 
@@ -221,9 +226,10 @@ describe('toMathML: incomplete trees render, never throw (display, not evaluatio
 
 describe('toMathML: seam markers render from the gate (illegal juxtaposition only)', () => {
   it('num-num seams once; num-sym is legal (no marker); a second illegal pair seams again', () => {
-    // [5, 3, x]: seam at cell 1 (num-num illegal); cell 2 is num-sym — legal.
+    // [5, 3, x]: seam at cell 1 (num-num illegal); cell 2 is num-sym — legal,
+    // so the thin carrier, not the marker.
     expect(toMathML(fromJSON(env(expr(num(5), num(3), sym('x'))))!)).toBe(
-      M`<math><mrow><mn>5</mn>${SEAM}<mn>3</mn><mi>x</mi></mrow></math>`,
+      M`<math><mrow><mn>5</mn>${SEAM}<mn>3</mn>${GAP}<mi>x</mi></mrow></math>`,
     );
     // [a, b, 3]: seam at cell 1 (sym-sym illegal); cell 2 is sym-num — also illegal (right is num).
     expect(toMathML(fromJSON(env(expr(sym('a'), sym('b'), num(3))))!)).toBe(
@@ -231,13 +237,13 @@ describe('toMathML: seam markers render from the gate (illegal juxtaposition onl
     );
   });
 
-  it('paren spans are atomic: (1+2)(3+4) is a span-span pair — legal, no marker', () => {
+  it('paren spans are atomic: (1+2)(3+4) is a span-span pair — legal, gap carrier only', () => {
     const cells = expr(
       glyph('('), num(1), glyph('+'), num(2), glyph(')'),
       glyph('('), num(3), glyph('+'), num(4), glyph(')'),
     );
     expect(toMathML(fromJSON(env(cells))!)).toBe(
-      M`<math><mrow><mo fence="true">(</mo><mn>1</mn><mo>+</mo><mn>2</mn><mo fence="true">)</mo><mo fence="true">(</mo><mn>3</mn><mo>+</mo><mn>4</mn><mo fence="true">)</mo></mrow></math>`,
+      M`<math><mrow><mo fence="true">(</mo><mn>1</mn><mo>+</mo><mn>2</mn><mo fence="true">)</mo>${GAP}<mo fence="true">(</mo><mn>3</mn><mo>+</mo><mn>4</mn><mo fence="true">)</mo></mrow></math>`,
     );
   });
 
@@ -333,7 +339,7 @@ describe('toMathML: fixed-arity slots wrap multi-element fragments in a single m
       },
     });
     expect(toMathML(ast)).toBe(
-      M`<math><mfrac><mi>x</mi><mrow><mn>50</mn><mi mathvariant="normal">mm</mi></mrow></mfrac></math>`,
+      M`<math><mfrac><mi>x</mi><mrow><mn>50</mn>${GAP}<mi mathvariant="normal">mm</mi></mrow></mfrac></math>`,
     );
   });
 

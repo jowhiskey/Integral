@@ -136,9 +136,11 @@ describe('buildClassifier + buildMathML: glyph classes (attributes only)', () =>
     expect(CLASSIFY_CSS).toMatch(new RegExp(`\\.${UNIT_CLASS} \\{[^}]*font-weight: 600`));
   });
 
-  it('no classifier → no class attributes anywhere (the pre-seam render)', () => {
+  it('no classifier → no styling classes (the row\'s structural gap carrier is the only class)', () => {
     const r = buildMathML(fromJSON(ENV), document);
-    expect([...r.math.querySelectorAll('[class]')].length).toBe(0);
+    // `5 mm` is a legal adjacency, so the row paints its gap carrier — that
+    // class is structural, not a styling classifier.
+    expect([...r.math.querySelectorAll('[class]')].map((e) => e.getAttribute('class'))).toEqual(['integral-gap']);
   });
 
 

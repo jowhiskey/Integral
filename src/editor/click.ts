@@ -75,7 +75,13 @@ export type ClickHit =
   | { readonly kind: 'none'; readonly fraction: number }
   | { readonly kind: 'placeholder'; readonly caret: Caret }
   | { readonly kind: 'separator'; readonly path: Path; readonly index: number; readonly fraction: number }
-  | { readonly kind: 'seamGap'; readonly path: Path; readonly index: number; readonly fraction: number }
+  | {
+      readonly kind: 'seamGap';
+      readonly path: Path;
+      readonly index: number;
+      readonly oneStation: boolean;
+      readonly fraction: number;
+    }
   | { readonly kind: 'fence'; readonly path: Path; readonly side: 'open' | 'close'; readonly fraction: number }
   | { readonly kind: 'fnHead'; readonly path: Path; readonly fraction: number }
   | { readonly kind: 'subLabel'; readonly path: Path; readonly label: SubLabel; readonly fraction: number }
@@ -114,10 +120,13 @@ export function hitFromMouseEvent(event: MouseEvent, rendered: RenderedMath): Cl
   if (ph) return { kind: 'placeholder', caret: ph };
   const sep = rendered.separators.get(target);
   if (sep) return { kind: 'separator', path: sep.path, index: sep.index, fraction: fractionOf(event.clientX, target) };
-  // The seam-marker mspace of an implicit row is the gap's own click target
-  // (it carries no uid — checked before the closest-uid fallbacks)
+  // A gap carrier (the thin legal gap / the wide red seam marker) of an expr
+  // row is the gap's own click target (it carries no uid — checked before the
+  // closest-uid fallbacks)
   const gap = rendered.seamGaps.get(target);
-  if (gap) return { kind: 'seamGap', path: gap.path, index: gap.index, fraction: fractionOf(event.clientX, target) };
+  if (gap) {
+    return { kind: 'seamGap', path: gap.path, index: gap.index, oneStation: gap.oneStation, fraction: fractionOf(event.clientX, target) };
+  }
   // An assign's `=` binding glyph is the shared gap between its slots —
   // its own click target (no uid — checked before the closest-uid
   // fallbacks).
@@ -252,7 +261,13 @@ function nearestBackgroundHit(clientX: number, rendered: RenderedMath): ClickHit
   }
   for (const [el, gap] of rendered.seamGaps) {
     const r = el.getBoundingClientRect();
-    consider(r.left, r.right, el, (f) => ({ kind: 'seamGap', path: gap.path, index: gap.index, fraction: f }));
+    consider(r.left, r.right, el, (f) => ({
+      kind: 'seamGap',
+      path: gap.path,
+      index: gap.index,
+      oneStation: gap.oneStation,
+      fraction: f,
+    }));
   }
   for (const [el, path] of rendered.assignGlyphs) {
     const r = el.getBoundingClientRect();
@@ -339,24 +354,24 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
       break;
     }
     case 'seamGap': {
-      // A click on the gap's seam marker. A LEGAL pair maps to the single
-      // seam station (the right cell's offset 0 / the row gap); an ILLEGAL
-      // split maps to the two edge stations across the visibly wide gap —
-      // left half → the left cell's right edge, right half → the right
-      // cell's left edge.
+      // A click on a gap carrier. At a LEGAL pair the carrier is the pair's
+      // ONE station — the left cell's own exit, the state the walk rests in —
+      // so the click's half is irrelevant (OA-seam-family (1)); at an ILLEGAL
+      // split the wide red carrier seats the two edge stations by half: left
+      // half → the left cell's right edge, right half → the right cell's left
+      // edge (OA-seam-family (2)).
       const row = nodeAt(env, hit.path);
       const gap = gapStation(env, hit.path, hit.index);
       const left = hit.index > 0 ? gap.left : null;
       const right = gap.right;
-      // An expr's seam marker is always an ILLEGAL split — the same two edge
-      // stations across the wide red gap (left half → the left cell's right
-      // edge, right half → the right cell's left edge).
       if (row !== null && row.type === 'expr' && left !== null && right !== null) {
         const rightEdge: Caret = isTokenNode(right)
           ? { kind: 'token', path: [...hit.path, hit.index], index: 0 }
           : { kind: 'row', path: hit.path, index: hit.index };
         const leftEdge = entryStation(env, [...hit.path, hit.index - 1], 'right', registry) ?? rightEdge;
-        caret = firstResolving(env, clickHalves(hit.fraction, leftEdge, rightEdge)) ?? fallback;
+        caret = hit.oneStation
+          ? (firstResolving(env, [leftEdge]) ?? fallback)
+          : (firstResolving(env, clickHalves(hit.fraction, leftEdge, rightEdge)) ?? fallback);
         break;
       }
       caret = { kind: 'row', path: hit.path, index: hit.index };
