@@ -20,10 +20,10 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { CORPUS, storable } from './corpus.js';
+import { CORPUS, spellingsOf, storable } from './corpus.js';
 import { stubRects } from './editor-support.js';
-import { fromJSON, type Envelope, type NodeJson } from '../src/ast/index.js';
-import { isRowNode, nodeAt, rowArgs, stations, tokenText, type Caret, type Path } from '../src/engine/index.js';
+import { fromJSON, type Envelope } from '../src/ast/index.js';
+import { stations, type Caret } from '../src/engine/index.js';
 import { caretAnchor } from '../src/editor/caret-overlay.js';
 import { buildMathML, type RenderedMath } from '../src/editor/mathml-dom.js';
 
@@ -50,48 +50,6 @@ const laidOut = (doc: Envelope): RenderedMath => {
     stub.set(el, { left: 20 + 24 * i, top: (i % 3) * 2, width: 16, height: 12 + (i % 5) * 4 });
   }
   return rendered;
-};
-
-/** The slot names a node can carry as children (the string labels — a sub's
- *  base/sub, a unit's unit — are not places). */
-const SLOTS = ['num', 'den', 'base', 'exp', 'radicand', 'index', 'lhs', 'rhs'] as const;
-
-/**
- * Every caret the tree can spell. Not a list of the aliases anyone thought of:
- * the shapes are enumerated (node, node±side, every row gap, every in-token
- * offset, every slot), and the INVENTORY decides which of them speak for a
- * place. A new station kind or a new alias therefore enters these pins without
- * anyone updating them.
- */
-const spellingsOf = (doc: Envelope): Caret[] => {
-  const out: Caret[] = [{ kind: 'empty' }];
-  const walk = (node: NodeJson, path: Path): void => {
-    out.push({ kind: 'node', path }, { kind: 'node', path, side: 'left' }, { kind: 'node', path, side: 'right' });
-    if (isRowNode(node)) {
-      const cells = rowArgs(node);
-      for (let i = 0; i <= cells.length; i += 1) out.push({ kind: 'row', path, index: i });
-      cells.forEach((cell, i) => {
-        if (cell !== null) walk(cell, [...path, i]);
-      });
-      return;
-    }
-    if (node.type === 'sub') {
-      for (const label of ['base', 'sub'] as const) {
-        for (let i = 0; i <= node[label].length; i += 1) out.push({ kind: 'token', path, index: i, label });
-      }
-      return;
-    }
-    const text = tokenText(node).length;
-    for (let i = 0; i <= text; i += 1) out.push({ kind: 'token', path, index: i });
-    for (const slot of SLOTS) {
-      const value = (node as unknown as Record<string, unknown>)[slot];
-      if (value === null || value === undefined) continue;
-      out.push({ kind: 'slot', path, slot });
-      if (typeof value === 'object') walk(value as NodeJson, [...path, slot]);
-    }
-  };
-  if (doc.root !== null) walk(doc.root, []);
-  return out;
 };
 
 describe('one place, one paint', () => {

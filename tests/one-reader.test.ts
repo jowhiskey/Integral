@@ -9,6 +9,8 @@
 //   used to answer two ways by spelling: at its token edge the key deleted the
 //   character, reached as the row junction on the same pixel it returned a noop
 //   that moved the caret and deleted nothing ("backspace just moved me").
+//   Backspace went first, forward Delete last (the two are the halves of one
+//   mirror: the same four spots, the place's left side and its right side).
 // - a NOOP carries ZERO ops. A key that means "nothing" must not move the caret;
 //   a re-seat is a render concern, never a logged op.
 // - the ILLEGAL seam is drawn WIDE and keeps TWO faces, so a structure's own
@@ -26,8 +28,10 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { ASSIGN_SIDES, CORPUS, spellingsOf } from './corpus.js';
 import { asg, env, expr, frac, fn, glyph, num, pow, root, sym, unit, nd, rw, sl, tk } from '../demo/builders.js';
 import {
+  applyOps,
   backspace,
   decideBackspace,
   decideDelete,
@@ -38,6 +42,7 @@ import {
   stations,
   typeToken,
   type Caret,
+  type Op,
   type TypedToken,
 } from '../src/engine/index.js';
 import { caretFromHit, type ClickHit } from '../src/editor/click.js';
@@ -62,6 +67,9 @@ const typedAt = (root: NodeJson | null, caret: Caret, token: TypedToken): { root
 };
 
 const letter = (name: string): TypedToken => ({ t: 'leaf', node: { type: 'sym', name } });
+
+/** The root a decision's ops produce, applied to a session seeded at `caret`. */
+const applied = (root: NodeJson | null, caret: Caret, ops: readonly Op[]): NodeJson | null => rootOf(applyOps(at(root, caret), ops));
 
 describe('deletion reads the station, not the caret’s shape', () => {
   it('deletes on every press of the owner’s live sequence, then stops with zero ops', () => {
@@ -134,6 +142,92 @@ describe('deletion reads the station, not the caret’s shape', () => {
         }
       }
     }
+  });
+});
+
+describe('forward Delete reads the station too', () => {
+  it('answers one place one way, over every spelling the corpus can spell', () => {
+    // The parity pin — it is what would have caught the last reader. Every caret
+    // the tree can spell that ADDRESSES a place must get that place's decision,
+    // kind, ops and landing included. Before this chunk 112 of 357 spellings
+    // disagreed with the place they stand on, and the losers included a dead key
+    // in front of every fraction and a key that deleted BACKWARDS.
+    let places = 0;
+    for (const [name, doc] of [...CORPUS, ...ASSIGN_SIDES]) {
+      const inv = stations(doc);
+      for (const caret of spellingsOf(doc)) {
+        const station = inv.stationOf(caret);
+        if (station === null) continue; // a spelling that addresses no place
+        places += 1;
+        const spelled = decideDelete(doc, caret);
+        const own = decideDelete(doc, station.caret);
+        expect(
+          { kind: spelled.kind, ops: spelled.ops, caret: spelled.caret },
+          `${name}: ${show(caret)} is ${show(station.caret)}`,
+        ).toEqual({ kind: own.kind, ops: own.ops, caret: own.caret });
+      }
+    }
+    expect(places).toBeGreaterThan(380); // the corpus and the assign sides are walked
+  });
+
+  it('takes the NEAREST thing on the right — the five readings a spelling used to change', () => {
+    // 1. A fenceless structure ahead arms the highlight. `5|1/2` was a dead key
+    //    (the walk rests on the `5`'s own exit, and only the row-junction
+    //    spelling of that pixel reached the gate).
+    const cell = expr(num(5), frac(sym('x'), sym('y')));
+    const arm = decideDelete({ v: 2, root: cell }, tk([0], 1));
+    expect(arm.kind).toBe('highlight');
+    expect(arm.target).toEqual([1]);
+    expect(arm.ops).toEqual([]);
+    const confirmed = decideDelete({ v: 2, root: cell }, tk([0], 1), { highlighted: [1] });
+    expect(confirmed.kind).toBe('delete-structure');
+    // … and the same gate at the place a FLUSH structure's content start spells:
+    // the power's base token offset 0 IS the row boundary in front of the power
+    // (`bounds`), so what stands ahead is the whole `x²`, not the base's letter.
+    const flush = expr(num(5), glyph('+'), pow(sym('x'), num(2)));
+    const baseStart = decideDelete({ v: 2, root: flush }, tk([2, 'base'], 0));
+    expect(baseStart.kind).toBe('highlight');
+    expect(baseStart.target).toEqual([2]);
+    expect(baseStart.ops).toEqual([]);
+    // 2. A pending argument collapses WITH its comma — the `)` standing behind
+    //    the □ is not the nearest thing to the right (`f(x|,)` + Del → `f(x)`;
+    //    it used to unfence the whole call).
+    const pending = fn('f', sym('x'), null);
+    const collapse = decideDelete({ v: 2, root: pending }, tk([0], 1));
+    expect(collapse.kind).toBe('glyph');
+    expect(j(applied(pending, tk([0], 1), collapse.ops))).toBe(j(fn('f', sym('x'))));
+    // 3. An assign's lhs end is the `=` zone in EVERY spelling of that place —
+    //    the row's end is spelled in-token once the walk gets there (`a+b|=5`),
+    //    which the shape rule read as "a token, not a slot" and no-opped.
+    const assigned = asg(expr(sym('a'), glyph('+'), sym('b')), expr(num(5)));
+    const eq = decideDelete({ v: 2, root: assigned }, tk(['lhs', 2], 1));
+    expect(eq.kind).toBe('glyph');
+    expect(j(applied(assigned, tk(['lhs', 2], 1), eq.ops))).toBe(j(expr(sym('a'), glyph('+'), sym('b'), num(5))));
+    // … and in EVERY shape of the lhs end, because the question goes to the
+    // inventory: the region end of a bare side is drawn INSIDE its structure
+    // (a power's exponent, a sub's script), so the place is a token's exit.
+    for (const [name, doc] of ASSIGN_SIDES) {
+      if (name === 'an assignment over a call') continue; // its own fence is nearer (below)
+      const seats = stations(doc).stations.filter((st) => decideDelete(doc, st.caret).kind === 'glyph');
+      const zone = seats.filter((st) => (st.caret as { path?: Path }).path?.includes('lhs') === true);
+      expect(zone.length, `${name}: no lhs place answers with the equals glyph`).toBeGreaterThan(0);
+    }
+    // the movable close outranks the `=` behind it: at `sin(x|=5)` the `)` goes
+    const callSide = asg(fn('sin', sym('x')), num(5));
+    const close = decideDelete({ v: 2, root: callSide }, tk(['lhs', 0], 1));
+    expect(close.kind).toBe('close-fence');
+    const opened = j(applied(callSide, tk(['lhs', 0], 1), close.ops));
+    expect(opened).toContain('"close":false'); // the movable `)` went, the call opened up
+    expect(opened).toContain('"assign"'); // … and the `=` behind it was NOT reached
+    // 4. A caret fed INTO an atomic unit label rests on the row edge it is
+    //    nearest and deletes what is RIGHT of that edge — it used to delete the
+    //    label, which stands to the LEFT (a forward key deleting backwards).
+    const labelled = expr(unit(null, 'kohm'), num(100));
+    const inLabel = decideDelete({ v: 2, root: labelled }, tk([0], 3));
+    expect(inLabel.kind).toBe('char');
+    // the surviving digits keep their typed literal (the number re-reads as `00`)
+    const rest = { type: 'num', value: 0, lit: '00' } as unknown as NodeJson;
+    expect(j(applied(labelled, tk([0], 3), inLabel.ops))).toBe(j(expr(unit(null, 'kohm'), rest)));
   });
 });
 

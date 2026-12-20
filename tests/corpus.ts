@@ -7,7 +7,8 @@
 // says where the caret is drawn, and they must name the same place.
 
 import { asg, env, expr, frac, fn, glyph, num, pow, root, sub, sym, unit } from '../demo/builders.js';
-import { fromJSON, type Envelope } from '../src/ast/index.js';
+import { fromJSON, type Envelope, type NodeJson } from '../src/ast/index.js';
+import { isRowNode, rowArgs, tokenText, type Caret, type Path } from '../src/engine/index.js';
 
 // One document per shape: a legal juxtaposition seam, a hand-typed glyph run, a
 // call's fences, a fenced power base, a bare-token power base, a fraction, a
@@ -47,6 +48,27 @@ export const CORPUS: readonly (readonly [string, Envelope])[] = [
   ['a bare call argument', env(fn('f', sym('x'), null))],
   ['a bare nested fraction', env(frac(expr(frac(num(1), num(2))), num(3)))],
   ['a pending argument at the border', env(fn('f', null))],
+  // The deletion pins' own gaps: an assign whose lhs is a ROW (its end is
+  // spelled in-token, one cell in from the slot) and a value-carrying argument
+  // followed by a pending one (the boundary behind the value is the pending
+  // cell's edge, not a void station).
+  ['an assignment over rows', env(asg(expr(sym('a'), glyph('+'), sym('b')), expr(num(5))))],
+  ['a value then a pending argument', env(fn('g', sym('y'), num(2), null))],
+];
+
+/** Documents the DELETION parity pin needs but the walk pins cannot take yet:
+ *  an assign whose lhs is ONE structure. Its end is spelled INSIDE the
+ *  structure (a power's exponent exit, a sub's script end, a call's argument
+ *  end), so the place in front of the `=` is a token's in-token exit — the
+ *  shape rule missed every one of them. They stay out of CORPUS because the
+ *  Home/End walk pin fails on two of the three for reasons that have nothing to
+ *  do with deletion (RULES Known-open: the bare-fn-in-a-slot Home walk, the
+ *  fraction-in-an-lhs End walk). */
+export const ASSIGN_SIDES: readonly (readonly [string, Envelope])[] = [
+  ['an assignment over a power', env(asg(pow(sym('x'), num(2)), num(5)))],
+  ['an assignment over a call', env(asg(fn('sin', sym('x')), num(5)))],
+  ['an assignment over a sub', env(asg(sub('x', 'm'), num(5)))],
+  ['an assignment over a fraction', env(asg(frac(num(1), num(2)), num(5)))],
 ];
 
 /** The corpus documents `fromJSON` accepts. The generator is total — the walk
@@ -60,4 +82,47 @@ export const storable = (doc: Envelope): boolean => {
   } catch {
     return false;
   }
+};
+
+/** The slot names a node can carry as children (the string labels — a sub's
+ *  base/sub, a unit's unit — are not places). */
+const SLOTS = ['num', 'den', 'base', 'exp', 'radicand', 'index', 'lhs', 'rhs'] as const;
+
+/**
+ * Every caret the tree can spell. Not a list of the aliases anyone thought of:
+ * the shapes are enumerated (node, node±side, every row gap, every in-token
+ * offset, every slot), and the INVENTORY decides which of them speak for a
+ * place. A new station kind or a new alias therefore enters the pins that use
+ * this — the paint parity and the deletion parity — without anyone updating
+ * them.
+ */
+export const spellingsOf = (doc: Envelope): Caret[] => {
+  const out: Caret[] = [{ kind: 'empty' }];
+  const walk = (node: NodeJson, path: Path): void => {
+    out.push({ kind: 'node', path }, { kind: 'node', path, side: 'left' }, { kind: 'node', path, side: 'right' });
+    if (isRowNode(node)) {
+      const cells = rowArgs(node);
+      for (let i = 0; i <= cells.length; i += 1) out.push({ kind: 'row', path, index: i });
+      cells.forEach((cell, i) => {
+        if (cell !== null) walk(cell, [...path, i]);
+      });
+      return;
+    }
+    if (node.type === 'sub') {
+      for (const label of ['base', 'sub'] as const) {
+        for (let i = 0; i <= node[label].length; i += 1) out.push({ kind: 'token', path, index: i, label });
+      }
+      return;
+    }
+    const text = tokenText(node).length;
+    for (let i = 0; i <= text; i += 1) out.push({ kind: 'token', path, index: i });
+    for (const slot of SLOTS) {
+      const value = (node as unknown as Record<string, unknown>)[slot];
+      if (value === null || value === undefined) continue;
+      out.push({ kind: 'slot', path, slot });
+      if (typeof value === 'object') walk(value as NodeJson, [...path, slot]);
+    }
+  };
+  if (doc.root !== null) walk(doc.root, []);
+  return out;
 };

@@ -73,9 +73,15 @@
 //  - Ctrl+BS at a left-adjacent STRUCTURE/fenced container/fence: the
 //    structure highlight chain (not a whole delete) — the structure-confirm
 //    stays two-step.
-//  - forward Delete at a □ slot / facing fenced containers/nested rows / at
-//    dangling glyphs / at pending cells: silent no-op. Facing a FENCELESS 2D
-//    structure it arms the structure highlight instead.
+//  - forward Delete at a □ slot / facing a nested row / at dangling glyphs:
+//    silent no-op. Facing a FENCELESS 2D structure it arms the structure
+//    highlight instead — at the PLACE, whatever spells it — and a pending
+//    argument cell collapses WITH its comma.
+//
+// Both keys read the STATION, never the caret's shape: the four `spot` kinds
+// route the decision, so every spelling of a place answers one way (the parity
+// pins in tests/one-reader.test.ts). BS consumes the place's LEFT side, forward
+// Delete its RIGHT side; that mirror is the whole rule.
 //  - a `0.|` whose 0 deletes empties the in-progress number (a bare dot is
 //    unrepresentable) — the whole num node goes.
 //  - a sub's cross-label boundaries: BS at the script's offset 0 with script
@@ -115,7 +121,7 @@ import {
   symOf,
   withRefSet,
 } from './internal.js';
-import { stations } from './stations.js';
+import { stations, type Inventory, type Station } from './stations.js';
 
 import { applyOps, envelopeOf, type EditingState, type Op, type Position } from './ops.js';
 
@@ -716,24 +722,35 @@ const atAssignRhsStart = (env: Envelope, caret: Caret): Path | null => {
   return parent !== null && parent.type === 'assign' ? ref.path : null;
 };
 
-/** True when `caret` stands at the assign's lhs-end glyph zone (Del's glyph
- *  mirror): the caret addresses the lhs slot of an assign parent at its END
- *  (a token's in-token end, a row's end seam, a container's right flank). */
-const atAssignLhsEnd = (env: Envelope, caret: Caret): Path | null => {
-  if (caret.kind !== 'token' && caret.kind !== 'row' && caret.kind !== 'node') return null;
-  const path = (caret as { path: Path }).path;
-  const ref = refOfPath(path);
-  if (ref.at !== 'slot' || ref.slot !== 'lhs') return null;
-  const parent = nodeAt(env, ref.path);
-  if (parent === null || parent.type !== 'assign') return null;
-  const lhs = slotValue(parent, 'lhs');
-  if (lhs === null) return null; // the lhs □ itself: Del keeps the named no-op
-  if (caret.kind === 'token' && caret.index === tokenText(lhs).length && isTokenNode(lhs)) return ref.path;
-  if (caret.kind === 'row' && caret.path.length === ref.path.length + 1) {
-    const row = nodeAt(env, caret.path);
-    if (row !== null && isRowNode(row) && caret.index >= rowArgs(row).length) return ref.path;
+/** The assign's lhs-end glyph zone (Del's glyph mirror): the place whose right
+ *  side is the `=`. ONE reader — the question goes to the STATION INVENTORY
+ *  ("is this caret's place the lhs content's own end?"), never to the caret's
+ *  shape. A token's in-token exit, a row's end seam and a container's right
+ *  flank are three sides of one place; asked by shape, the lhs row whose last
+ *  cell is a token fell through to the named no-op, because by the time the
+ *  walk reaches that place the caret spells it IN-TOKEN. */
+const atAssignLhsEnd = (env: Envelope, inv: Inventory, caret: Caret): Path | null => {
+  if (caret.kind === 'empty') return null;
+  const path = caret.path;
+  // EVERY enclosing slot is asked, innermost first: the side of a bare token
+  // (`['lhs']`), a place inside the side's own row (`['lhs', 2]`), the exit of
+  // a structure inside it (`['lhs', 'exp']`) — a nearer slot that is not the
+  // lhs (a power's exponent, a numerator) must not hide the assign above it.
+  for (let len = path.length; len > 0; len -= 1) {
+    const ref = refOfPath(path.slice(0, len));
+    if (ref.at !== 'slot' || ref.slot !== 'lhs') continue;
+    const parent = nodeAt(env, ref.path);
+    if (parent === null || parent.type !== 'assign') continue;
+    if (slotValue(parent, 'lhs') === null) continue; // the lhs □ itself: Del keeps the named no-op
+    const lhsPath: Path = [...ref.path, 'lhs'];
+    // The lhs content's own END (`x`, `a+b`, `(a+b)`) — or, when the side IS
+    // one bare structure, that structure's right FLANK: a fraction's or a
+    // power's region end is drawn INSIDE it (the □ under the bar, the
+    // exponent's exit), while the `=` stands beside its flank. Both spellings
+    // of one place, so both answer with the glyph.
+    if (inv.keyOf(caret) === inv.lastAt(lhsPath)?.key) return ref.path;
+    if (caret.kind === 'node' && caret.side === 'right' && samePath(caret.path, lhsPath)) return ref.path;
   }
-  if (caret.kind === 'node' && caret.side === 'right') return ref.path;
   return null;
 };
 
@@ -1340,12 +1357,16 @@ export interface DeleteDecision {
 
 const delNoop = (caret: Caret): DeleteDecision => ({ kind: 'noop', ops: [], caret });
 
-/** The forward mirror of the structure highlight: Del at the station
- *  immediately BEFORE a fenceless 2D structure (the row seam facing it, or its
- *  left flank) arms the same transient red highlight BS arms from the
- *  after-station; the confirming Del (the armed target passed back through
- *  opts) deletes the structure WITH its content — at an args cell the pending
- *  null stays. Nothing logs on the highlight. */
+/** The decision-wide context: the armed highlight, the session's function
+ *  names, the inventory the seat came from, and the `=` glyph zone (the place
+ *  whose right side is an assign's `=` — asked once per key, of the inventory). */
+interface DelCtx {
+  readonly ctrl: boolean;
+  readonly highlighted?: Path | null;
+  readonly functions: ReadonlySet<string>;
+  readonly lhsEnd: Path | null;
+}
+
 /** Del's whole-token death: the word-delete mirror's freeing mechanics (identical to BS). */
 function delTokenDeath(env: Envelope, path: Path, functions: ReadonlySet<string>): DeleteDecision {
   const decision = tokenDeath(env, path, functions);
@@ -1433,137 +1454,159 @@ function forwardText(
   return delNoop(to);
 }
 
+// ——— the spot dispatch ———
+//
+// The key acts on the PLACE, never on the shape the caller's caret happens to
+// be spelled in — the same four spots Backspace routes on, because a place has
+// one left side and one right side and the two keys are the two halves of one
+// mirror. Measured on the shared corpus, forty of the places Del can stand on
+// answered two ways by spelling; the worst of them were dead keys at live
+// pixels (`5|1/2` did nothing, the same pixel reached as a row junction
+// highlighted the fraction) and keys deleting BACKWARDS (a caret fed into the
+// right half of a unit label deleted the label to its LEFT). The forward half
+// of a place is what the caret looks at: the character at an in-token offset,
+// the cell in front of a seam, the whole structure a left flank faces.
+
+/** Del at an IN-TOKEN place: the character AT the offset leaves the token
+ *  (caret stays); at the token's END the place looks ahead into its row.
+ *  A token edge can SPELL a row boundary (`bounds`) — the place then belongs to
+ *  the ROW, exactly as it does for typing: a flush structure's content start
+ *  (a bare-token base, a sub's base label) is the boundary in front of the
+ *  power, so what stands ahead is the whole STRUCTURE and the key is the D5
+ *  gate, never the first letter of the base. */
+function delTokenSpot(env: Envelope, seat: Station, ctx: DelCtx): DeleteDecision {
+  const caret = seat.caret as Extract<Caret, { kind: 'token' }>;
+  const node = nodeAt(env, caret.path) as NodeJson;
+  if (node.type === 'sub') return delSubSpot(env, node, caret, seat.bounds, ctx);
+  if (caret.index === 0 && seat.bounds !== undefined) {
+    return forwardAt(env, seat.bounds.path, seat.bounds.index, caret, ctx);
+  }
+  const text = tokenText(node);
+  if (caret.index >= text.length) return forwardGap(env, caret, ctx); // the token's right edge: the gap right of it
+  const keep = ctx.ctrl ? text.slice(0, caret.index) : text.slice(0, caret.index) + text.slice(caret.index + 1);
+  return forwardText(env, node, caret.path, keep, caret, ctx);
+}
+
+/** Del in a subscript: the character at the offset leaves the label, and the
+ *  empty shrink is legal (the □ state) — only a shape-breaking non-empty
+ *  remainder no-ops. A label's own END is a named no-op: the script sits on a
+ *  line of its own and the base's end is followed by that line, not by the
+ *  row's next cell (the cross-label order is unruled — see RULES). */
+function delSubSpot(
+  env: Envelope,
+  node: NodeJson,
+  caret: Extract<Caret, { kind: 'token' }>,
+  bounds: { readonly path: Path; readonly index: number } | undefined,
+  ctx: DelCtx,
+): DeleteDecision {
+  if (caret.label === undefined) return delNoop(caret);
+  // the label's START spells the row boundary in front of the sub's cell — the
+  // row owns that key (a letter still edits the name; everything else is the row's)
+  if (caret.index === 0 && bounds !== undefined) return forwardAt(env, bounds.path, bounds.index, caret, ctx);
+  const text = subLabelText(node, caret.label);
+  if (caret.index >= text.length) {
+    // the SCRIPT's end is the sub's own content end, and as an assign's lhs it
+    // faces the `=` — the glyph zone, exactly like every other lhs end
+    return ctx.lhsEnd !== null ? assignGlyphDeleteFwd(env, ctx.lhsEnd, ctx.functions) : delNoop(caret);
+  }
+  const next = text.slice(0, caret.index) + text.slice(caret.index + 1);
+  if (next !== '' && !subLabelShapeOk(caret.label, next)) return delNoop(caret);
+  const grown = subWithLabel(node, caret.label, next);
+  return { kind: 'char', ops: [{ op: 'place', node: grown, at: replacePosOfRef(refOfPath(caret.path)), to: caret }], caret };
+}
+
+/** Del at a row's own SEAM: the cell in front of the place (the shared
+ *  boundary rule set). The pending-cell readings are the VOID spot's, and the
+ *  row's end is the same place whether it is spelled as the seam or in-token. */
+function delSeamSpot(env: Envelope, caret: Extract<Caret, { kind: 'row' }>, ctx: DelCtx): DeleteDecision {
+  return forwardAt(env, caret.path, caret.index, caret, ctx);
+}
+
+/** Del at a whole structure's FLANK: the structure is what the caret faces, so
+ *  a fenceless 2D one arms the highlight (the confirming Del deletes it WITH
+ *  its content) and the fn head stays atomic (named no-op). The AFTER-station
+ *  looks past the structure — the ordinary forward rules of the gap ahead. */
+function delFlankSpot(env: Envelope, caret: Extract<Caret, { kind: 'node' }>, ctx: DelCtx): DeleteDecision {
+  if (caret.side !== 'left') return forwardGap(env, caret, ctx);
+  const node = nodeAt(env, caret.path) as NodeJson;
+  return isD5Structure(node) ? d5Gate(env, caret.path, caret, ctx) : delNoop(caret);
+}
+
+/** Del at a VOID place — an empty fixed slot (□), a pending argument cell, the
+ *  empty formula. A □ slot and the empty formula have nothing to their right
+ *  (named no-ops); a pending argument cell is `delPendingCell`'s. */
+function delVoidSpot(env: Envelope, caret: Caret, ref: Ref, ctx: DelCtx): DeleteDecision {
+  if (ref.at !== 'cell') return delNoop(caret);
+  return delPendingCell(env, ref.path, ref.index, caret, ctx);
+}
+
+/** Del at a PENDING argument cell: the FIRST one kills the whole call, one
+ *  BEYOND it collapses WITH its comma (the arguments close ranks, `sin(x,□)` →
+ *  `sin(x)` — no placeholder past the first). One rule for both places the same
+ *  border can be reached on: the □'s own void station and the neighbour's edge
+ *  a fed caret spells it as. */
+function delPendingCell(env: Envelope, rowPath: Path, index: number, caret: Caret, ctx: DelCtx): DeleteDecision {
+  const row = nodeAt(env, rowPath);
+  if (row === null || row.type !== 'fn') return delNoop(caret);
+  if (index === 0) return { kind: 'container-death', ops: tokenDeath(env, rowPath, ctx.functions).ops, caret };
+  const collapsed = argCollapse(env, rowPath, index);
+  return { kind: 'glyph', ops: collapsed.ops, caret: collapsed.caret };
+}
+
 /**
- * The pure forward-Delete decision — the char-delete and word-delete mirrors
- * (the character right of the caret, caret stays put; everything right within
- * the token, the whole right-adjacent TEXT token at a gap) + the silent no-op
- * on an empty formula + the forward structure highlight: Del at the seam or
- * left flank immediately BEFORE a fenceless 2D structure arms the transient
- * highlight (kind 'highlight', nothing logs); the confirming Del
- * (opts.highlighted = the armed target) deletes the structure WITH its content.
- * UNRULED mirrors are NAMED silent no-ops (the rejection pattern): Del at a
- * □ slot, Del facing a fenced container / nested row, Del at dangling glyphs
- * and pending cells, Del past the rightmost right-adjacent token. A dangling
- * close fence node still dies whole (it is a movable glyph token).
+ * The pure forward-Delete decision. It reads the STATION (the place the caret
+ * stands on) and routes on the place's spot — the char-delete and word-delete
+ * mirrors (the character right of the caret, caret stays put; everything right
+ * within the token, the whole right-adjacent TEXT token at a gap), the forward
+ * structure highlight before a fenceless 2D structure (kind 'highlight',
+ * nothing logs; the confirming Del, opts.highlighted = the armed target,
+ * deletes the structure WITH its content), the `=` glyph zone at an assign's
+ * lhs end, the movable close fence at a container's content end.
+ * UNRULED mirrors are NAMED silent no-ops (the rejection pattern): Del at a □
+ * slot, Del facing a nested row, Del past the rightmost right-adjacent token, a
+ * label's own end. A dangling close fence node still dies whole.
  */
 export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {}): DeleteDecision {
   if (!caretResolvesIn(env, caret)) {
     throw new EngineError('caret-invalid', `decideDelete: caret does not resolve (${JSON.stringify(caret)})`);
   }
-  const ctx = {
+  const inv = stations(env);
+  const seat = inv.stationOf(caret);
+  if (seat === null) {
+    // An ATOMIC label (a unit) has no interior place at all: a caret fed INSIDE
+    // one — a host, a stale store — is the WHOLE cell's death, exactly like the
+    // gap behind it (a unit's in-label caret elsewhere resolves onto the row
+    // edge it rests on, and then the edge's own rule runs).
+    if (caret.kind === 'token' && nodeAt(env, caret.path)?.type === 'unit') {
+      const ref = refOfPath(caret.path);
+      const functions = opts.functions ?? dfltFunctions();
+      return ref.at === 'cell'
+        ? delExprCell(env, ref, caret, functions)
+        : delTokenDeath(env, caret.path, functions);
+    }
+    return delNoop(caret); // a caret that addresses no place: nothing to take
+  }
+  // The `=` glyph zone is asked of the PLACE's spelling, never the caller's: a
+  // caret reached through an alias must not answer differently from the place.
+  const ctx: DelCtx = {
     ctrl: opts.ctrl === true,
     highlighted: opts.highlighted,
     functions: opts.functions ?? dfltFunctions(),
+    lhsEnd: atAssignLhsEnd(env, inv, seat.caret),
   };
-  switch (caret.kind) {
-    case 'empty':
-      return delNoop(caret); // the silent no-op on an empty formula
-    case 'token': {
-      const node = nodeAt(env, caret.path) as NodeJson;
-      if (node.type === 'sub') {
-        if (caret.label === undefined || caret.index >= subLabelText(node, caret.label).length) return delNoop(caret);
-        const text = subLabelText(node, caret.label);
-        const next = text.slice(0, caret.index) + text.slice(caret.index + 1);
-        // The empty shrink is legal (the □ state), only a shape-breaking
-        // non-empty remainder no-ops.
-        if (next !== '' && !subLabelShapeOk(caret.label, next)) return delNoop(caret);
-        const grown = subWithLabel(node, caret.label, next);
-        return { kind: 'char', ops: [{ op: 'place', node: grown, at: replacePosOfRef(refOfPath(caret.path)), to: caret }], caret };
-      }
-      // An ATOMIC cell (a unit label) has no in-token carriage: a state fed
-      // into its text deletes the WHOLE cell, like the gap behind it.
-      if (node.type === 'unit') {
-        const ref = refOfPath(caret.path);
-        return ref.at === 'cell'
-          ? delExprCell(env, ref, caret, ctx.functions)
-          : delTokenDeath(env, caret.path, ctx.functions);
-      }
-      const text = tokenText(node);
-      if (caret.index < text.length) {
-        const keep = ctx.ctrl ? text.slice(0, caret.index) : text.slice(0, caret.index) + text.slice(caret.index + 1);
-        return forwardText(env, node, caret.path, keep, caret, ctx);
-      }
-      return forwardGap(env, caret, ctx); // the token's right edge: the gap right of it
-    }
-    case 'node': {
-      // node-on-token = the right edge; anything larger is the after-station:
-      // in both cases the forward action starts past the node. The flank
-      // stations are side-aware: Del at the LEFT flank of a fenceless 2D
-      // structure arms the structure highlight; the fn head stays atomic
-      // (named no-op). Del at the RIGHT flank faces the gap ahead — the same
-      // forward rules as the seam after the cell apply.
-      const node = nodeAt(env, caret.path) as NodeJson;
-      if (caret.side === 'left') {
-        if (isD5Structure(node)) return d5Gate(env, caret.path, caret, ctx);
-        return delNoop(caret); // fn head atomic: named no-op
-      }
-      if (caret.side === 'right') {
-        const ref = refOfPath(caret.path);
-        if (ref.at === 'cell') {
-          // the right flank stands LEFT of the gap ahead — the forward rules of
-          // the seam after the cell apply (handled by forwardGap below)
-          return forwardGap(env, caret, ctx);
-        }
-      }
-      return forwardGap(env, caret, ctx);
-    }
-    case 'slot':
-      return delNoop(caret); // Del at a □ slot in a structure: unruled (rejection)
-    case 'row': {
-      const row = nodeAt(env, caret.path) as NodeJson;
-      const args = rowArgs(row);
-      if (row.type === 'fn' && caret.index < args.length && args[caret.index] === null) {
-        // The forward mirror: the FIRST argument's □ kills the ENTIRE
-        // function; an empty argument BEYOND the first collapses WITH its
-        // comma.
-        return caret.index === 0
-          ? { kind: 'container-death', ops: tokenDeath(env, caret.path, ctx.functions).ops, caret }
-          : (() => { const d = argCollapse(env, caret.path, caret.index); return { kind: 'glyph' as const, ops: d.ops, caret: d.caret }; })();
-      }
-      if (caret.index >= args.length || args[caret.index] === null) {
-        // The assign mirror: Del at the lhs row's end seam is the glyph zone
-        // left of `=`.
-        const assignPath = atAssignLhsEnd(env, caret);
-        if (assignPath !== null) return assignGlyphDeleteFwd(env, assignPath, ctx.functions);
-        // The row's own end continues in the ANCESTOR row past its cell — the
-        // shared forward-gap rules (a closed call standing there loses its
-        // movable `)`); the bare tree edge stays the named no-op.
-        return forwardGap(env, caret, ctx);
-      }
-      const target = args[caret.index] as NodeJson;
-      // An ILLEGAL seam: same-kind cells re-join into one, different kinds
-      // step the caret onto the far flank first (the BS mirror, both keys).
-      const pair = illegalSeamPair(row, caret.index);
-      if (pair !== null) {
-        const joined = seamJoin(env, caret.path, caret.index, pair);
-        if (joined !== null) return { kind: 'gap', ops: joined.ops, caret: joined.caret };
-        if (isTokenNode(pair.right) && pair.right.type !== 'sub' && pair.right.type !== 'unit') {
-          return { kind: 'step', ...seamStep('right', flankStation([...caret.path, caret.index], pair.right, 'left')) };
-        }
-      }
-      // A flat glyph cell right-adjacent to the seam dies whole (the expr
-      // row's forward glyph rule): one deleteAt splice.
-      if (target.type === 'glyph') {
-        return delExprCell(env, { at: 'cell', path: caret.path, index: caret.index }, caret, ctx.functions);
-      }
-      // An ATOMIC cell (a unit label) dies WHOLE from the seam in front — the
-      // forward mirror of the backspace behind it.
-      if (target.type === 'unit') {
-        return delExprCell(env, { at: 'cell', path: caret.path, index: caret.index }, caret, ctx.functions);
-      }
-      // Del at the seam facing a fenceless 2D structure arms the structure
-      // highlight; rows and fenced containers right-adjacent stay named
-      // no-ops.
-      if (isD5Structure(target)) return d5Gate(env, [...caret.path, caret.index], caret, ctx);
-      if (isRowNode(target) || target.type === 'fn') {
-        return delNoop(caret); // rows/containers right-adjacent: unruled
-      }
-      if (!isTokenNode(target)) return delNoop(caret);
-      if (ctx.ctrl) return delTokenDeath(env, [...caret.path, caret.index], ctx.functions);
-      return forwardText(env, target, [...caret.path, caret.index], tokenText(target).slice(1), caret, ctx);
-    }
+  const key = seat.caret;
+  switch (seat.spot.kind) {
+    case 'tok':
+      return delTokenSpot(env, seat, ctx);
+    case 'seam':
+      return delSeamSpot(env, key as Extract<Caret, { kind: 'row' }>, ctx);
+    case 'after':
+      return delFlankSpot(env, key as Extract<Caret, { kind: 'node' }>, ctx);
+    case 'void':
+      return delVoidSpot(env, key, seat.spot.ref, ctx);
   }
 }
+
 
 /** Del at a closed fn's content end: the movable close glyph dies and the call
  *  unfences (see `unfence`) — `sin(a+b|)` + Del → `sin(<seam>|a+b`, the caret
@@ -1573,80 +1616,94 @@ function flipCloseFwd(env: Envelope, containerPath: Path, container: NodeJson): 
   return { kind: 'close-fence', ops: unfenced.ops, caret: unfenced.caret };
 }
 
-/** The forward gap right of the caret's own node: the next right-adjacent
- *  row cell — its first character (the char-delete mirror) / the whole token
- *  (the word-delete). At the content end of a CLOSED fn the Del takes the
- *  movable close, which unfences the call (`unfence`). */
+/** The ONE boundary rule set: Del where a cell stands ahead in the row at
+ *  `rowPath` (`index` = that cell). Every forward entry point funnels here —
+ *  a row's own seam, a token's in-token exit, a flank's after-station, the
+ *  ancestor walk — so the same pixel can never answer two ways. */
+function forwardAt(env: Envelope, rowPath: Path, index: number, caret: Caret, ctx: DelCtx): DeleteDecision {
+  const row = nodeAt(env, rowPath);
+  if (row === null || !isRowNode(row)) return delNoop(caret);
+  const args = rowArgs(row);
+  if (index < args.length) {
+    const target = args[index];
+    return target === null ? delPendingCell(env, rowPath, index, caret, ctx) : forwardCell(env, rowPath, index, target, caret, ctx);
+  }
+  // The row's own END: a CLOSED call standing there loses its movable `)`
+  // (the nearest character ahead, `sin(a+b|)` + Del → `sin(<seam>a+b`); an
+  // assign's lhs end is the `=` glyph zone; anything else continues in the
+  // ANCESTOR row past this row's cell — a bare row end has nothing ahead.
+  if (row.type === 'fn') return isClosed(row) ? flipCloseFwd(env, rowPath, row) : delNoop(caret);
+  if (ctx.lhsEnd !== null) return assignGlyphDeleteFwd(env, ctx.lhsEnd, ctx.functions);
+  const ref = refOfPath(rowPath);
+  return ref.at === 'cell' ? forwardAscend(env, ref, caret, ctx) : delNoop(caret);
+}
+
+/** Del facing the CELL at `index` — the row's own next cell. */
+function forwardCell(
+  env: Envelope,
+  rowPath: Path,
+  index: number,
+  target: NodeJson,
+  caret: Caret,
+  ctx: DelCtx,
+): DeleteDecision {
+  const row = nodeAt(env, rowPath) as NodeJson;
+  // An ILLEGAL seam facing the caret: same-kind cells re-join into one, a
+  // different kind steps the caret onto the far flank first (both keys mirror).
+  const pair = illegalSeamPair(row, index);
+  // The caret may already BE the pair's right face: where the left cell claims
+  // no edge (an atomic unit label) the boundary has ONE station, spelled at the
+  // right cell's own start, and the step would move the caret onto itself.
+  const atRightFace = caret.kind === 'token' && caret.index === 0 && samePath(caret.path, [...rowPath, index]);
+  if (pair !== null && !atRightFace) {
+    const joined = seamJoin(env, rowPath, index, pair);
+    if (joined !== null) return { kind: 'gap', ops: joined.ops, caret: joined.caret };
+    if (isTokenNode(pair.right) && pair.right.type !== 'sub' && pair.right.type !== 'unit') {
+      return { kind: 'step', ...seamStep('right', flankStation([...rowPath, index], pair.right, 'left')) };
+    }
+  }
+  // A flat glyph cell and an ATOMIC unit label ahead die WHOLE (one deleteAt
+  // splice), never a char peel — the forward mirror of the cell's own death.
+  if (target.type === 'glyph' || target.type === 'unit') {
+    return delExprCell(env, { at: 'cell', path: rowPath, index }, caret, ctx.functions);
+  }
+  // A fenceless 2D structure ahead arms the highlight (the forward gate); a
+  // nested row or a container ahead stays a named no-op.
+  if (isD5Structure(target)) return d5Gate(env, [...rowPath, index], caret, ctx);
+  if (isRowNode(target) || target.type === 'fn') return delNoop(caret);
+  if (!isTokenNode(target)) return delNoop(caret);
+  if (ctx.ctrl) return delTokenDeath(env, [...rowPath, index], ctx.functions);
+  return forwardText(env, target, [...rowPath, index], tokenText(target).slice(1), caret, ctx);
+}
+
+/** Del at the place the caret stands on, looking right: the `=` glyph zone of
+ *  an assign's lhs end first, then the gap into its own row. Root and slot
+ *  content ends sit past the tree edge (named no-ops). */
 function forwardGap(
   env: Envelope,
   caret: Caret,
-  ctx: { ctrl: boolean; functions: ReadonlySet<string> },
+  ctx: DelCtx,
 ): DeleteDecision {
   if (caret.kind === 'empty') return delNoop(caret);
-  const path = caret.path as Path;
-  const ref = refOfPath(path);
-  if (ref.at !== 'cell') {
-    // Root/slot content ends sit past the tree edge.
-    // The assign mirror: Del at the lhs content's end is the glyph zone left
-    // of the `=`.
-    const assignPath = atAssignLhsEnd(env, caret);
-    if (assignPath !== null) return assignGlyphDeleteFwd(env, assignPath, ctx.functions);
-    return delNoop(caret);
-  }
-  const row = nodeAt(env, ref.path) as NodeJson;
-  const args = rowArgs(row);
-  const next = ref.index + 1;
-  if (next >= args.length || args[next] === null) {
-    // A pending cell / plain row end is the unruled forward mirror (named)
-    // — but a fenced content end takes the Del close-flip first: the row may
-    // be an fn (then the caret sits at the LAST argument's end).
-    if (row.type === 'fn') {
-      return isClosed(row) ? flipCloseFwd(env, ref.path, row) : delNoop(caret);
-    }
-    if (next >= args.length && ref.at === 'cell') {
-      // the caret's own row ends here, but the forward gap continues in the
-      // ANCESTOR row past this cell — ascend cell-by-cell.
-      return forwardGapAscend(env, caret, ref, ctx);
-    }
-    return delNoop(caret); // a pending cell / row end — unruled (named)
-  }
-  const target = args[next] as NodeJson;
-  // An ILLEGAL seam facing the caret: same-kind cells re-join into one,
-  // different kinds step the caret onto the far flank (both keys mirror).
-  const pair = illegalSeamPair(row, next);
-  if (pair !== null) {
-    const joined = seamJoin(env, ref.path, next, pair);
-    if (joined !== null) return { kind: 'gap', ops: joined.ops, caret: joined.caret };
-    if (isTokenNode(pair.right) && pair.right.type !== 'sub' && pair.right.type !== 'unit') {
-      return { kind: 'step', ...seamStep('right', flankStation([...ref.path, next], pair.right, 'left')) };
-    }
-  }
-  if (target.type === 'glyph') {
-    // A glyph cell right-adjacent to the gap dies whole (the expr row's
-    // forward glyph rule); the caret stays at its own token's end.
-    return delExprCell(env, { at: 'cell', path: ref.path, index: next }, caret, ctx.functions);
-  }
-  if (isD5Structure(target) || isRowNode(target) || target.type === 'fn') {
-    return delNoop(caret); // structures/nested rows/containers: unruled mirrors
-  }
-  if (target.type === 'unit') {
-    // the atomic cell ahead dies whole (the BS mirror)
-    return delExprCell(env, { at: 'cell', path: ref.path, index: next }, caret, ctx.functions);
-  }
-  if (ctx.ctrl) return delTokenDeath(env, [...ref.path, next], ctx.functions);
-  return forwardText(env, target, [...ref.path, next], tokenText(target).slice(1), caret, ctx);
+  const ref = refOfPath(caret.path);
+  if (ref.at === 'cell') return forwardAt(env, ref.path, ref.index + 1, caret, ctx);
+  // A slot's own content end has nothing of its own to the right — that is
+  // where the assign's `=` stands, and the glyph zone takes the key. Never
+  // before the ROW rules of a cell: a call's movable `)` and an illegal pair
+  // are drawn nearer than the `=` behind them.
+  return ctx.lhsEnd !== null ? assignGlyphDeleteFwd(env, ctx.lhsEnd, ctx.functions) : delNoop(caret);
 }
 
-/** The ancestor walk of forwardGap: the caret at a cell's right edge whose own
- *  row ends there, but the visual gap continues in the parent row past that
- *  cell. Ascend cell-by-cell: a closed call whose content ends at this gap
- *  loses its movable close (opening up, `unfence`); a glyph cell ahead dies
- *  whole; anything else keeps the named no-op. */
-function forwardGapAscend(
+/** The ancestor walk: the caret at a cell's right edge whose own row ends
+ *  there, but the visual gap continues in the parent row past that cell.
+ *  Ascend cell-by-cell: a closed call whose content ends at this gap loses its
+ *  movable close (opening up, `unfence`); the first cell actually ahead is the
+ *  boundary rule set's. */
+function forwardAscend(
   env: Envelope,
-  caret: Caret,
   startRef: Extract<Ref, { at: 'cell' }>,
-  ctx: { functions: ReadonlySet<string> },
+  caret: Caret,
+  ctx: DelCtx,
 ): DeleteDecision {
   let cellRef: Extract<Ref, { at: 'cell' }> = startRef;
   for (;;) {
@@ -1665,10 +1722,13 @@ function forwardGapAscend(
     if (row.type === 'fn' && next >= args.length && isClosed(row)) {
       return flipCloseFwd(env, cellRef.path, row);
     }
+    // A PENDING argument ahead is nearer than any fence behind it: it collapses
+    // with its comma before the climb reaches the call's own `)`.
+    if (next < args.length && args[next] === null) {
+      return delPendingCell(env, cellRef.path, next, caret, ctx);
+    }
     if (next < args.length && args[next] !== null) {
-      const target = args[next] as NodeJson;
-      if (target.type === 'glyph') return delExprCell(env, { at: 'cell', path: cellRef.path, index: next }, caret, ctx.functions);
-      return delNoop(caret); // structures / rows / tokens ahead: unruled mirrors
+      return forwardCell(env, cellRef.path, next, args[next] as NodeJson, caret, ctx);
     }
     const rowRef = refOfPath(cellRef.path);
     if (rowRef.at === 'cell') {
