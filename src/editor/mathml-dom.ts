@@ -247,6 +247,12 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
     fenceByRef.set(fenceRefKey({ path, side }), glyph);
   };
 
+  /** True iff the ARMED boundary the caret opened stands at `index` of the row
+   *  at `path` — the neutral separation a space press paints until the next key
+   *  decides (a paint only; the tree has no carrier there yet). */
+  const armedAt = (path: Path, index: number): boolean =>
+    opts.armedGap !== undefined && opts.armedGap.index === index && pathKey(opts.armedGap.path) === pathKey(path);
+
   /** The bare seam-marker mspace: the wide red carrier, byte-parallel with the
    *  string renderer's SEAM_MARKER bytes (the parity pin catches drift). */
   const seamMspace = (): Element => {
@@ -421,6 +427,11 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         const sepEls: (Element | undefined)[] = [];
         const bareCells: number[] = [];
         fn.args.forEach((arg, i) => {
+          // The armed gap is the row's, call argument rows included: the press
+          // opens a cell at this boundary and the next key fills it.
+          if (armedAt(path, i) && !(i === 0 && isOpenCall(fn))) {
+            mrow.appendChild(gapMarker(path, i, 'pair', 'space'));
+          }
           if (i > 0) {
             const comma = mo(',', false);
             registerSeparator(comma, path, i);
@@ -432,6 +443,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
             for (const f of rowChild(path, i, arg)) mrow.appendChild(f);
           }
         });
+        if (armedAt(path, fn.args.length)) mrow.appendChild(gapMarker(path, fn.args.length, 'pair', 'space'));
         anchorBareCells(path, mrow, bareCells, sepEls);
         // close = false: the closing fence is absent — the row stands
         // open (the missing-close state stays addressable through the map).
@@ -531,9 +543,6 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         // marker itself.
         const expr = node as ExprNode;
         const gapByIndex = new Map(exprRenderedGaps(expr.cells).map((gap) => [gap.index, gap.paint]));
-        const armed = opts.armedGap;
-        const armedAt = (i: number): boolean =>
-          armed !== undefined && pathKey(armed.path) === pathKey(path) && armed.index === i;
         const mrow = el('mrow');
         expr.cells.forEach((cell, i) => {
           const paint = gapByIndex.get(i);
@@ -541,10 +550,10 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
           // An ARMED seam paints the neutral separation the space press opened:
           // the tree has no carrier there yet (the next key decides whether the
           // pair is licensed — dot — rejected — red — or joined away).
-          else if (armedAt(i)) mrow.appendChild(gapMarker(path, i, 'pair', 'space'));
+          else if (armedAt(path, i)) mrow.appendChild(gapMarker(path, i, 'pair', 'space'));
           for (const f of fragment(cell, [...path, i])) mrow.appendChild(f);
         });
-        if (armedAt(expr.cells.length)) mrow.appendChild(gapMarker(path, expr.cells.length, 'pair', 'space'));
+        if (armedAt(path, expr.cells.length)) mrow.appendChild(gapMarker(path, expr.cells.length, 'pair', 'space'));
         return own(path, [mrow], mrow);
       }
       case 'glyph': {

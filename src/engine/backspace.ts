@@ -309,18 +309,36 @@ function baseFenceSpill(
     base: { type: 'expr', cells: [] } as NodeJson,
     exp: (pow as { readonly exp: NodeJson | null }).exp,
   } as NodeJson;
-  const spilled = [...cells, broken];
+  // The deleted half is GONE: the spill is what survives beside it.
+  const spilled = [...cells.slice(0, ref.index), ...cells.slice(ref.index + 1), broken];
+  const powIndex = spilled.length - 1;
   const outer = refOfPath(slot.path);
   if (outer.at === 'cell') {
     const enclosing = nodeAt(env, outer.path);
-    if (enclosing === null || enclosing.type !== 'expr') return null;
+    if (enclosing === null) return null;
+    if (enclosing.type !== 'expr') {
+      // A CALL's argument is one node of its args array: the spilled cells are
+      // that argument's row (an arg cell holds an expr), never a flat splice.
+      const to: Caret = { kind: 'row', path: pathOfRef(outer), index: powIndex };
+      return {
+        ops: [
+          {
+            op: 'place',
+            node: { type: 'expr', cells: spilled } as NodeJson,
+            at: replacePosOfRef(outer),
+            to,
+          },
+        ],
+        caret: to,
+      };
+    }
     const outerCells = rowArgs(enclosing);
     const next: (NodeJson | null)[] = [
       ...outerCells.slice(0, outer.index),
       ...spilled,
       ...outerCells.slice(outer.index + 1),
     ];
-    const to: Caret = { kind: 'row', path: outer.path, index: outer.index + cells.length };
+    const to: Caret = { kind: 'row', path: outer.path, index: outer.index + powIndex };
     // The rebuilt ROW replaces the row itself (a cell cannot hold a row).
     return {
       ops: [{ op: 'place', node: { type: 'expr', cells: next } as NodeJson, at: replacePosOfRef(refOfPath(outer.path)), to }],
@@ -328,7 +346,7 @@ function baseFenceSpill(
     };
   }
   // A slot's content / the root holds one node: the spill becomes a row there.
-  const to: Caret = { kind: 'row', path: pathOfRef(outer), index: cells.length };
+  const to: Caret = { kind: 'row', path: pathOfRef(outer), index: powIndex };
   return {
     ops: [{ op: 'place', node: { type: 'expr', cells: spilled } as NodeJson, at: replacePosOfRef(outer), to }],
     caret: to,

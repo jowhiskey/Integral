@@ -147,3 +147,23 @@ describe('the vertical arrival station', () => {
   });
 });
 
+
+describe('a slot-entered structure owns the flank in front of it (the `=` gap)', () => {
+  it('`x = 1/2`: the rhs is entered THROUGH the fraction\'s flank, so the denominator\'s left end is not a wall', () => {
+    // The `=` is drawn between the assign's two slots, so the rhs is entered from
+    // OUTSIDE its content: the fraction's left flank (the pixel right of the `=`)
+    // is a station of its own — the same place a lone fraction has at the
+    // document edge. Without it the denominator's left end noops and there is
+    // nothing between the `=` and the fraction.
+    const e = env(asg(sym('x'), frac(num(1), num(2))));
+    const entry = nd(['rhs'], 'left');
+    // → from the lhs end reaches the entrance, then the numerator's start
+    expect(walk(e, tk(['lhs'], 1), 'right', 3)).toEqual([entry, tk(['rhs', 'num'], 0), tk(['rhs', 'num'], 1)]);
+    // ← from the denominator's start climbs out through it, never a dead end
+    expect(walk(e, tk(['rhs', 'den'], 0), 'left', 3)).toEqual([entry, tk(['lhs'], 1), tk(['lhs'], 0)]);
+    // ← from the numerator's start is the same entrance (the structure's own edge)
+    expect(resolveMove(e, tk(['rhs', 'num'], 0), 'left')).toEqual(entry);
+    // and the entrance paints at the fraction's left edge: one station, one stop
+    expect(walk(e, tk(['rhs', 'den'], 1), 'left', 2)).toEqual([tk(['rhs', 'den'], 0), entry]);
+  });
+});

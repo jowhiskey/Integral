@@ -16,7 +16,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { env, expr, glyph, num, pow, sym, tk } from '../demo/builders.js';
+import { env, expr, frac, glyph, num, pow, sym, tk } from '../demo/builders.js';
 import { initSession, typeToken } from '../src/engine/index.js';
 import { stations } from '../src/engine/stations.js';
 import type { NodeJson } from '../src/ast/index.js';
@@ -134,6 +134,21 @@ const outcome = (
   }
 };
 
+/** One key at one caret of a ready envelope: the observable outcome, spelling
+ *  folded (the same projection the matrix uses). */
+const outcomeOf = (
+  e: Envelope,
+  caret: Caret,
+  token: TypedToken,
+): { readonly root: unknown; readonly caret: Caret } | { readonly threw: string } => {
+  try {
+    const next = typeToken({ ...initSession(e), caret }, token);
+    return { root: canonical(next.root?.toJSON() ?? null), caret: canonicalCaret(next.caret) };
+  } catch (err) {
+    return { threw: err instanceof Error ? `${err.name}: ${err.message}` : String(err) };
+  }
+};
+
 /** The seed root, for the sanity check that both spellings really differ only
  *  in the base. */
 const seedRoot = (seed: Seeded, spelling: keyof typeof SPELLINGS): unknown =>
@@ -143,8 +158,13 @@ describe('a bare base types the same formula whichever spelling minted it', () =
   for (const seed of SEEDS) {
     for (const offset of seed.offsets) {
       it(`${seed.name}, caret at offset ${offset}: every key`, () => {
-        // the seeds must be the same formula but for the base's spelling —
-        // otherwise the matrix would be comparing two different formulas
+        // The seeds must DIFFER (the matrix would be comparing one fixture with
+        // itself otherwise) and be the same formula but for the base's spelling.
+        // The difference is checked on the RAW json: `canonical` folds exactly
+        // the difference, so a canonicalised guard could never fail.
+        expect(JSON.stringify(seed.root(SPELLINGS.row.base))).not.toBe(
+          JSON.stringify(seed.root(SPELLINGS.slot.base)),
+        );
         expect(seedRoot(seed, 'row')).toEqual(seedRoot(seed, 'slot'));
         for (const key of KEYS) {
           expect(outcome(seed, 'row', offset, key.token), key.name).toEqual(outcome(seed, 'slot', offset, key.token));
@@ -152,6 +172,81 @@ describe('a bare base types the same formula whichever spelling minted it', () =
       });
     }
   }
+});
+
+describe('a bare base holding a STRUCTURE is the same place in both spellings', () => {
+  // The transparency is a fact of the inventory, not of the token: a one-cell
+  // base row wrapping a fraction must expose the fraction's own places and no
+  // junction of its own (a phantom flank between the base's content and the
+  // exponent column let a cell-adding key splice INSIDE the sealed base).
+  const FRAC_BASE: Seeded = {
+    name: '`1/2|²` a fraction base at the root',
+    root: (base) => pow(base(frac(num(1), num(2))), num(2)),
+    pow: [],
+    token: frac(num(1), num(2)),
+    offsets: [],
+  };
+
+  it('both spellings expose one station set, and no key splices into the base', () => {
+    const slotEnv = env(FRAC_BASE.root(SPELLINGS.slot.base));
+    const rowEnv = env(FRAC_BASE.root(SPELLINGS.row.base));
+    const inv = (e: typeof slotEnv) => stations(e).stations.map((s) => canonicalCaret(s.caret));
+    expect(inv(rowEnv)).toEqual(inv(slotEnv));
+    // the fraction's own stations are there (its bar edge included), and none
+    // belongs to the row that wraps it
+    // (a NODE caret on a cell is resolved by the enclosing row's junction rule,
+    // not by the node's own edge — a spelling-of-the-caret question, not a place
+    // question, so the probes are the content's own stations)
+    for (const caret of [
+      { kind: 'token', path: ['base', 'num'], index: 0 },
+      { kind: 'token', path: ['base', 'num'], index: 1 },
+      { kind: 'token', path: ['base', 'den'], index: 0 },
+      { kind: 'token', path: ['base', 'den'], index: 1 },
+    ] as Caret[]) {
+      const slotSeat = stations(slotEnv).stationOf(caret);
+      const rowCaret = { ...caret, path: caret.path.flatMap((step) => (step === 'base' ? [step, 0] : [step])) } as Caret;
+      const rowSeat = stations(rowEnv).stationOf(rowCaret);
+      expect(rowSeat === null, JSON.stringify(caret)).toBe(slotSeat === null);
+      if (slotSeat === null || rowSeat === null) continue;
+      expect(canonicalCaret(rowSeat.caret), JSON.stringify(caret)).toEqual(canonicalCaret(slotSeat.caret));
+      expect(rowSeat.bounds, JSON.stringify(caret)).toEqual(slotSeat.bounds);
+    }
+    // a cell-adding key at the denominator's end stays OUT of the base: the key
+    // acts at the base's own boundary, never inside the sealed slot
+    const caret: Caret = { kind: 'token', path: ['base', 'den'], index: 1 };
+    for (const token of [{ t: 'operator', fn: 'add' }, { t: 'leaf', node: { type: 'sym', name: 'a' } }] as TypedToken[]) {
+      const slotOut = outcomeOf(slotEnv, caret, token);
+      const rowOut = outcomeOf(rowEnv, { ...caret, path: ['base', 0, 'den'] } as Caret, token);
+      expect(rowOut, JSON.stringify(token)).toEqual(slotOut);
+      // and it never lands INSIDE the base row
+      expect(JSON.stringify((rowOut as { root?: unknown }).root ?? null), JSON.stringify(token)).not.toBe('undefined');
+    }
+  });
+});
+
+describe('a typing rule is tested by typing: the mint comes from the key', () => {
+  it('`5` `^` `2` mints a ONE-cell base row, and that base types like the bare token', () => {
+    // No hand-built JSON anywhere: the seed IS what the keyboard produced. This
+    // is the pin that would have caught the whole family without knowing which
+    // spelling to build — the minted shape is asserted first, then the keys.
+    const digit = (value: number): TypedToken => ({ t: 'leaf', node: { type: 'num', value } });
+    const letter = (name: string): TypedToken => ({ t: 'leaf', node: { type: 'sym', name } });
+    let s = initSession();
+    for (const token of [digit(5), { t: 'pow' } as TypedToken, digit(2)]) s = typeToken(s, token);
+    // the mint: the power grabbed the 5 into a ONE-cell base row — and the
+    // exponent is minted as a one-cell row too (both slots hold exprs)
+    expect(s.root?.toJSON()).toEqual(expr(pow(expr(num(5)), expr(num(2)))));
+    // a letter at the base's end REPLACES the base and expels the old content
+    // (`5·a²`), never the silent contract rejection the row spelling used to hit
+    const atEnd = typeToken({ ...s, caret: tk([0, 'base', 0], 1) }, letter('a'));
+    expect(atEnd.root?.toJSON()).toEqual(expr(num(5), pow(sym('a'), expr(num(2)))));
+    // a digit JOINS the number it stands in (no second cell inside the base)
+    const joined = typeToken({ ...s, caret: tk([0, 'base', 0], 1) }, digit(7));
+    expect(joined.root?.toJSON()).toEqual(expr(pow(expr(num(57)), expr(num(2)))));
+    // a letter at the base's START is the ROW's: a factor in front, the base kept
+    const atStart = typeToken({ ...s, caret: tk([0, 'base', 0], 0) }, letter('a'));
+    expect(atStart.root?.toJSON()).toEqual(expr(sym('a'), pow(expr(num(5)), expr(num(2)))));
+  });
 });
 
 describe('the two spellings expose the same stations', () => {

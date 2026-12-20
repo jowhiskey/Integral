@@ -185,20 +185,23 @@ type Place =
 
 const pathKey = (path: Path): string => path.map((step) => String(step)).join('/');
 
-/** True iff the cell holds a power's BARE base spelled as a one-cell row —
- *  `base: expr([tok])`, the shape the `^` key mints, as opposed to the bare
- *  token spelling `base: tok`. The two are the same place: a base holds one
- *  operand and takes no second cell, so the row around it owns no boundary of
- *  its own — the enclosing row's boundary in front of the POWER and the
- *  power's own edges are the places there. */
-function isSoloBaseRow(env: Envelope, ref: { readonly path: Path; readonly index: number }): boolean {
-  if (ref.index !== 0) return false;
-  const row = nodeAt(env, ref.path);
-  if (row === null || row.type !== 'expr') return false;
+/** The ONE cell of a row that is a power's BARE base spelled as a one-cell
+ *  row — `base: expr([cell])`, the shape the `^` key mints — as opposed to the
+ *  bare spelling `base: cell`. The two are ONE place: a base holds one operand
+ *  and takes no second cell, so such a row is TRANSPARENT — it owns no place
+ *  of its own, the inventory builds through it to the cell, and its boundaries
+ *  are the power's (the enclosing row's boundary in front of the POWER, and no
+ *  boundary behind it). Null for every other row. */
+function soloBaseRowOf(env: Envelope, rowPath: Path): NodeJson | null {
+  const row = nodeAt(env, rowPath);
+  if (row === null || row.type !== 'expr') return null;
   const args = rowArgs(row);
-  if (args.length !== 1 || (args[0] ?? null) === null) return false;
-  const owner = refOfPath(ref.path);
-  return owner.at === 'slot' && owner.slot === 'base' && nodeAt(env, owner.path)?.type === 'pow';
+  if (args.length !== 1) return null;
+  const cell = args[0];
+  if (cell === null || cell === undefined) return null;
+  const owner = refOfPath(rowPath);
+  if (owner.at !== 'slot' || owner.slot !== 'base') return null;
+  return nodeAt(env, owner.path)?.type === 'pow' ? cell : null;
 }
 
 /** The nearest CELL holding the node at `path` — the cell a slot path descends
@@ -211,7 +214,7 @@ function enclosingCell(env: Envelope, path: Path): { readonly path: Path; readon
   for (let len = path.length; len > 0; len -= 1) {
     const ref = refOfPath(path.slice(0, len));
     if (ref.at !== 'cell') continue;
-    if (isSoloBaseRow(env, ref)) continue;
+    if (soloBaseRowOf(env, ref.path) !== null) continue;
     return { path: ref.path, index: ref.index };
   }
   return null;
@@ -496,6 +499,11 @@ function junctionPlace(env: Envelope, rowPath: Path, index: number): Place | nul
   const row = nodeAt(env, rowPath);
   if (row === null || !isRowNode(row) || isBareHead(row)) return null;
   const args = rowArgs(row);
+  // A power's bare base spelled as a one-cell row is the BASE, not a row: behind
+  // its content there is no boundary of its own (a base takes no second cell),
+  // so the row's end IS its content's end — the place the bare spelling has.
+  const solo = soloBaseRowOf(env, rowPath);
+  if (solo !== null && index === args.length) return contentEndOf(env, solo, [...rowPath, 0]);
   // The enclosing structure's own box edge owns a slot-content row's outer
   // boundary: the row's gap there would paint on the structure's edge, and
   // "insert a cell at the base's start" is refused by the contract while
@@ -714,7 +722,15 @@ class Builder {
   // ——— Nodes ———
 
   private buildNode(node: NodeJson, path: Path, v: Vertical, dropFirst = false): Ends {
-    if (isRowNode(node)) return this.buildRow(node, path, v);
+    if (isRowNode(node)) {
+      // A power's bare base spelled as a one-cell ROW is the BASE, not a row: it
+      // owns no place of its own, so the inventory builds through to the cell —
+      // one station set whichever spelling minted it (a cell-adding key can
+      // never splice into the sealed base, and no phantom flank stands between
+      // the base's content and the exponent column).
+      const solo = soloBaseRowOf(this.env, path);
+      return solo === null ? this.buildRow(node, path, v) : this.buildNode(solo, [...path, 0], v, dropFirst);
+    }
     if (node.type === 'glyph' || node.type === 'unit') return NO_ENDS;
     if (isTokenNode(node) || node.type === 'sub') return this.buildToken(node, path, v, dropFirst);
     return this.buildSlots(node, path, v);
@@ -813,12 +829,23 @@ class Builder {
       regions.set(slot, ends);
       for (const id of ends.all) all.push(id);
     }
-    // The horizontal chain: a slot flows into the next with no junction.
+    // The horizontal chain: a slot flows into the next with no junction —
+    // except where the next slot's content owns a flank on its left (a
+    // fraction's bar edge, the `=`'s right side): a structure is entered from
+    // OUTSIDE, so the flow passes through that flank and its stacked lines
+    // start there too. Without it the `=` gap has no station and a
+    // denominator's left end is a wall.
     for (let i = 1; i < chain.length; i += 1) {
       const previous = regions.get(chain[i - 1]);
       const next = regions.get(chain[i]);
       if (previous === undefined || next === undefined) continue;
-      this.flowInto(previous.exits, next.first);
+      const entry = this.contentFlank(node, path, chain[i], 'left', verticals.get(chain[i]) ?? v);
+      if (entry === null) {
+        this.flowInto(previous.exits, next.first, next.backstops);
+        continue;
+      }
+      this.flowInto(previous.exits, entry);
+      this.flowInto([entry], next.first, next.backstops);
     }
     // Every slot that does not flow onward leaves the container.
     const flowingOn = new Set(chain.slice(0, -1));
@@ -841,6 +868,19 @@ class Builder {
       .map((slot) => regions.get(slot)?.first ?? null)
       .filter((id): id is number => id !== null);
     return { first, last, all, exits, backstops };
+  }
+
+  /** The station at a slot content's own border on `side` — the flank "in front
+   *  of / behind" a structure whose drawn box extends past its content (a
+   *  fraction's bar edge, right of the `=`). Null when the content's own edge IS
+   *  the slot's (a token), when the OWNER's box owns that side (a power's base,
+   *  `enclosureSide`), or when the slot holds nothing. */
+  private contentFlank(owner: NodeJson, path: Path, slot: SlotName, side: FlankSide, v: Vertical): number | null {
+    if (enclosureSide(owner, slot) === side) return null;
+    const content = slotValue(owner, slot);
+    if (content === null || slotIsBroken(owner, slot)) return null;
+    const place = edgePlace(this.env, content, [...path, slot], side);
+    return place === null || place.k !== 'flank' ? null : this.place(place, v);
   }
 
   /** One fixed slot's content. */

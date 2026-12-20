@@ -132,15 +132,11 @@ export function armedGapOf(env: Envelope, caret: Caret): { readonly path: Path; 
   if (caret.boundary !== true) return null;
   const seat = stations(env).stationOf(caret);
   if (seat === null) return null;
+  // A seam spells itself; a TOKEN edge paints only where it IS a row boundary
+  // (the inventory's `bounds`) — a sealed base's edge is no boundary at all, so
+  // no gap is painted inside the power's box, in either spelling.
   if (seat.spot.kind === 'seam') return { path: seat.spot.path, index: seat.spot.index };
-  if (seat.spot.kind !== 'tok' || seat.spot.label !== undefined) return null;
-  const ref = refOfPath(seat.spot.path);
-  if (ref.at !== 'cell') return null;
-  const node = nodeAt(env, seat.spot.path);
-  if (node === null) return null;
-  const len = tokenText(node).length;
-  if (seat.spot.offset !== 0 && seat.spot.offset !== len) return null;
-  return { path: ref.path, index: seat.spot.offset === 0 ? ref.index : ref.index + 1 };
+  return seat.bounds ?? null;
 }
 
 /** Resolve the spec against the rendered maps (the anchor element only —
