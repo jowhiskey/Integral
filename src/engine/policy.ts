@@ -296,12 +296,45 @@ function boundaryOf(seat: Place): { readonly path: Path; readonly index: number 
   return null;
 }
 
+/** The power whose SEALED base this token is, in either spelling of a bare
+ *  base: the token standing in the slot itself (`base: tok`, what hand-built
+ *  JSON and a fill write) or the one cell of a one-cell row
+ *  (`base: expr([tok])`, what the `^` key mints). The two are ONE place — a
+ *  base holds a single operand and takes no second cell — so every sealed
+ *  reader asks here instead of testing the path's shape. `powPath` is the
+ *  power's own path; `path` is the token's. Null for every other token. */
+function sealedBaseOf(
+  env: Envelope,
+  spot: Spot & { readonly kind: 'tok' },
+): { readonly powPath: Path; readonly path: Path } | null {
+  if (spot.label !== undefined) return null;
+  const ref = refOfPath(spot.path);
+  if (ref.at === 'slot') {
+    if (ref.slot !== 'base' || nodeAt(env, ref.path)?.type !== 'pow') return null;
+    return { powPath: ref.path, path: spot.path };
+  }
+  if (ref.at !== 'cell' || ref.index !== 0) return null;
+  const row = nodeAt(env, ref.path);
+  if (row === null || row.type !== 'expr' || rowArgs(row).length !== 1) return null;
+  const owner = refOfPath(ref.path);
+  if (owner.at !== 'slot' || owner.slot !== 'base' || nodeAt(env, owner.path)?.type !== 'pow') return null;
+  return { powPath: owner.path, path: spot.path };
+}
+
+/** The ref a bare base's replacement takes: the base SLOT, in both spellings.
+ *  A one-cell base row's cell can never hold an expr, and the base — not the
+ *  row around it — is the place the token really is. Null for every ordinary
+ *  token (its own ref is the target). */
+function baseSlotRef(env: Envelope, station: TokenStation): Ref | null {
+  const sealed = sealedBaseOf(env, { kind: 'tok', path: station.path, offset: station.offset });
+  return sealed === null ? null : refOfPath([...sealed.powPath, 'base']);
+}
+
 /** True iff the token place is a SEALED slot's content: a power's bare base or
  *  a subscript's label strings. One operand unit as a token, no second cell. */
 function isSealedToken(env: Envelope, spot: Spot & { readonly kind: 'tok' }): boolean {
-  const ref = refOfPath(spot.path);
-  if (spot.label !== undefined) return ref.at === 'cell';
-  return ref.at === 'slot' && ref.slot === 'base' && nodeAt(env, ref.path)?.type === 'pow';
+  if (spot.label !== undefined) return refOfPath(spot.path).at === 'cell';
+  return sealedBaseOf(env, spot) !== null;
 }
 
 /** Whether a text key EDITS the sealed token in place — the flat row's cell
@@ -331,9 +364,12 @@ function nameEdit(
 
 /** The row gap AFTER the row cell a sealed token belongs to — where a
  *  cell-adding key at the token acts (the cell's own exit), or null when the
- *  cell is not a row cell (a lone structure at the root or in a slot). */
-function sealedCellExit(spot: Spot & { readonly kind: 'tok' }): Caret | null {
-  const ref = refOfPath(spot.path);
+ *  cell is not a row cell (a lone structure at the root or in a slot). A bare
+ *  base, either spelling, belongs to the POWER's cell: the row around a
+ *  one-cell base row is not a row. */
+function sealedCellExit(env: Envelope, spot: Spot & { readonly kind: 'tok' }): Caret | null {
+  const base = sealedBaseOf(env, spot);
+  const ref = base === null ? refOfPath(spot.path) : refOfPath(base.powPath);
   const cell = ref.at === 'slot' ? refOfPath(ref.path) : ref;
   return cell.at === 'cell' ? { kind: 'row', path: cell.path, index: cell.index + 1 } : null;
 }
@@ -352,11 +388,11 @@ function sealedCellExit(spot: Spot & { readonly kind: 'tok' }): Caret | null {
  *  Null for every other sealed slot (a subscript's labels keep the cell exit)
  *  and for a power that is not a row cell (nothing to expel into). */
 function sealedBaseKey(ctx: Ctx, spot: Spot & { readonly kind: 'tok' }, token: TypedToken): EditingState | null {
-  const ref = refOfPath(spot.path);
-  if (ref.at !== 'slot' || ref.slot !== 'base') return null;
-  const pow = nodeAt(ctx.env, ref.path);
+  const sealed = sealedBaseOf(ctx.env, spot);
+  if (sealed === null) return null;
+  const pow = nodeAt(ctx.env, sealed.powPath);
   if (pow === null || pow.type !== 'pow') return null;
-  const cell = refOfPath(ref.path);
+  const cell = refOfPath(sealed.powPath);
   if (cell.at !== 'cell') return null;
   const row = nodeAt(ctx.env, cell.path);
   if (row === null || row.type !== 'expr') return null;
@@ -691,8 +727,13 @@ function pairAgainst(
  *  as the flat interior split — all wrapped in ONE expr (v2: no implicit
  *  rows, no pending nulls). */
 function juxtaposeToken(ctx: Ctx, station: TokenStation, newTok: NodeJson, side: 'before' | 'after' | 'split'): EditingState {
-  const { node, ref, offset } = station;
+  const { node, offset } = station;
   const text = stationText(station);
+  // A bare base spelled as a one-cell ROW is still the power's BASE: the pair
+  // replaces the base's content, never the row's cell (an expr is not a legal
+  // expr cell). The slot spelling resolves to the same ref, so both spellings
+  // write one shape.
+  const ref = baseSlotRef(ctx.env, station) ?? station.ref;
   const base = pathOfRef(ref);
   if (side === 'split' && offset > 0 && offset < text.length) {
     const split = tokenSplitAt(node, text, offset);
@@ -2539,7 +2580,8 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
   // (see sealedBaseKey); in a subscript's label it acts at the cell's exit.
   // Only a spot that is NOT the row boundary does any of that — at a boundary
   // the row's own reading decides.
-  if (spot.kind === 'tok' && isSealedToken(ctx.env, spot) && station0.kind === 'tok') {
+  const sealed = spot.kind === 'tok' && isSealedToken(ctx.env, spot) ? spot : null;
+  if (sealed !== null && station0.kind === 'tok') {
     const atBoundary = seat.bounds !== undefined;
     // At the ROW boundary only a same-type LETTER joins the name (the ruled
     // reversal); every other key is the row's — a digit in front of a number
@@ -2556,11 +2598,11 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
       }
     }
     if (!atBoundary) {
-      const inBase = sealedBaseKey(ctx, spot, token);
+      const inBase = sealedBaseKey(ctx, sealed, token);
       if (inBase !== null) return inBase;
     }
     if (!atBoundary && token.t !== 'space' && (addsCell(token) || token.t === 'leaf' || token.t === 'dot')) {
-      const exit = sealedCellExit(spot);
+      const exit = sealedCellExit(ctx.env, sealed);
       if (exit !== null) return typeToken({ ...state, caret: exit }, token, opts);
     }
   }
@@ -2584,8 +2626,10 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
     }
   }
   // A flat row holds the caret: a token's interior offset, a flank on a cell of
-  // it, a pending cell. The station is what the handlers read.
-  const exprPath = exprRowAt(ctx.env, seat.caret);
+  // it, a pending cell. The station is what the handlers read. A sealed base's
+  // row is NOT one of these: a one-cell base row is the power's base, so its
+  // token never reads as a row cell (the sealed block above said so).
+  const exprPath = sealed !== null ? null : exprRowAt(ctx.env, seat.caret);
   if (exprPath !== null) return exprTypeToken(ctx, exprPath, station0, token);
   // An empty position holds flat content as ONE expr (root = expr | assign |
   // null, slots hold exprs) — the root, any structure slot, fn arg cells,

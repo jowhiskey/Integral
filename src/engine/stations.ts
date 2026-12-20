@@ -185,13 +185,34 @@ type Place =
 
 const pathKey = (path: Path): string => path.map((step) => String(step)).join('/');
 
+/** True iff the cell holds a power's BARE base spelled as a one-cell row —
+ *  `base: expr([tok])`, the shape the `^` key mints, as opposed to the bare
+ *  token spelling `base: tok`. The two are the same place: a base holds one
+ *  operand and takes no second cell, so the row around it owns no boundary of
+ *  its own — the enclosing row's boundary in front of the POWER and the
+ *  power's own edges are the places there. */
+function isSoloBaseRow(env: Envelope, ref: { readonly path: Path; readonly index: number }): boolean {
+  if (ref.index !== 0) return false;
+  const row = nodeAt(env, ref.path);
+  if (row === null || row.type !== 'expr') return false;
+  const args = rowArgs(row);
+  if (args.length !== 1 || (args[0] ?? null) === null) return false;
+  const owner = refOfPath(ref.path);
+  return owner.at === 'slot' && owner.slot === 'base' && nodeAt(env, owner.path)?.type === 'pow';
+}
+
 /** The nearest CELL holding the node at `path` — the cell a slot path descends
  *  from (a power's base token sits in the power's cell of the enclosing row).
+ *  A solo base row is transparent: it is the power's base, not a row, so the
+ *  cell that counts is the one the POWER stands in (typing at the base's start
+ *  is typing at the power's, and the base's end is no boundary at all).
  *  Null when the node is not inside a row (the root, a lone structure). */
-function enclosingCell(path: Path): { readonly path: Path; readonly index: number } | null {
+function enclosingCell(env: Envelope, path: Path): { readonly path: Path; readonly index: number } | null {
   for (let len = path.length; len > 0; len -= 1) {
     const ref = refOfPath(path.slice(0, len));
-    if (ref.at === 'cell') return { path: ref.path, index: ref.index };
+    if (ref.at !== 'cell') continue;
+    if (isSoloBaseRow(env, ref)) continue;
+    return { path: ref.path, index: ref.index };
   }
   return null;
 }
@@ -619,7 +640,7 @@ class Builder {
    *  its structure's content start, the same one-station case. */
   private bound(id: number, place: Place, rowPath: Path, index: number): void {
     if (place.k !== 'token' || this.list[id].bounds !== undefined) return;
-    const ref = enclosingCell(place.path);
+    const ref = enclosingCell(this.env, place.path);
     if (ref === null || pathKey(ref.path) !== pathKey(rowPath)) return;
     const node = nodeAt(this.env, place.path);
     if (node === null) return;
