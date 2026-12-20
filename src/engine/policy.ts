@@ -2600,10 +2600,13 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
         ? { kind: 'row', path: hostPath, index: 1 }
         : tokenEndCaret([...hostPath, 0], wrapped.cell);
       // A BROKEN slot still holds a row (the empty one), so it is REPLACED —
-      // filling a pending operand, not inserting into an empty slot.
-      const broken = spot.ref.at === 'slot' && nodeAt(ctx.env, spot.ref.path) !== null &&
-        slotIsBroken(nodeAt(ctx.env, spot.ref.path)! as NodeJson, spot.ref.slot);
-      return place(ctx, wrapped.expr, broken ? replacePosOfRef(spot.ref) : posOf(spot.ref), to);
+      // filling a pending operand, not inserting into an empty slot. It fills
+      // with the BARE token, the spelling a sealed base keeps, so every
+      // spelling of the fill (row gap, flank, slot) mints one shape.
+      const owner = spot.ref.at === 'slot' ? nodeAt(ctx.env, spot.ref.path) : null;
+      const broken = owner !== null && slotIsBroken(owner as NodeJson, (spot.ref as { slot: SlotName }).slot);
+      if (broken) return place(ctx, wrapped.cell, replacePosOfRef(spot.ref), tokenEndCaret(hostPath, wrapped.cell));
+      return place(ctx, wrapped.expr, posOf(spot.ref), to);
     }
   }
   switch (token.t) {

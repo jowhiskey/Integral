@@ -383,7 +383,10 @@ describe('criterion 7 — a flush structure has ONE left station: the content st
     // … and typing at that place FILLS the pending operand (a replace, not an
     // insert into an empty slot: the broken slot still holds its empty row)
     const filled = typeToken(at(broken, slotCaret), TOKEN.b);
-    expect(cellsOf(filled).map((c) => c.type)).toEqual(['num', 'pow']);
+    // one shape whichever spelling of the place filled it: the BARE token, the
+    // way a sealed base is spelled (a wrapped row would change the typing
+    // surface of the fresh base — a name must grow, not gain a cell)
+    expect(cellsOf(filled)[1]).toEqual(pow(sym('b'), num(2)));
     expect(isEvaluable(fromJSON(envelopeOf(filled)))).toBe(true);
     // the VOID spelling is the other half of the same place: a □, and no seam
     const voided = fromJSON(env(expr(num(5), pow(null, num(2)))));
