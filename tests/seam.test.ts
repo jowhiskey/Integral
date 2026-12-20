@@ -410,6 +410,53 @@ describe('criterion 7 — a flush structure has ONE left station: the content st
     expect(toMathML(voided)).not.toContain('integral-seam');
   });
 
+  it('a removed FENCE spills the base and breaks it — `a+b)⟨seam⟩²`, resolved again by `*x`', () => {
+    // A base's fence IS its grouping: the contract allows a base row only as one
+    // operand unit or a fully paren-wrapped row, so deleting either half of the
+    // base row's OWN pair cannot leave a base behind. The content SPILLS into
+    // the row in front of the power and the base is left BROKEN — the storable
+    // seam state — with the caret on the seam's left flank (the row gap in front
+    // of the power). The typed key never leaves the place it stands in, and the
+    // spill is one op: one undo unit.
+    const fenced = () => expr(pow(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')), num(2)));
+    const broken = (): NodeJson => pow({ type: 'expr', cells: [] } as NodeJson, num(2));
+    const spilledExpected = (): NodeJson => expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'), broken());
+    const spilled = backspace(at(fenced(), tk([0, 'base', 1], 0)));
+    expect(spilled.root?.toJSON()).toEqual(spilledExpected());
+    expect(spilled.caret).toEqual({ kind: 'row', path: [], index: 5 });
+    expect(spilled.log.length).toBe(1); // one op, one unit
+    // the seam's left flank is the row gap in front of the broken power: an
+    // operator there is the ROW's, and the operand after it FILLS the base —
+    // which is how `a+b)*x²` resolves the power again
+    const multiplied = typeToken(spilled, TOKEN.mul);
+    expect(cellsOf(multiplied).map((c) => c.type)).toEqual(['glyph', 'sym', 'glyph', 'sym', 'glyph', 'glyph', 'pow']);
+    expect(cellsOf(typeToken(multiplied, TOKEN.b))[6]).toEqual(pow(sym('b'), num(2)));
+    // the mirror: Del on the base's `)` spills the same way, caret included
+    expect(forwardDelete(at(fenced(), tk([0, 'base', 3], 1))).root?.toJSON()).toEqual(spilledExpected());
+    // a ROW-cell power splices the spilled cells into that row at its own index
+    const inRow = expr(num(5), glyph('+'), pow(expr(glyph('('), sym('a'), glyph(')')), num(2)));
+    const rowSpill = backspace(at(inRow, tk([2, 'base', 1], 0)));
+    expect(rowSpill.root?.toJSON()).toEqual(expr(num(5), glyph('+'), glyph('('), sym('a'), glyph(')'), broken()));
+    expect(rowSpill.caret).toEqual({ kind: 'row', path: [], index: 5 });
+    // a slot's content holds the spilled cells as ONE row, and the caret sits in
+    // that row at the seam
+    const inFrac: NodeJson = { type: 'frac', num: pow(expr(glyph('('), sym('a'), glyph(')')), num(2)), den: num(3) } as NodeJson;
+    const fracSpill = backspace(at(inFrac, tk(['num', 'base', 1], 0)));
+    expect(fracSpill.caret).toEqual({ kind: 'row', path: ['num'], index: 3 });
+    expect(fracSpill.root?.toJSON()).toEqual({
+      type: 'frac',
+      num: expr(glyph('('), sym('a'), glyph(')'), broken()),
+      den: num(3),
+    });
+    // an INNER paren is not the base's own pair: the base keeps its fence and no
+    // spill happens (the row is still one wrapped unit)
+    const nested = expr(pow(expr(glyph('('), sym('a'), glyph('+'), glyph('('), sym('b'), glyph(')'), glyph(')')), num(2)));
+    const inner = backspace(at(nested, tk([0, 'base', 4], 0)));
+    expect(cellsOf(inner)[0]).toEqual(
+      pow(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'), glyph(')')), num(2)),
+    );
+  });
+
   it('a click at the base left edge seats the content start — the one station of that pixel', () => {
     // The row boundary in front of the cell and the base's own offset 0 are ONE
     // place, and the click answers in the inventory's spelling: the content

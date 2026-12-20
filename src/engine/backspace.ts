@@ -274,12 +274,75 @@ function d5Gate(
  *  boundary rejects it). No pending nulls, no implicit pairs: the backspace
  *  manufacturing machinery (glyphBond / gapMerge / headDelete's pair+fence
  *  fabrication) never runs on expr rows. */
+/**
+ * A base's FENCE is its grouping. The power-base contract allows a base row
+ * only as ONE operand unit or as a fully paren-wrapped row, so deleting either
+ * half of that pair cannot leave a base behind: the content SPILLS out into the
+ * container in front of the power and the base is left BROKEN — the seam state
+ * a broken base already is. `(a+b)²` minus its `(` → `a+b)⟨seam⟩²`, the caret
+ * on the seam's left flank (the power's own left flank, the row gap in front of
+ * it), and typing `*x` there resolves the power: `a+b)*x²`.
+ *
+ * The spill replaces the power's own position: a ROW cell splices the spilled
+ * cells into that row; a slot's content or the root holds them as one row.
+ * Null for every other cell — a non-fence glyph, an INNER paren (only the
+ * base's own pair groups it), a power that is not a plain expr cell.
+ */
+function baseFenceSpill(
+  env: Envelope,
+  ref: Extract<Ref, { at: 'cell' }>,
+): { readonly ops: readonly Op[]; readonly caret: Caret } | null {
+  const row = nodeAt(env, ref.path);
+  if (row === null || row.type !== 'expr') return null;
+  const cells = rowArgs(row);
+  const cell = cells[ref.index];
+  if (cell === null || cell === undefined || cell.type !== 'glyph') return null;
+  // Only the base row's OWN pair: its first cell as the open fence, its last as
+  // the close. An inner paren groups something inside the base, not the base.
+  if (!((ref.index === 0 && cell.glyph === '(') || (ref.index === cells.length - 1 && cell.glyph === ')'))) return null;
+  const slot = refOfPath(ref.path);
+  if (slot.at !== 'slot' || slot.slot !== 'base') return null;
+  const pow = nodeAt(env, slot.path);
+  if (pow === null || pow.type !== 'pow') return null;
+  const broken: NodeJson = {
+    type: 'pow',
+    base: { type: 'expr', cells: [] } as NodeJson,
+    exp: (pow as { readonly exp: NodeJson | null }).exp,
+  } as NodeJson;
+  const spilled = [...cells, broken];
+  const outer = refOfPath(slot.path);
+  if (outer.at === 'cell') {
+    const enclosing = nodeAt(env, outer.path);
+    if (enclosing === null || enclosing.type !== 'expr') return null;
+    const outerCells = rowArgs(enclosing);
+    const next: (NodeJson | null)[] = [
+      ...outerCells.slice(0, outer.index),
+      ...spilled,
+      ...outerCells.slice(outer.index + 1),
+    ];
+    const to: Caret = { kind: 'row', path: outer.path, index: outer.index + cells.length };
+    // The rebuilt ROW replaces the row itself (a cell cannot hold a row).
+    return {
+      ops: [{ op: 'place', node: { type: 'expr', cells: next } as NodeJson, at: replacePosOfRef(refOfPath(outer.path)), to }],
+      caret: to,
+    };
+  }
+  // A slot's content / the root holds one node: the spill becomes a row there.
+  const to: Caret = { kind: 'row', path: pathOfRef(outer), index: cells.length };
+  return {
+    ops: [{ op: 'place', node: { type: 'expr', cells: spilled } as NodeJson, at: replacePosOfRef(outer), to }],
+    caret: to,
+  };
+}
+
 function exprCellDeath(
   env: Envelope,
   ref: Extract<Ref, { at: 'cell' }>,
   kind: BackspaceKind,
   functions: ReadonlySet<string> = dfltFunctions(),
 ): BackspaceDecision {
+  const spill = baseFenceSpill(env, ref);
+  if (spill !== null) return { kind: 'open-fence', ops: spill.ops, caret: spill.caret };
   const row = nodeAt(env, ref.path);
   if (row === null || row.type !== 'expr') {
     return { kind, ops: [{ op: 'deleteAt', at: posOfRef(ref) }], caret: freedSpot(ref) };
@@ -1231,6 +1294,8 @@ function delExprCell(
   caret: Caret,
   functions: ReadonlySet<string> = dfltFunctions(),
 ): DeleteDecision {
+  const spill = baseFenceSpill(env, ref);
+  if (spill !== null) return { kind: 'open-fence', ops: spill.ops, caret: spill.caret };
   const row = nodeAt(env, ref.path);
   if (row !== null && row.type === 'expr') {
     const cells = rowArgs(row);
