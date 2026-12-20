@@ -341,7 +341,12 @@ describe('aliases: the same position spelled the other way', () => {
     // the row end beside it is NOT the exponent's end: the gap after a flush
     // structure is a place of its own, and `rw[]#3` spells it.
     expect(seat(inv, rw([], 3))).toBe('rw[]#3');
-    expect(seat(inv, nd([2], 'right'))).toBe('rw[]#3');
+    // A node caret WITH a side is the node's OWN drawn edge, and the power's box
+    // ends where its exponent ends (rule 2a) — so its right side is the
+    // exponent's end, the station just before the gap. (It read as the gap
+    // while the node branch ignored `side`; the gap is one press further on.)
+    expect(seat(inv, nd([2], 'right'))).toBe('tk[2,"exp"]@1');
+    expect(resolveMove(doc, nd([2], 'right'), 'right')).toEqual(rw([], 3));
   });
 
   it('seats an assignment root’s own caret at its left edge', () => {

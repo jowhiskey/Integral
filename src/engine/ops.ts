@@ -39,7 +39,8 @@ import {
 } from './caret.js';
 import { EngineError } from './errors.js';
 import { cloneEnvelope, samePath } from './internal.js';
-import { NAV_PROFILES, entryStation, resolveMove, type NavDir } from './nav.js';
+import { resolveMove, type NavDir } from './nav.js';
+import { stations } from './stations.js';
 
 /** Where an op acts — always an explicit path, never a policy decision.
  *
@@ -190,7 +191,7 @@ export function initSession(envelope?: unknown, vocabulary?: StaticVocabulary): 
   const caret: Caret =
     t === 'fn' || t === 'frac' || t === 'pow' || t === 'root'
       ? { kind: 'node', path: [], side: 'right' }
-      : (entryStation(env, [], 'right', NAV_PROFILES) ?? { kind: 'node', path: [] });
+      : (stations(env).lastAt([])?.caret ?? { kind: 'node', path: [] });
   return { root, caret, log: [], redo: [], vocabulary };
 }
 
@@ -574,7 +575,7 @@ export function firstEmpty(node: NodeJson): { index: number } | { slot: SlotName
     const index = args.findIndex((cell) => cell === null);
     return index === -1 ? null : { index };
   }
-  const flow = NAV_PROFILES[node.type]?.flow ?? slotsOf(node);
+  const flow = slotsOf(node); // declaration order IS the flow order
   for (const slot of flow) {
     if (slotValue(node, slot) === null) return { slot };
   }

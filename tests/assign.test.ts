@@ -408,9 +408,22 @@ describe('A4 — BS/Del at the `=` glyph removes it and splices the sides into o
       { kind: 'slot', path: [], slot: 'rhs' },
     );
     expect(delNoop.kind).toBe('noop');
-    const descend = backspace(at(asg(expr(sym('a')), expr(sym('b'), glyph('+'), sym('c'))), nodeC([])));
-    expectTree(descend, asg(expr(sym('a')), expr(sym('b'), glyph('+'))));
-    expect(descend.caret).toEqual({ kind: 'row', path: ['rhs'], index: 2 });
+    // The after-station is the rhs's own end — every spelling of that place
+    // descends into it (one reader: the station, not the caret's shape).
+    const doc = asg(expr(sym('a')), expr(sym('b'), glyph('+'), sym('c')));
+    for (const caret of [tok(['rhs', 2], 1), row(['rhs'], 3)] as const) {
+      const descend = backspace(at(doc, caret));
+      expectTree(descend, asg(expr(sym('a')), expr(sym('b'), glyph('+'))));
+      expect(descend.caret).toEqual({ kind: 'row', path: ['rhs'], index: 2 });
+    }
+    // A SIDE-LESS node caret is the assign's LEFT face — the reading the typing
+    // surface already had (`nodeC([])` + `=` above types as the lhs start), now
+    // shared by deletion: the lhs start is the formula start, so the key is the
+    // silent no-op (zero ops, nothing moves), never the rhs tail.
+    const sideLess = decideBackspace(envelopeOf(at(doc, nodeC([]))), nodeC([]));
+    expect(sideLess.kind).toBe('noop');
+    expect(sideLess.ops).toEqual([]);
+    expect(sideLess.caret).toEqual({ kind: 'token', path: ['lhs', 0], index: 0 });
   });
 });
 

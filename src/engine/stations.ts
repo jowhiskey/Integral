@@ -167,6 +167,16 @@ export interface Inventory {
   keyOf(caret: Caret): string | null;
   /** The station a place key names, or null. */
   at(key: string): Station | null;
+  /** The FIRST station inside the subtree at `path` — the leftmost rest position
+   *  of that region (a token's offset 0, a structure's entry station, the
+   *  boundary in front of a row's first cell). Null for a node that owns no
+   *  place at all (a glyph, an atomic label, a bare head) or a path this
+   *  envelope does not hold. */
+  firstAt(path: Path): Station | null;
+  /** The LAST station inside the subtree at `path` — the region's end (a token's
+   *  end, a stacked container's content end, the boundary behind a row's last
+   *  cell). */
+  lastAt(path: Path): Station | null;
 }
 
 // ——— The place descriptor ———
@@ -309,8 +319,9 @@ const isFlankable = (node: NodeJson): boolean =>
 /** True iff the node is a bare function head — an unclosed call carrying an
  *  EMPTY argument row (`close:false`, no □). Its drawn extent exceeds its
  *  content (there is none), so it owns no interior place: it is crossed like
- *  a glyph, the row gaps on either side being the stations. */
-const isBareHead = (node: NodeJson): boolean =>
+ *  a glyph, the row gaps on either side being the stations. Exported because
+ *  the shape is a rule other readers name. */
+export const isBareHead = (node: NodeJson): boolean =>
   node.type === 'fn' && !containerClosed(node) && rowArgs(node).length === 0;
 
 /** True iff the row's content starts at the row's own left edge: its first
@@ -382,13 +393,25 @@ const slotFlow: Readonly<Record<string, readonly SlotName[]>> = {
   assign: ['lhs', 'rhs'],
 };
 
-/** The horizontal chain: each slot flows right into the next with no
- *  junction between them. A stacked layout (a fraction) has none. */
+/** The horizontal chain: each slot flows right into the next with no junction
+ *  between them. A stacked layout (a fraction) has none. Exported because
+ *  Home/End cross the same one visual row — one table, so the two readers can
+ *  never disagree about which slots are adjacent. */
 const slotChain: Readonly<Record<string, readonly SlotName[]>> = {
   pow: ['base', 'exp'],
   root: ['index', 'radicand'],
   assign: ['lhs', 'rhs'],
 };
+
+/** The slot next to `slot` along its container's horizontal chain, in the
+ *  direction of travel (`right` = the chain's forward step, `left` = back). Null
+ *  at the chain's end. */
+export function chainFrom(type: NodeJson['type'], slot: SlotName, dir: 'left' | 'right'): SlotName | null {
+  const chain = slotChain[type] ?? [];
+  const i = chain.indexOf(slot);
+  if (i < 0) return null;
+  return chain[i + (dir === 'right' ? 1 : -1)] ?? null;
+}
 
 /** The slot a container's right boundary rides (its horizontal interface). A
  *  fraction's right edge is its numerator, never the geometrically adjacent
@@ -437,7 +460,14 @@ function activeSlots(node: NodeJson): SlotName[] {
  *  or end spells. Null when the node has no place there (an atomic label, a
  *  fence glyph). */
 function edgePlace(env: Envelope, node: NodeJson, path: Path, side: FlankSide): Place | null {
-  if (isFlankable(node) && !flankIsTwin(node, side)) return { k: 'flank', path, side };
+  // The DOCUMENT's own right border is a place even where the root's content
+  // edge IS that pixel (R5): a trailing script must not wall the caret in — a
+  // lone `x²` would otherwise have no station to its right at all, and the walk
+  // would dead-end at the exponent's end. Inside a row the same pixel belongs to
+  // the row's gap, and a cell's own edge keeps the twin rule; the left border
+  // keeps it too (← out of a lone power's base is the ruled no-op).
+  const border = path.length === 0 && side === 'right';
+  if (isFlankable(node) && (border || !flankIsTwin(node, side))) return { k: 'flank', path, side };
   if (node.type === 'num' || node.type === 'sym') {
     return { k: 'token', path, offset: side === 'left' ? 0 : tokenText(node).length };
   }
@@ -500,6 +530,47 @@ function startRetired(env: Envelope, rowPath: Path, index: number): boolean {
   const own = edgePlace(env, cell, [...rowPath, index], 'left');
   const junction = junctionPlace(env, rowPath, index);
   return own !== null && junction !== null && placeKey(own) !== placeKey(junction);
+}
+
+/** The extra face a boundary drawn WIDE keeps beside its owner.
+ *
+ *  An `expr` row's REJECTED pair paints the red seam marker, and a wide gap has
+ *  TWO faces — the left cell's own end and the right cell's own start — so a key
+ *  typed at either face grows the cell on that side (`x|y`: the `x` from the
+ *  left, the `y` from the right; `1|(4/5)`: the `1` from the left, the fraction
+ *  from the right). A licensed pair is ONE spot under its thin dot: the
+ *  boundary's own station is its one face, and the cells' edges are aliases of
+ *  it. (The stock builder already emits a token's two offsets; a STRUCTURE's
+ *  facing place is a flank that nothing else on the boundary would build, and
+ *  that is what this asks for.)
+ *
+ *  Empty at a border, where a glyph stands between the cells, and at a pair the
+ *  gate licenses. */
+function wideFaces(
+  env: Envelope,
+  rowPath: Path,
+  index: number,
+): { readonly left: Place | null; readonly right: Place | null } {
+  const none = { left: null, right: null } as const;
+  const row = nodeAt(env, rowPath);
+  if (row === null || !isRowNode(row) || row.type !== 'expr') return none;
+  const args = rowArgs(row);
+  const left = index > 0 ? args[index - 1] : null;
+  const right = index < args.length ? args[index] : null;
+  if (left === null || left === undefined || right === null || right === undefined) return none;
+  if (left.type === 'glyph' || right.type === 'glyph') return none;
+  if (exprAdjacencyLegal(left, right)) return none;
+  const owner = junctionPlace(env, rowPath, index);
+  const ownerKey = owner === null ? null : placeKey(owner);
+  const face = (cell: NodeJson, path: Path, side: FlankSide): Place | null => {
+    // A bare head owns no place of its own (it is crossed like a glyph), and an
+    // atomic label owns no in-token station to stand beside.
+    if (isBareHead(cell)) return null;
+    const place = edgePlace(env, cell, path, side);
+    if (place === null || place.k !== 'flank') return null;
+    return placeKey(place) === ownerKey ? null : place;
+  };
+  return { left: face(left, [...rowPath, index - 1], 'right'), right: face(right, [...rowPath, index], 'left') };
 }
 
 /** The place at the boundary in front of row cell `index`. */
@@ -598,6 +669,9 @@ const NO_VERTICAL: Vertical = { up: null, down: null, depth: 0 };
 class Builder {
   private readonly list: MutableStation[] = [];
   private readonly keys = new Map<string, number>();
+  /** The first/last station of every subtree that was built, by path key — the
+   *  region boundaries Home/End and the programmatic landings ask for. */
+  private readonly endsAt = new Map<string, Ends>();
 
   constructor(private readonly env: Envelope) {}
 
@@ -718,6 +792,15 @@ class Builder {
       const right = this.edge(root, [], 'right', NO_VERTICAL);
       if (left !== null) this.flowInto([left], ends.first, ends.backstops);
       if (right !== null) this.flowInto(ends.exits, right);
+      // The document region ENDS at its border stations: Home/End reach the
+      // frame, not the last content edge (a border flank is where the walk's
+      // right end rests, R5).
+      this.endsAt.set(pathKey([]), {
+        ...ends,
+        first: left ?? ends.first,
+        last: right ?? ends.last,
+        exits: right === null ? ends.exits : [right],
+      });
       if (ends.all.length === 0 && left === null && right === null) {
         // A document with no place of its own (a lone unit label): the node
         // caret is the one defined station.
@@ -730,6 +813,12 @@ class Builder {
   // ——— Nodes ———
 
   private buildNode(node: NodeJson, path: Path, v: Vertical, dropFirst = false): Ends {
+    const ends = this.buildNodeInner(node, path, v, dropFirst);
+    this.endsAt.set(pathKey(path), ends);
+    return ends;
+  }
+
+  private buildNodeInner(node: NodeJson, path: Path, v: Vertical, dropFirst = false): Ends {
     if (isRowNode(node)) {
       // A power's bare base spelled as a one-cell ROW is the BASE, not a row: it
       // owns no place of its own, so the inventory builds through to the cell —
@@ -783,17 +872,26 @@ class Builder {
       return this.buildNode(cell, [...path, i], v, startRetired(this.env, path, i));
     });
 
-    // The flow sequence: junction, cell, junction, cell, …, junction. A
+    // The flow sequence: junction, cell, junction, cell, …, junction, plus the
+    // SECOND face of a boundary drawn wide (the red seam's two sides). A
     // junction that is a neighbour's station is the same id as that
     // neighbour's first/last, and `link` drops the self-link.
     const seq: { first: number | null; exits: readonly number[]; all: readonly number[]; backstops: readonly number[] }[] = [];
+    const face = (place: Place | null): void => {
+      if (place === null) return;
+      const id = this.place(place, v);
+      seq.push({ first: id, exits: [id], all: [id], backstops: [] });
+    };
     for (let i = 0; i <= args.length; i += 1) {
+      const faces = wideFaces(this.env, path, i);
+      face(faces.left);
       const place = junctions[i] ?? null;
       if (place !== null) {
         const id = this.place(place, v);
         this.bound(id, place, path, i);
         seq.push({ first: id, exits: [id], all: [id], backstops: [] });
       }
+      face(faces.right);
       if (i < args.length) {
         const cell = cells[i];
         if (cell !== null && cell.first !== null) seq.push(cell);
@@ -837,43 +935,67 @@ class Builder {
       regions.set(slot, ends);
       for (const id of ends.all) all.push(id);
     }
-    // The horizontal chain: a slot flows into the next with no junction —
-    // except where the next slot's content owns a flank on its left (a
-    // fraction's bar edge, the `=`'s right side): a structure is entered from
-    // OUTSIDE, so the flow passes through that flank and its stacked lines
-    // start there too. Without it the `=` gap has no station and a
-    // denominator's left end is a wall.
-    for (let i = 1; i < chain.length; i += 1) {
-      const previous = regions.get(chain[i - 1]);
-      const next = regions.get(chain[i]);
-      if (previous === undefined || next === undefined) continue;
-      const entry = this.contentFlank(node, path, chain[i], 'left', verticals.get(chain[i]) ?? v);
-      if (entry === null) {
-        this.flowInto(previous.exits, next.first, next.backstops);
-        continue;
+    // The content's OWN outer edge is a station where its drawn box extends past
+    // the content — a call's fences, a fraction's bar edge. The one-cell ROW a
+    // key mints around the same content has both of its flanks (its junctions
+    // are the cell's own edges), so the bare slot spelling must expose them too:
+    // R4's base-end stop between a fraction base and the exponent is this rule
+    // on the power's base, and the same station is what makes a call's `)`
+    // reachable inside a numerator. `enclosureSide` keeps the power's base left
+    // out of it (the sealed base owns no place of its own).
+    const starts = new Map<SlotName, number | null>();
+    const tails = new Map<SlotName, number | null>();
+    for (const slot of slots) {
+      const region = regions.get(slot);
+      if (region === undefined) continue;
+      const sv = verticals.get(slot) ?? v;
+      const entry = this.contentFlank(node, path, slot, 'left', sv);
+      const tail = this.contentFlank(node, path, slot, 'right', sv);
+      if (entry !== null) {
+        this.flowInto([entry], region.first, region.backstops);
+        all.push(entry);
       }
-      this.flowInto(previous.exits, entry);
-      this.flowInto([entry], next.first, next.backstops);
+      if (tail !== null) {
+        this.flowInto(region.exits, tail);
+        all.push(tail);
+      }
+      starts.set(slot, entry ?? region.first);
+      tails.set(slot, tail);
+    }
+    const exitsOf = (slot: SlotName): readonly number[] => {
+      const tail = tails.get(slot) ?? null;
+      return tail === null ? (regions.get(slot)?.exits ?? []) : [tail];
+    };
+    // The horizontal chain: a slot flows into the next with no junction — the
+    // next slot's own entry flank when it has one (a structure is entered from
+    // OUTSIDE), its first station otherwise.
+    for (let i = 1; i < chain.length; i += 1) {
+      const next = chain[i];
+      const start = starts.get(next) ?? null;
+      const from = exitsOf(chain[i - 1]);
+      if (from.length === 0) continue;
+      this.flowInto(from, start, regions.get(next)?.backstops ?? []);
     }
     // Every slot that does not flow onward leaves the container.
     const flowingOn = new Set(chain.slice(0, -1));
     const exits: number[] = [];
     for (const slot of slots) {
       if (flowingOn.has(slot)) continue;
-      for (const id of regions.get(slot)?.exits ?? []) exits.push(id);
+      for (const id of exitsOf(slot)) exits.push(id);
     }
     const enterRight = slotEnterRight[node.type];
     const endSlot = slotContentEnd[node.type] ?? slots[slots.length - 1];
-    const first = regions.get(slots[0])?.first ?? null;
-    const last = (enterRight === undefined ? regions.get(endSlot) : regions.get(enterRight))?.last ?? null;
+    const first = starts.get(slots[0]) ?? regions.get(slots[0])?.first ?? null;
+    const lastSlot = enterRight ?? endSlot;
+    const last = tails.get(lastSlot) ?? regions.get(lastSlot)?.last ?? null;
     // Every line the flow does not enter through takes the container's entry
     // place as its own ← target: a fraction's denominator start sits at the
-    // structure's left edge, so ← there leaves the fraction, the same way →
-    // at its end leaves it on the right.
+    // structure's left edge, so ← there leaves the fraction, the same way → at
+    // its end leaves it on the right.
     const entered = new Set(chain.slice(1));
     const backstops = slots
       .filter((slot) => !entered.has(slot))
-      .map((slot) => regions.get(slot)?.first ?? null)
+      .map((slot) => starts.get(slot) ?? null)
       .filter((id): id is number => id !== null);
     return { first, last, all, exits, backstops };
   }
@@ -887,7 +1009,13 @@ class Builder {
     if (enclosureSide(owner, slot) === side) return null;
     const content = slotValue(owner, slot);
     if (content === null || slotIsBroken(owner, slot)) return null;
-    const place = edgePlace(this.env, content, [...path, slot], side);
+    // A one-cell base row is TRANSPARENT here too: the flank belongs to the
+    // CELL (a fraction's bar edge, a call's post-fence spot) — the same place
+    // the bare spelling's content owns, so the two spellings of one base expose
+    // one station (up to the row step the fold below folds away).
+    const solo = isRowNode(content) ? soloBaseRowOf(this.env, [...path, slot]) : null;
+    const contentPath = solo === null ? [...path, slot] : [...path, slot, 0];
+    const place = edgePlace(this.env, solo ?? content, contentPath, side);
     return place === null || place.k !== 'flank' ? null : this.place(place, v);
   }
 
@@ -914,8 +1042,12 @@ class Builder {
 
   /** The station a vertical arrival in `slot` lands on: the END of that slot's
    *  content, diving through wrappers and never resting ON a structure — a
-   *  power's exponent end, a fraction's denominator end. */
+   *  power's exponent end, a fraction's denominator end. A slot that is not
+   *  ACTIVE owns no station either: a plain square root's index is no
+   *  geography (R2), so ↑ inside it climbs to the container's continuation
+   *  instead of standing on a phantom □ that is not there. */
   private arrival(owner: NodeJson, path: Path, slot: SlotName): number | null {
+    if (!activeSlots(owner).includes(slot)) return null;
     const place = contentEndPlace(this.env, owner, path, slot);
     return place === null ? null : this.place(place, NO_VERTICAL);
   }
@@ -936,17 +1068,27 @@ class Builder {
     }));
     const byKey = new Map<string, Station>();
     for (const station of stations) byKey.set(station.key, station);
+    const edge = (path: Path, side: 'first' | 'last'): Station | null => {
+      const ends = this.endsAt.get(pathKey(path));
+      const id = ends === undefined ? null : side === 'first' ? ends.first : ends.last;
+      return id === null ? null : (stations[id] ?? null);
+    };
     return {
       stations,
       stationOf: (caret) => {
-        const place = resolvePlace(this.env, caret);
-        return place === null ? null : (byKey.get(placeKey(place)) ?? null);
+        for (const place of resolvePlaces(this.env, caret)) {
+          const station = byKey.get(placeKey(place));
+          if (station !== undefined) return station;
+        }
+        return null;
       },
       keyOf: (caret) => {
-        const place = resolvePlace(this.env, caret);
-        return place === null ? null : placeKey(place);
+        const places = resolvePlaces(this.env, caret);
+        return places.length === 0 ? null : placeKey(places[0]);
       },
       at: (key) => byKey.get(key) ?? null,
+      firstAt: (path) => edge(path, 'first'),
+      lastAt: (path) => edge(path, 'last'),
     };
   }
 }
@@ -983,62 +1125,76 @@ const VERTICAL_EDGES: Readonly<Record<string, readonly (readonly [SlotName, 'up'
 // A caret that already spells a place resolves to itself; every other
 // resolvable caret resolves to the place that owns its spot.
 
-function resolvePlace(env: Envelope, caret: Caret): Place | null {
+/** Every place a caret may stand on, most-preferred first. A caret spells one
+ *  place exactly; the ALIASES behind it are the other readings of the same spot
+ *  (a structure's own flank, then the boundary its row spells there) — the
+ *  inventory keeps the first that it built, so a caret can never address a
+ *  place the walk has no station for while a reading of it exists. */
+function resolvePlaces(env: Envelope, caret: Caret): readonly Place[] {
+  const one = (place: Place | null): readonly Place[] => (place === null ? [] : [place]);
   switch (caret.kind) {
     case 'empty':
-      return env.root === null ? { k: 'empty' } : null;
+      return env.root === null ? [{ k: 'empty' }] : [];
     case 'token': {
       const node = nodeAt(env, caret.path);
-      if (node === null) return null;
+      if (node === null) return [];
       if (node.type === 'sub') {
-        if (caret.label !== 'base' && caret.label !== 'sub') return null;
+        if (caret.label !== 'base' && caret.label !== 'sub') return [];
         const len = subLabelText(node, caret.label).length;
-        if (caret.index < 0 || caret.index > len) return null;
-        return { k: 'token', path: caret.path, offset: caret.index, label: caret.label };
+        if (caret.index < 0 || caret.index > len) return [];
+        return [{ k: 'token', path: caret.path, offset: caret.index, label: caret.label }];
       }
-      if (!isTokenNode(node)) return null;
+      if (!isTokenNode(node)) return [];
       const len = tokenText(node).length;
-      if (caret.index < 0 || caret.index > len) return null;
+      if (caret.index < 0 || caret.index > len) return [];
       // A unit label is atomic: an offset inside it rests on the nearer row
       // edge, never inside the label.
-      if (node.type === 'unit') return unitEdgePlace(env, caret.path, caret.index, len);
+      if (node.type === 'unit') return one(unitEdgePlace(env, caret.path, caret.index, len));
       // A cell's own start is retired only where the boundary in front of it
       // is a one-station seam (spelled by the left cell's exit); everywhere
       // else — an illegal split's two flanks, a structure-left gap — the
       // offset is a place of its own and resolves to itself.
       const ref = refOfPath(caret.path);
       if (caret.index === 0 && ref.at === 'cell' && startRetired(env, ref.path, ref.index)) {
-        return junctionPlace(env, ref.path, ref.index);
+        return one(junctionPlace(env, ref.path, ref.index));
       }
-      return { k: 'token', path: caret.path, offset: caret.index };
+      return [{ k: 'token', path: caret.path, offset: caret.index }];
     }
     case 'node': {
       const node = nodeAt(env, caret.path);
-      if (node === null) return null;
-      if (caret.side !== undefined && !isFlankable(node)) return null;
-      // A node caret paints at the cell's own edge (the overlay anchors a
-      // plain caret at the extent's left, a `side: 'right'` one at its right),
-      // so it rests on the boundary place in front of / behind the cell.
+      if (node === null) return [];
+      if (caret.side !== undefined && !isFlankable(node)) return [];
       const ref = refOfPath(caret.path);
       if (ref.at === 'cell') {
-        return junctionPlace(env, ref.path, caret.side === 'right' ? ref.index + 1 : ref.index);
+        const index = caret.side === 'right' ? ref.index + 1 : ref.index;
+        const owner = junctionPlace(env, ref.path, index);
+        if (caret.side === undefined) return one(owner);
+        // A SIDE is the cell's own face at that boundary: the structure's own
+        // drawn edge first (beside a red seam it is the face that types into
+        // the structure's side; between the base and the exponent it is the
+        // base-end station, R4), the boundary's owner when that edge is not a
+        // station of its own (one spot, one station).
+        const own = edgePlace(env, node, caret.path, caret.side);
+        const faces = wideFaces(env, ref.path, index);
+        const face = caret.side === 'right' ? faces.left : faces.right;
+        return [...(face === null ? [] : [face]), ...(own === null ? [] : [own]), ...(owner === null ? [] : [owner])];
       }
-      return edgePlace(env, node, caret.path, caret.side ?? 'left');
+      return one(edgePlace(env, node, caret.path, caret.side ?? 'left'));
     }
     case 'row': {
       const row = nodeAt(env, caret.path);
-      if (row === null || !isRowNode(row)) return null;
+      if (row === null || !isRowNode(row)) return [];
       const args = rowArgs(row);
-      if (caret.index < 0 || caret.index > args.length) return null;
-      return junctionPlace(env, caret.path, caret.index);
+      if (caret.index < 0 || caret.index > args.length) return [];
+      return one(junctionPlace(env, caret.path, caret.index));
     }
     case 'slot': {
       const owner = nodeAt(env, caret.path);
-      if (owner === null || !hasSlot(owner, caret.slot)) return null;
+      if (owner === null || !hasSlot(owner, caret.slot)) return [];
       // A broken slot IS the slot place (its content is an empty row standing
       // in for the content that left), so the caret resolves there too.
-      if (slotValue(owner, caret.slot) !== null && !slotIsBroken(owner, caret.slot)) return null;
-      return { k: 'slot', path: caret.path, slot: caret.slot };
+      if (slotValue(owner, caret.slot) !== null && !slotIsBroken(owner, caret.slot)) return [];
+      return [{ k: 'slot', path: caret.path, slot: caret.slot }];
     }
   }
 }
@@ -1106,11 +1262,31 @@ function unitEdgePlace(env: Envelope, path: Path, offset: number, len: number): 
   return junctionPlace(env, ref.path, offset * 2 <= len ? ref.index : ref.index + 1);
 }
 
+/** The inventory of an envelope that holds no place at all: the answer for a
+ *  shape the contract refuses (a node missing its cells, a slot holding a
+ *  string). Total, empty, and unmistakable — a host that seeds such a tree gets
+ *  "no places", never a throw out of the reader every key calls. */
+const EMPTY_INVENTORY: Inventory = {
+  stations: [],
+  stationOf: () => null,
+  keyOf: () => null,
+  at: () => null,
+  firstAt: () => null,
+  lastAt: () => null,
+};
+
 /** Build the station inventory of one envelope. Pure and total: it never
  *  mutates the envelope and never throws; a caret that addresses no place
- *  resolves to null. */
+ *  resolves to null, and an envelope the contract would refuse (hand-built,
+ *  truncated, restored from a broken store) has no places rather than an
+ *  exception — the reader every key, every click and every paint pass runs is
+ *  the last place that may fail. */
 export function stations(env: Envelope): Inventory {
-  return new Builder(env).build();
+  try {
+    return new Builder(env).build();
+  } catch {
+    return EMPTY_INVENTORY;
+  }
 }
 
 /** The ONE caret that spells the place `caret` addresses, or null when it

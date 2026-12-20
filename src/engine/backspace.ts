@@ -115,7 +115,7 @@ import {
   symOf,
   withRefSet,
 } from './internal.js';
-import { edgeStation, entryStation, exitStation, NAV_PROFILES, rowEndStation } from './nav.js';
+import { stations } from './stations.js';
 
 import { applyOps, envelopeOf, type EditingState, type Op, type Position } from './ops.js';
 
@@ -155,6 +155,7 @@ export type BackspaceKind =
   | 'container-death' // an empty-point BS deletes the whole fn/group/container
   | 'unwrap' // the □-slot unwrap with the surviving sibling promoted inline
   | 'highlight' // transient structure-highlight arm (nothing applies, nothing logs)
+  | 'step' // the one move an illegal seam demands before the nibble (Del only)
   | 'delete-structure'; // confirm: the highlighted structure deletes WITH its content
 
 export interface BackspaceDecision {
@@ -234,7 +235,8 @@ function spliceStation(after: Envelope, ref: Ref, facing: 'left' | 'right'): Car
   if (ref.at === 'cell') {
     return { kind: 'row', path: ref.path, index: facing === 'left' ? ref.index : ref.index + 1 };
   }
-  return entryStation(after, contentPath, facing) ?? { kind: 'node', path: contentPath };
+  const inv = stations(after);
+  return (facing === 'left' ? inv.firstAt(contentPath) : inv.lastAt(contentPath))?.caret ?? { kind: 'node', path: contentPath };
 }
 
 // ——— the structure-highlight gate ———
@@ -567,7 +569,7 @@ function rootStrip(env: Envelope, rootPath: Path, root: NodeJson, station: Caret
   // edge); a token lands at its offset 0, anything else at its entry.
   const to: Caret = isRowNode(radicand)
     ? { kind: 'row', path: at, index: 0 }
-    : (entryStation(after, at, 'left') ?? { kind: 'node', path: at });
+    : (stations(after).firstAt(at)?.caret ?? { kind: 'node', path: at });
   return { kind: 'open-fence', ops: [{ op: 'place', node: radicand, at: replacePosOfRef(ref), to }], caret: to };
 }
 
@@ -614,7 +616,7 @@ function unfence(env: Envelope, path: Path, node: NodeJson): { ops: readonly Op[
     spilled.length === 0
       ? ref.at === 'cell'
         ? { kind: 'row', path: ref.path, index: ref.index + 1 }
-        : (edgeStation(env, at, 'right') ?? exitStation(env, at, 'right') ?? { kind: 'node', path: at })
+        : (stations(env).stationOf({ kind: 'node', path: at, side: 'right' })?.caret ?? { kind: 'node', path: at })
       : { kind: 'row', path: at, index: 1 + spilled.length };
   return { ops: [{ op: 'place', node: rebuilt, at: replacePosOfRef(ref), to }], caret: to };
 }
@@ -745,17 +747,14 @@ function spliceLand(after: Envelope, rowPath: Path, index: number): Caret | null
   const row = nodeAt(after, rowPath) as NodeJson | null;
   if (row === null || !isRowNode(row)) return null;
   const args = rowArgs(row);
+  const inv = stations(after);
   if (index < args.length) {
-    return args[index] === null ? null : (entryStation(after, [...rowPath, index], 'left'));
+    return args[index] === null ? null : (inv.firstAt([...rowPath, index])?.caret ?? null);
   }
   if (args.length > 0 && args[args.length - 1] !== null) {
-    // At the row end the landing is the row's BORDER station — a text-like
-    // end cell benches in-token, a trailing structure keeps the seam behind
-    // it.
-    return (
-      rowEndStation(after, rowPath, 'right', NAV_PROFILES) ??
-      entryStation(after, [...rowPath, args.length - 1], 'right')
-    );
+    // At the row end the landing is the row's own last station — a text-like
+    // end cell ends in-token, a trailing structure keeps the seam behind it.
+    return inv.lastAt(rowPath)?.caret ?? null;
   }
   return null;
 }
@@ -960,14 +959,12 @@ function rowSeam(env: Envelope, rowPath: Path, index: number, station: Caret, ct
       if (pair !== null) {
         const joined = seamJoin(env, rowPath, index, pair);
         if (joined !== null) return { kind: 'char', ops: joined.ops, caret: joined.caret };
-        // Different kinds: the first press only steps the caret to the left
-        // flank, the next press nibbles that cell (a structure keeps its own
-        // highlight seat — the tail dispatch below).
-        // An ATOMIC cell (a unit) has no in-label flank to step onto: the
-        // press takes the whole cell in one go (two units never merge).
-        if (isTokenNode(pair.left) && pair.left.type !== 'sub' && pair.left.type !== 'unit') {
-          return { kind: 'noop', ...seamStep('left', flankStation([...rowPath, index - 1], pair.left, 'right')) };
-        }
+        // Different kinds: BS nibbles the cell on the LEFT of the seam — the
+        // seat it stands on is that cell's own exit, so the old one-press STEP
+        // onto that very same flank was a key that only moved the caret and
+        // deleted nothing ("backspace just moved me"). Deleting IS the press.
+        // (Del keeps its step: on the forward key the far face is a DIFFERENT
+        // station, so the move is visible there.)
       }
       return tail(env, [...rowPath, index - 1], station, ctx);
     }
@@ -1020,7 +1017,26 @@ function stationLeftOf(env: Envelope, caret: Caret, ctx: BsCtx): BackspaceDecisi
   // The caret sits at a content start with nothing of its own to take.
   const path = (caret as { path?: Path }).path ?? [];
   const ref = refOfPath(path);
-  if (ref.at === 'cell') return rowSeam(env, ref.path, ref.index, caret, ctx);
+  if (ref.at === 'cell') {
+    // An ILLEGAL split's RIGHT face: this is the right cell's own start, one red
+    // seam away from the left cell's end — a DIFFERENT station, so BS first hops
+    // across the gap onto it (the ruled step-then-nibble, visible because the
+    // caret really moves), and the next press deletes. The seam's own seat is
+    // the OTHER face and nibbles at once (rowSeam below): one key, one answer
+    // per face, and a noop never moves the caret.
+    const row = nodeAt(env, ref.path);
+    const pair = row !== null && isRowNode(row) ? illegalSeamPair(row, ref.index) : null;
+    if (
+      pair !== null &&
+      seamJoin(env, ref.path, ref.index, pair) === null &&
+      isTokenNode(pair.left) &&
+      pair.left.type !== 'sub' &&
+      pair.left.type !== 'unit'
+    ) {
+      return { kind: 'step', ...seamStep('left', flankStation([...ref.path, ref.index - 1], pair.left, 'right')) };
+    }
+    return rowSeam(env, ref.path, ref.index, caret, ctx);
+  }
   if (ref.at === 'slot') {
     const parent = nodeAt(env, ref.path) as NodeJson;
     if (parent.type === 'root' && ref.slot === 'radicand') {
@@ -1247,17 +1263,35 @@ export function decideBackspace(env: Envelope, caret: Caret, opts: BackspaceOpts
     highlighted: opts.highlighted,
     functions: opts.functions ?? dfltFunctions(),
   };
-  switch (caret.kind) {
-    case 'empty':
-      return noopDecision(caret); // the silent no-op on an empty formula
-    case 'token':
-      return tokenStation(env, caret, ctx);
-    case 'node':
-      return nodeStation(env, caret, ctx);
-    case 'slot':
-      return slotStation(env, caret, ctx.functions);
-    case 'row':
-      return rowStationEntry(env, caret, ctx);
+  // ONE reader: the key acts on the STATION's spot, never on the shape the
+  // caller's caret happens to be spelled in. The same place answered two ways
+  // before — reached at its token edge it deleted the character, reached as the
+  // row junction on the same pixel it returned a noop that moved the caret and
+  // deleted nothing (the flagged "backspace just moved me") — so every spelling
+  // of a place now deletes the same thing, and the decision hands back that
+  // place's own spelling.
+  // An ATOMIC label (a unit) has no interior state at all: a caret fed INSIDE
+  // one — a host, a stale store — is the WHOLE cell's death, exactly like the
+  // gap behind it, never the left neighbour's character.
+  if (caret.kind === 'token' && nodeAt(env, caret.path)?.type === 'unit') {
+    return tokenStation(env, caret, ctx);
+  }
+  const seat = stations(env).stationOf(caret);
+  if (seat === null) return noopDecision(caret);
+  const key = seat.caret;
+  switch (seat.spot.kind) {
+    case 'tok':
+      return tokenStation(env, key as Extract<Caret, { kind: 'token' }>, ctx);
+    case 'seam':
+      return rowStationEntry(env, key as Extract<Caret, { kind: 'row' }>, ctx);
+    case 'after':
+      return nodeStation(env, key as Extract<Caret, { kind: 'node' }>, ctx);
+    case 'void':
+      return key.kind === 'slot'
+        ? slotStation(env, key, ctx.functions)
+        : key.kind === 'row'
+          ? rowStationEntry(env, key, ctx)
+          : noopDecision(caret); // the empty formula: the silent no-op
   }
 }
 
@@ -1293,6 +1327,7 @@ export type DeleteKind =
   | 'open-fence' // the opening fence removed (Del at a group's left flank)
   | 'container-death' // an empty fenced container dies whole (the empty-group reading, via Del)
   | 'highlight' // the forward structure highlight's first press (transient, nothing logs)
+  | 'step' // the one move an illegal seam demands before the nibble
   | 'delete-structure'; // confirm: the highlighted structure deletes WITH its content
 
 export interface DeleteDecision {
@@ -1503,7 +1538,7 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
         const joined = seamJoin(env, caret.path, caret.index, pair);
         if (joined !== null) return { kind: 'gap', ops: joined.ops, caret: joined.caret };
         if (isTokenNode(pair.right) && pair.right.type !== 'sub' && pair.right.type !== 'unit') {
-          return { kind: 'noop', ...seamStep('right', flankStation([...caret.path, caret.index], pair.right, 'left')) };
+          return { kind: 'step', ...seamStep('right', flankStation([...caret.path, caret.index], pair.right, 'left')) };
         }
       }
       // A flat glyph cell right-adjacent to the seam dies whole (the expr
@@ -1583,7 +1618,7 @@ function forwardGap(
     const joined = seamJoin(env, ref.path, next, pair);
     if (joined !== null) return { kind: 'gap', ops: joined.ops, caret: joined.caret };
     if (isTokenNode(pair.right) && pair.right.type !== 'sub' && pair.right.type !== 'unit') {
-      return { kind: 'noop', ...seamStep('right', flankStation([...ref.path, next], pair.right, 'left')) };
+      return { kind: 'step', ...seamStep('right', flankStation([...ref.path, next], pair.right, 'left')) };
     }
   }
   if (target.type === 'glyph') {

@@ -31,12 +31,12 @@
 //                                       half → the content start; close paren
 //                                       mirrored
 //       - other containers/sub      → the outer-edge zones resolve to the
-//                                       structure's OWN edge station (edgeStation:
-//                                       the mid-row flank, the slot-boundary
-//                                       station, the lone-root border, the
-//                                       row-border seam), falling back to the exit
-//                                       (exitStation); the middle dives into the
-//                                       nearest flow end by click side
+//                                       structure's OWN edge station (the
+//                                       inventory's `{node, path, side}`: the
+//                                       mid-row flank, the slot-boundary station,
+//                                       the document border, the row-border
+//                                       seam); the middle dives into the nearest
+//                                       flow end by click side
 //       - background (no hit)       → empty formula → the empty caret; an op/row
 //                                       root's edge zones park at its border
 //                                       seams; otherwise enter the root from the
@@ -54,10 +54,6 @@
 import type { Envelope } from '../ast/json.js';
 
 import {
-  edgeStation,
-  enterFromSide,
-  entryStation,
-  exitStation,
   isRowNode,
   isTokenNode,
   nodeAt,
@@ -236,6 +232,8 @@ function gapSeats(
     boundary: firstStation(inv, [{ kind: 'row', path: rowPath, index }]),
     inbound: firstStation(inv, [
       right !== null && isTokenNode(right) ? { kind: 'token', path: [...rowPath, index], index: 0 } : null,
+      // A structure's own left face is its flank — the red gap's right side.
+      right !== null ? { kind: 'node', path: [...rowPath, index], side: 'left' } : null,
       { kind: 'row', path: rowPath, index },
     ]),
   };
@@ -325,15 +323,38 @@ function nearestBackgroundHit(clientX: number, rendered: RenderedMath): ClickHit
   return best.make(fractionOf(clientX, best.fractionEl));
 }
 
-/** Entering a container from `side` = its flow-end station on that side: the
- *  leftmost station of the content when entering from the left, the right-hand
- *  interface of the structure when entering from the right (a fraction's
- *  numerator, a radical's radicand). Both are the engine's own entry stations —
- *  the spot the key policy inserts into, which the inventory spells as the
- *  station just past the structure's flank. The click offers them as
- *  candidates; the inventory decides which station the spot is. */
-const enterSide = (env: Envelope, path: Path, side: 'left' | 'right'): Caret | null =>
-  side === 'left' ? entryStation(env, path, 'left') : enterFromSide(env, path, 'right');
+/** Entering a container from `side` = the first/last station of its own region:
+ *  the leftmost rest position of the content when entering from the left, the
+ *  right-hand interface of the structure when entering from the right (a
+ *  fraction's numerator, a radical's radicand). The inventory owns both — the
+ *  click offers them as candidates, and never re-derives them. */
+const enterSide = (inv: Inventory, path: Path, side: 'left' | 'right'): Caret | null =>
+  (side === 'left' ? inv.firstAt(path) : inv.lastAt(path))?.caret ?? null;
+
+/** The station at the node's own drawn edge on `side` — its flank, its content
+ *  edge, or the boundary its row spells there (one spot, one station). */
+const edgeOf = (inv: Inventory, path: Path, side: 'left' | 'right'): Caret | null =>
+  inv.stationOf({ kind: 'node', path, side })?.caret ?? null;
+
+/** The FLANK station at the node's own edge, when its box extends past the
+ *  content there (a fraction's bar, a call's fence). A flush content end (a
+ *  power's exponent column, a subscript's script) is NOT one: the click past it
+ *  means "past the structure". */
+const flankOf = (inv: Inventory, path: Path, side: 'left' | 'right'): Caret | null => {
+  const station = inv.stationOf({ kind: 'node', path, side });
+  return station !== null && station.paint === 'flank' ? station.caret : null;
+};
+
+/** The station immediately OUTSIDE the node on `side` — the flow neighbour of
+ *  its own edge station. A click in the far edge zone of a trailing structure
+ *  means "just past this", which is the row gap or the neighbour beyond, never
+ *  the structure's own content end. Null at the document border. */
+const outsideOf = (inv: Inventory, path: Path, side: 'left' | 'right'): Caret | null => {
+  const edge = inv.stationOf({ kind: 'node', path, side });
+  if (edge === null) return null;
+  const id = side === 'left' ? edge.prev : edge.next;
+  return id === null ? null : inv.stations[id].caret;
+};
 
 /**
  * The pure click→caret resolver: nearest legal structural caret for a hit, per the
@@ -346,7 +367,7 @@ export function caretFromHit(env: Envelope, hit: ClickHit): Caret {
   const fallback: Caret =
     env.root === null
       ? { kind: 'empty' }
-      : (first([entryStation(env, [], 'right'), { kind: 'node', path: [] }]) ?? { kind: 'node', path: [] });
+      : (first([enterSide(inv, [], 'right'), { kind: 'node', path: [] }]) ?? { kind: 'node', path: [] });
   let caret: Caret;
   switch (hit.kind) {
     case 'placeholder':
@@ -386,10 +407,10 @@ export function caretFromHit(env: Envelope, hit: ClickHit): Caret {
       const rhsNode = nodeAt(env, [...hit.path, 'rhs']);
       const lhsEnd: Caret | null = lhsNode === null
         ? { kind: 'slot', path: hit.path, slot: 'lhs' }
-        : edgeStation(env, [...hit.path, 'lhs'], 'right') ?? entryStation(env, [...hit.path, 'lhs'], 'right');
+        : edgeOf(inv, [...hit.path, 'lhs'], 'right') ?? enterSide(inv, [...hit.path, 'lhs'], 'right');
       const rhsStart: Caret | null = rhsNode === null
         ? { kind: 'slot', path: hit.path, slot: 'rhs' }
-        : edgeStation(env, [...hit.path, 'rhs'], 'left') ?? entryStation(env, [...hit.path, 'rhs'], 'left');
+        : edgeOf(inv, [...hit.path, 'rhs'], 'left') ?? enterSide(inv, [...hit.path, 'rhs'], 'left');
       caret = first(clickHalves(hit.fraction, lhsEnd, rhsStart)) ?? fallback;
       break;
     }
@@ -398,8 +419,8 @@ export function caretFromHit(env: Envelope, hit: ClickHit): Caret {
       // `|sin(` (before the head, the left flank), the RIGHT half → `sin(|`
       // (right after the open paren = the first argument's start). The
       // fraction is measured within the whole block.
-      const before = edgeStation(env, hit.path, 'left');
-      const after = entryStation(env, hit.path, 'left') ?? { kind: 'node', path: hit.path };
+      const before = edgeOf(inv, hit.path, 'left');
+      const after = enterSide(inv, hit.path, 'left') ?? { kind: 'node', path: hit.path };
       caret = first(clickHalves(hit.fraction, before, after)) ?? fallback;
       break;
     }
@@ -415,8 +436,8 @@ export function caretFromHit(env: Envelope, hit: ClickHit): Caret {
       // left half → the left-of-`(` station, right half → the content start
       // (after the paren); close paren mirrored (before `)` vs after `)`)
       const open = hit.side === 'open';
-      const outside = edgeStation(env, hit.path, open ? 'left' : 'right');
-      const inside = entryStation(env, hit.path, open ? 'left' : 'right');
+      const outside = edgeOf(inv, hit.path, open ? 'left' : 'right');
+      const inside = enterSide(inv, hit.path, open ? 'left' : 'right');
       const [near, far] = clickHalves(hit.fraction, open ? outside : inside, open ? inside : outside);
       caret = first([near, far, { kind: 'node', path: hit.path }]) ?? fallback;
       break;
@@ -443,7 +464,7 @@ export function caretFromHit(env: Envelope, hit: ClickHit): Caret {
       caret =
         env.root === null
           ? { kind: 'empty' }
-          : (enterSide(env, [], hit.fraction < 0.5 ? 'left' : 'right') ?? { kind: 'node', path: [] });
+          : (enterSide(inv, [], hit.fraction < 0.5 ? 'left' : 'right') ?? { kind: 'node', path: [] });
       break;
     }
     case 'node': {
@@ -480,8 +501,8 @@ export function caretFromHit(env: Envelope, hit: ClickHit): Caret {
         const side = hit.fraction < 0.5 ? 'left' : 'right';
         caret =
           first([
-            edgeStation(env, hit.path, side),
-            enterSide(env, hit.path, side),
+            edgeOf(inv, hit.path, side),
+            enterSide(inv, hit.path, side),
             { kind: 'node', path: hit.path },
           ]) ?? fallback;
         break;
@@ -502,15 +523,23 @@ export function caretFromHit(env: Envelope, hit: ClickHit): Caret {
             // border-collapse rule: a text/pair border cell's in-token edge, a
             // structure cell's flank) before the exit/dive fallbacks
             ...border,
-            edgeStation(env, hit.path, side),
-            exitStation(env, hit.path, side),
-            enterSide(env, hit.path, hit.fraction < 0.5 ? 'left' : 'right'),
+            // The RIGHT zone lies past the extent: the flank first (a bar or a
+            // fence is a pixel of its own just outside the content), then the
+            // station outside the structure, and only then a flush content end —
+            // otherwise the far right of a trailing `x²` would type into the
+            // exponent instead of after the structure. The LEFT zone lies on the
+            // structure's ENTRY, where its own edge IS the content start (a
+            // letter there grows the base's name), so that edge goes first.
+            ...(side === 'right'
+              ? [flankOf(inv, hit.path, side), outsideOf(inv, hit.path, side), edgeOf(inv, hit.path, side)]
+              : [edgeOf(inv, hit.path, side), outsideOf(inv, hit.path, side)]),
+            enterSide(inv, hit.path, hit.fraction < 0.5 ? 'left' : 'right'),
             { kind: 'node', path: hit.path },
           ]) ?? fallback;
       } else {
         caret =
           first([
-            enterSide(env, hit.path, hit.fraction < 0.5 ? 'left' : 'right'),
+            enterSide(inv, hit.path, hit.fraction < 0.5 ? 'left' : 'right'),
             { kind: 'node', path: hit.path },
           ]) ?? fallback;
       }

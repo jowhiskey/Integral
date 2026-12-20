@@ -68,7 +68,7 @@ import {
   withRefSet,
 } from './internal.js';
 
-import { edgeStation, entryStation, exitStation } from './nav.js';
+
 import {
   applyOp,
   envelopeOf,
@@ -296,29 +296,37 @@ function boundaryOf(seat: Place): { readonly path: Path; readonly index: number 
   return null;
 }
 
-/** The power whose SEALED base this token is, in either spelling of a bare
- *  base: the token standing in the slot itself (`base: tok`, what hand-built
- *  JSON and a fill write) or the one cell of a one-cell row
- *  (`base: expr([tok])`, what the `^` key mints). The two are ONE place — a
+/** The power whose SEALED base holds the node at `path`, in either spelling of
+ *  a bare base: the node standing in the slot itself (`base: node`, what
+ *  hand-built JSON and a fill write) or the one cell of a one-cell row
+ *  (`base: expr([node])`, what the `^` key mints). The two are ONE place — a
  *  base holds a single operand and takes no second cell — so every sealed
- *  reader asks here instead of testing the path's shape. `powPath` is the
- *  power's own path; `path` is the token's. Null for every other token. */
-function sealedBaseOf(
-  env: Envelope,
-  spot: Spot & { readonly kind: 'tok' },
-): { readonly powPath: Path; readonly path: Path } | null {
-  if (spot.label !== undefined) return null;
-  const ref = refOfPath(spot.path);
+ *  reader asks here instead of testing the path's shape. Null for every other
+ *  path. */
+function sealedBaseAt(env: Envelope, path: Path): { readonly powPath: Path } | null {
+  const ref = refOfPath(path);
   if (ref.at === 'slot') {
-    if (ref.slot !== 'base' || nodeAt(env, ref.path)?.type !== 'pow') return null;
-    return { powPath: ref.path, path: spot.path };
+    return ref.slot === 'base' && nodeAt(env, ref.path)?.type === 'pow' ? { powPath: ref.path } : null;
   }
   if (ref.at !== 'cell' || ref.index !== 0) return null;
   const row = nodeAt(env, ref.path);
   if (row === null || row.type !== 'expr' || rowArgs(row).length !== 1) return null;
   const owner = refOfPath(ref.path);
-  if (owner.at !== 'slot' || owner.slot !== 'base' || nodeAt(env, owner.path)?.type !== 'pow') return null;
-  return { powPath: owner.path, path: spot.path };
+  return owner.at === 'slot' && owner.slot === 'base' && nodeAt(env, owner.path)?.type === 'pow'
+    ? { powPath: owner.path }
+    : null;
+}
+
+/** The power whose sealed base this TOKEN sits in — the token-spot reading of
+ *  `sealedBaseAt`, with the subscript's label strings excluded (a label is a
+ *  name channel, never a base). */
+function sealedBaseOf(
+  env: Envelope,
+  spot: Spot & { readonly kind: 'tok' },
+): { readonly powPath: Path; readonly path: Path } | null {
+  if (spot.label !== undefined) return null;
+  const at = sealedBaseAt(env, spot.path);
+  return at === null ? null : { powPath: at.powPath, path: spot.path };
 }
 
 /** The ref a bare base's replacement takes: the base SLOT, in both spellings.
@@ -390,10 +398,15 @@ function sealedCellExit(env: Envelope, spot: Spot & { readonly kind: 'tok' }): C
  *  and for a power that is not a row cell (nothing to expel into). */
 function sealedBaseKey(ctx: Ctx, spot: Spot & { readonly kind: 'tok' }, token: TypedToken): EditingState | null {
   const sealed = sealedBaseOf(ctx.env, spot);
-  if (sealed === null) return null;
-  const pow = nodeAt(ctx.env, sealed.powPath);
+  return sealed === null ? null : sealedBaseReplace(ctx, sealed.powPath, token);
+}
+
+/** The replacement itself, shared by the base token and the base's own END
+ *  station (a structure base's right flank, where no name exists to edit). */
+function sealedBaseReplace(ctx: Ctx, powPath: Path, token: TypedToken): EditingState | null {
+  const pow = nodeAt(ctx.env, powPath);
   if (pow === null || pow.type !== 'pow') return null;
-  const cell = refOfPath(sealed.powPath);
+  const cell = refOfPath(powPath);
   if (cell.at !== 'cell') return null;
   const row = nodeAt(ctx.env, cell.path);
   if (row === null || row.type !== 'expr') return null;
@@ -1020,17 +1033,17 @@ function closeCallAt(ctx: Ctx, fnPath: Path): EditingState {
   const to: Caret =
     ref.at === 'cell'
       ? { kind: 'row', path: ref.path, index: ref.index + 1 }
-      : (edgeStation(after, fnPath, 'right') ??
-        exitStation(after, fnPath, 'right') ??
+      : (stations(after).stationOf({ kind: 'node', path: fnPath, side: 'right' })?.caret ??
         { kind: 'node', path: fnPath });
   return place(ctx, rebuilt, replacePosOfRef(ref), to);
 }
 
-/** The station directly after the call at `fnPath`, inside its own row. */
+/** The station directly after the call at `fnPath`, inside its own row — the
+ *  call's own right flank, or the row gap behind it when a row holds it. */
 function afterCall(env: Envelope, fnPath: Path): Caret {
   const ref = refOfPath(fnPath);
   if (ref.at === 'cell') return { kind: 'row', path: ref.path, index: ref.index + 1 };
-  return edgeStation(env, fnPath, 'right') ?? exitStation(env, fnPath, 'right') ?? { kind: 'node', path: fnPath };
+  return stations(env).stationOf({ kind: 'node', path: fnPath, side: 'right' })?.caret ?? { kind: 'node', path: fnPath };
 }
 
 /** The call a typed `)` completes, and the content that `)` fences: the
@@ -1339,9 +1352,7 @@ function nonExprAssign(ctx: Ctx, station: Station): EditingState {
   const to: Caret =
     rhs === null
       ? { kind: 'slot', path: [], slot: 'rhs' }
-      : (edgeStation(afterEnv, ['rhs'], 'left') ??
-        entryStation(afterEnv, ['rhs'], 'left') ??
-        { kind: 'slot', path: [], slot: 'rhs' });
+      : (stations(afterEnv).firstAt(['rhs'])?.caret ?? { kind: 'slot', path: [], slot: 'rhs' });
   return place(ctx, assignNode, at as Position, to);
 }
 
@@ -1421,7 +1432,7 @@ function underRadicand(caret: Caret, at: number): Caret {
  *  the caret lands at the radicand's beginning. */
 function grabCell(ctx: Ctx, targetPath: Path, mk: (radicand: NodeJson | null) => NodeJson): EditingState {
   const target = nodeAt(ctx.env, targetPath) as NodeJson;
-  const entry = entryStation(ctx.env, targetPath, 'left') ?? { kind: 'node', path: targetPath };
+  const entry = stations(ctx.env).firstAt(targetPath)?.caret ?? { kind: 'node', path: targetPath };
   return place(ctx, mk(target), replacePosOfRef(refOfPath(targetPath)), underRadicand(entry, targetPath.length));
 }
 
@@ -2605,6 +2616,20 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
     if (!atBoundary && token.t !== 'space' && (addsCell(token) || token.t === 'leaf' || token.t === 'dot')) {
       const exit = sealedCellExit(ctx.env, sealed);
       if (exit !== null) return typeToken({ ...state, caret: exit }, token, opts);
+    }
+  }
+  // A STRUCTURE base has no name to edit: its own right flank — the full-height
+  // station between the base and the exponent (R4) — is the base's END, so a key
+  // there obeys the same sealed rules. An operand becomes the base and expels
+  // the old content; anything else is the row's key and leaves the base BROKEN,
+  // the caret on the seam's left side: `(x/y)|²` + `+` → `(x/y)+⟨seam⟩²`, then
+  // `y` at the seam → `(x/y)+y²`. The flank is NOT a row cell of the base row
+  // (one operand, or a fenced row: the contract's base rule).
+  if (spot.kind === 'after' && spot.before !== true) {
+    const baseEnd = sealedBaseAt(ctx.env, spot.path);
+    if (baseEnd !== null) {
+      const inBase = sealedBaseReplace(ctx, baseEnd.powPath, token);
+      if (inBase !== null) return inBase;
     }
   }
   // The row boundary this place IS: typing acts on the ROW there — a digit
