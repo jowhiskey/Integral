@@ -13,8 +13,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { env, expr, fn, frac, glyph, num, pow, rw, sub, sym, tk, unit } from '../demo/builders.js';
-import { fromJSON, type Envelope, type NodeJson } from '../src/ast/index.js';
-import { backspace, forwardDelete, initSession, resolveMove, typeToken } from '../src/engine/index.js';
+import { fromJSON, isEvaluable, toMathML, type Envelope, type NodeJson } from '../src/ast/index.js';
+import { backspace, caretResolvesIn, envelopeOf, forwardDelete, initSession, resolveMove, typeToken } from '../src/engine/index.js';
 import { stations } from '../src/engine/stations.js';
 import { caretFromHit } from '../src/editor/index.js';
 import type { Caret, EditingState, TypedToken } from '../src/engine/index.js';
@@ -288,15 +288,26 @@ describe('criterion 7 — a flush structure has ONE left station: the content st
     expect(cellsOf(typed(root, boundary, TOKEN.plus)).map((c) => c.type)).toEqual(['glyph', 'sub']);
   });
 
-  it('a SEALED slot takes no cell: the base end and both sub labels act at the cell exit', () => {
-    // A power's base and a sub's label strings hold one operand unit as a bare
-    // token. A cell-adding key at a token inside one acts at the CELL's own
-    // exit — the row gap after the structure — mirroring the retired content
-    // start at the boundary in front of it. Text keys still edit the token.
+  it('a SEALED base keeps the key: an operator breaks the base, a structure key still exits', () => {
+    // A power's base holds one operand as a bare token. A key that cannot EDIT
+    // that token lands in the base's own cell position — the old base content
+    // is expelled into the row in front of the power, and the key stays where
+    // the caret is. An OPERATOR is the row's key there and leaves the base
+    // BROKEN (an empty row: the seam paints in the base slot, no □).
     const power = expr(pow(sym('x'), num(2)));
     const baseEnd = tk([0, 'base'], 1);
-    expect(cellsOf(typed(power, baseEnd, TOKEN.plus)).map((c) => c.type)).toEqual(['pow', 'glyph']);
-    // a structure key at the exit grabs the cell it left, in the row
+    const broken = typed(power, baseEnd, TOKEN.plus);
+    expect(cellsOf(broken).map((c) => c.type)).toEqual(['sym', 'glyph', 'pow']);
+    expect(j(broken)).toBe(
+      '{"type":"expr","cells":[{"type":"sym","name":"x"},{"type":"glyph","glyph":"+"},{"type":"pow","base":{"type":"expr","cells":[]},"exp":{"type":"num","value":2}}]}',
+    );
+    // the seam's left flank is one place, and an operand there FILLS the base
+    expect(broken.caret).toEqual({ kind: 'row', path: [], index: 2 });
+    expect(j(typeToken(broken, TOKEN.b))).toBe(
+      '{"type":"expr","cells":[{"type":"sym","name":"x"},{"type":"glyph","glyph":"+"},{"type":"pow","base":{"type":"sym","name":"b"},"exp":{"type":"num","value":2}}]}',
+    );
+    // a structure key is not an operand and not an operator: it still acts at
+    // the cell's exit, where it grabs the cell it left, in the row
     expect(cellsOf(typed(power, baseEnd, TOKEN.divide)).map((c) => c.type)).toEqual(['frac']);
     expect(j(typed(power, baseEnd, TOKEN.b))).toBe(
       '{"type":"expr","cells":[{"type":"pow","base":{"type":"sym","name":"xb"},"exp":{"type":"num","value":2}}]}',
@@ -316,14 +327,16 @@ describe('criterion 7 — a flush structure has ONE left station: the content st
     // the silent no-op it used to be (typing never blocks: it paints or it
     // splices). `space` is the exception: it arms the boundary IN PLACE (T3).
     const numeric = expr(num(5), glyph('+'), pow(num(5), num(2)));
-    // a letter into a NUMBER base: a sibling cell at the boundary in front …
+    // a letter into a NUMBER base at the base's START is the row's: a factor in
+    // front, the power keeps its base
     expect(cellsOf(typed(numeric, tk([2, 'base'], 0), TOKEN.b)).map((c) => c.type)).toEqual([
       'num', 'glyph', 'sym', 'pow',
     ]);
-    // … and outside it at the base's own end (that spot is not a row boundary)
-    expect(cellsOf(typed(numeric, tk([2, 'base'], 1), TOKEN.b)).map((c) => c.type)).toEqual([
-      'num', 'glyph', 'pow', 'sym',
-    ]);
+    // at the base's END the key stays in the base and the old base is EXPELLED
+    // into the row: `5+5|²` + `b` → `5+5·b²`, b the ONLY base
+    expect(j(typed(numeric, tk([2, 'base'], 1), TOKEN.b))).toBe(
+      '{"type":"expr","cells":[{"type":"num","value":5},{"type":"glyph","glyph":"+"},{"type":"num","value":5},{"type":"pow","base":{"type":"sym","name":"b"},"exp":{"type":"num","value":2}}]}',
+    );
     const named = expr(num(5), glyph('+'), pow(sym('xy'), num(2)));
     // a digit at a symbol base's START is a new factor (a name never leads with
     // a digit); after the first character it joins the name
@@ -331,16 +344,51 @@ describe('criterion 7 — a flush structure has ONE left station: the content st
       'num', 'glyph', 'num', 'pow',
     ]);
     expect(cellsOf(typed(named, tk([2, 'base'], 2), TOKEN.seven))[2]).toEqual(pow(sym('xy7'), num(2)));
-    // the dot joins a number, and is a sibling `0.` cell beside a symbol
+    // the dot joins a number, and beside a symbol it starts the base as `0.`,
+    // with the name expelled to the row — the seam sits at the juxtaposition
     expect(cellsOf(typed(numeric, tk([2, 'base'], 1), TOKEN.dot))[2]).toEqual(
       pow({ type: 'num', value: 5, dot: true } as NodeJson, num(2)),
     );
-    expect(cellsOf(typed(named, tk([2, 'base'], 2), TOKEN.dot)).map((c) => c.type)).toEqual([
-      'num', 'glyph', 'pow', 'num',
-    ]);
-    // space never moves: it arms the flag on the spot it stands on
+    const dotted = typed(named, tk([2, 'base'], 2), TOKEN.dot);
+    expect(j(dotted)).toBe(
+      '{"type":"expr","cells":[{"type":"num","value":5},{"type":"glyph","glyph":"+"},{"type":"sym","name":"xy"},{"type":"pow","base":{"type":"num","value":0,"dot":true},"exp":{"type":"num","value":2}}]}',
+    );
+    expect(dotted.caret).toEqual({ kind: 'token', path: [3, 'base'], index: 2 });
+    // space at the base's END expels the base and leaves it BROKEN — the seam
+    // in the base slot, the row gap in front of the power as its one place
     const armed = typed(numeric, tk([2, 'base'], 1), TOKEN.space);
-    expect(armed.caret).toEqual({ kind: 'token', path: [2, 'base'], index: 1, boundary: true });
+    expect(j(armed)).toBe(
+      '{"type":"expr","cells":[{"type":"num","value":5},{"type":"glyph","glyph":"+"},{"type":"num","value":5},{"type":"pow","base":{"type":"expr","cells":[]},"exp":{"type":"num","value":2}}]}',
+    );
+    expect(armed.caret).toEqual({ kind: 'row', path: [], index: 3 });
+  });
+
+  it('a BROKEN base paints the seam in the base slot, never a □, and the row paints no second carrier', () => {
+    // The pending operand renders as the broken structure it is. `□` means "a
+    // slot waiting for its first key"; a broken base is a slot whose content is
+    // standing beside it, so the seam takes the slot and the ROW suppresses its
+    // own pair carrier at that pixel (one carrier per pixel, like an open call).
+    const broken = expr(num(5), pow({ type: 'expr', cells: [] } as NodeJson, num(2)));
+    const ast = fromJSON(env(broken));
+    const mathml = toMathML(ast);
+    expect(mathml).not.toContain('□');
+    expect(mathml.match(/integral-seam/g)?.length).toBe(1);
+    expect(mathml.match(/integral-dot/g)).toBeNull();
+    expect(mathml).toContain('<msup><mspace class="integral-seam"');
+    // storable, refused at evaluation (the empty row is not a value), and the
+    // caret resolves inside it
+    expect(isEvaluable(ast)).toBe(false);
+    const slotCaret = { kind: 'slot', path: [1], slot: 'base' } as Caret;
+    expect(caretResolvesIn(env(broken), slotCaret)).toBe(true);
+    // … and typing at that place FILLS the pending operand (a replace, not an
+    // insert into an empty slot: the broken slot still holds its empty row)
+    const filled = typeToken(at(broken, slotCaret), TOKEN.b);
+    expect(cellsOf(filled).map((c) => c.type)).toEqual(['num', 'pow']);
+    expect(isEvaluable(fromJSON(envelopeOf(filled)))).toBe(true);
+    // the VOID spelling is the other half of the same place: a □, and no seam
+    const voided = fromJSON(env(expr(num(5), pow(null, num(2)))));
+    expect(toMathML(voided)).toContain('<mi>□</mi>');
+    expect(toMathML(voided)).not.toContain('integral-seam');
   });
 
   it('a click at the base left edge seats the content start — the one station of that pixel', () => {

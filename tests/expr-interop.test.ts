@@ -386,6 +386,9 @@ describe('chunk 5 — editor: structure cells inside an expr render byte-paralle
       expr(num(1), sym('x'), num(23)),
       // a structure cell is a licensed left operand too: a·x²
       expr(sym('a'), pow(expr(sym('x')), expr(num(2)))),
+      // a BROKEN base: the seam in the base slot, no □, no row carrier beside it
+      expr(num(5), pow(expr(), expr(num(2)))),
+      expr(sym('x'), glyph('+'), pow(expr(), expr(num(2)))),
     ];
     for (const root of roots) {
       const parsed = fromJSON(env(root))!;

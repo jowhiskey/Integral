@@ -87,6 +87,7 @@ import {
   nodeAt,
   refOfPath,
   rowArgs,
+  slotIsBroken,
   slotValue,
   subLabelText,
   tokenText,
@@ -423,7 +424,7 @@ function edgePlace(env: Envelope, node: NodeJson, path: Path, side: FlankSide): 
   const slot = side === 'left' ? slots[0] : (slotEnterRight[node.type] ?? slots[slots.length - 1]);
   if (!slots.includes(slot)) return null;
   const content = slotValue(node, slot);
-  if (content === null) return { k: 'slot', path, slot };
+  if (content === null || slotIsBroken(node, slot)) return { k: 'slot', path, slot };
   return edgePlace(env, content, [...path, slot], side);
 }
 
@@ -824,7 +825,7 @@ class Builder {
   /** One fixed slot's content. */
   private buildSlot(owner: NodeJson, path: Path, slot: SlotName, v: Vertical): Ends {
     const content = slotValue(owner, slot);
-    if (content === null) {
+    if (content === null || slotIsBroken(owner, slot)) {
       const id = this.place({ k: 'slot', path, slot }, v);
       return { first: id, last: id, all: [id], exits: [id], backstops: [] };
     }
@@ -965,16 +966,19 @@ function resolvePlace(env: Envelope, caret: Caret): Place | null {
     case 'slot': {
       const owner = nodeAt(env, caret.path);
       if (owner === null || !hasSlot(owner, caret.slot)) return null;
-      if (slotValue(owner, caret.slot) !== null) return null;
+      // A broken slot IS the slot place (its content is an empty row standing
+      // in for the content that left), so the caret resolves there too.
+      if (slotValue(owner, caret.slot) !== null && !slotIsBroken(owner, caret.slot)) return null;
       return { k: 'slot', path: caret.path, slot: caret.slot };
     }
   }
 }
 
-/** The place a vertical arrival inside `slot` lands on. */
+/** The place a vertical arrival inside `slot` lands on. A broken slot has no
+ *  content end of its own: it IS the slot (the seam's one typing place). */
 function contentEndPlace(env: Envelope, owner: NodeJson, path: Path, slot: SlotName): Place | null {
   const content = slotValue(owner, slot);
-  return content === null ? { k: 'slot', path, slot } : contentEndOf(env, content, [...path, slot]);
+  return content === null || slotIsBroken(owner, slot) ? { k: 'slot', path, slot } : contentEndOf(env, content, [...path, slot]);
 }
 
 /** True iff the node's extent is wider than its content end, so a region's

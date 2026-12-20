@@ -22,6 +22,7 @@ import {
   isOpenCall,
   FunctionNode,
   GlyphNode,
+  isEmptyExprRow,
   NumberNode,
   PowerNode,
   RootNode,
@@ -343,7 +344,22 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
   /** slotMathml: a fixed-arity slot child as ONE element (multi-element fragments
    *  wrapped in a single mrow). null → placeholder with a SLOT caret. */
   const slotChild = (path: Path, slot: SlotName, child: MathNode | null): Element =>
-    child === null ? placeholder({ kind: 'slot', path, slot }) : wrapSlot(fragment(child, [...path, slot]));
+    child === null
+      ? placeholder({ kind: 'slot', path, slot })
+      : isEmptyExprRow(child)
+        ? brokenSlot({ kind: 'slot', path, slot })
+        : wrapSlot(fragment(child, [...path, slot]));
+
+  /** A BROKEN slot (an empty row where content had to leave): the seam marker
+   *  takes the □'s place — the pending operand renders as the error it is, not
+   *  as a slot waiting for a key — and it carries the □'s role as the slot's own
+   *  click/caret target, so the place is unchanged and only the paint moved. */
+  const brokenSlot = (caret: Caret): Element => {
+    const seam = seamMspace();
+    placeholders.set(seam, caret);
+    placeholderByCaret.set(caretKey(caret), seam);
+    return seam;
+  };
 
   /** Anchor a bare null arg cell after the row is fully built: the comma
    *  before the cell wins (caret right after it), then the comma after it

@@ -183,6 +183,16 @@ export function hasSlot(node: NodeJson, slot: SlotName): boolean {
 
 /** Slot content: undefined and null are the same empty slot (the spec's
  *  empty-slot rule — root.index omitted = null = square root). */
+/** True iff the slot holds the BROKEN spelling — an empty row. A broken slot
+ *  is a PENDING OPERAND: its content left, it is ONE place (the slot itself),
+ *  and evaluation refuses it. The void spelling (null) is the other half of the
+ *  same place: it paints a □ and fills the same way. */
+export function slotIsBroken(node: NodeJson, slot: SlotName): boolean {
+  if (node.type !== 'pow' || slot !== 'base') return false;
+  const content = slotValue(node, slot);
+  return content !== null && content.type === 'expr' && rowArgs(content).length === 0;
+}
+
 export function slotValue(node: NodeJson, slot: SlotName): NodeJson | null {
   const value = (node as JsonRecord)[slot];
   return value === undefined || value === null ? null : (value as NodeJson);
@@ -254,7 +264,8 @@ export function caretResolvesIn(env: Envelope, caret: Caret): boolean {
     }
     case 'slot': {
       const parent = nodeAt(env, caret.path);
-      return parent !== null && hasSlot(parent, caret.slot) && slotValue(parent, caret.slot) === null;
+      if (parent === null || !hasSlot(parent, caret.slot)) return false;
+      return slotValue(parent, caret.slot) === null || slotIsBroken(parent, caret.slot);
     }
     case 'row': {
       const parent = nodeAt(env, caret.path);

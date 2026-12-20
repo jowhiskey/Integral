@@ -209,6 +209,10 @@ export abstract class MathNode {
    */
   protected slotMathml(child: MathNode | null): string {
     if (child === null) return EMPTY_SLOT;
+    // A BROKEN slot (an empty row where content had to leave) is a pending
+    // operand, not a gap: it paints the seam where its content belongs. The □
+    // stays the mark of a slot still WAITING for its first key.
+    if (isEmptyExprRow(child)) return SEAM_MARKER;
     const fragment = child.mathmlContent();
     return isSingleMathmlElement(fragment) ? fragment : `<mrow>${fragment}</mrow>`;
   }
@@ -311,6 +315,23 @@ export class FunctionNode extends MathNode {
  *  the enclosing row must not paint a second one at the same pixel. */
 export function isOpenCall(node: MathNode): boolean {
   return node.type === 'fn' && (node as FunctionNode).close === false;
+}
+
+/** True iff an expr row holds NO cells — the BROKEN spelling of a slot whose
+ *  content had to leave (a power's base whose content was expelled into the
+ *  row). A slot holding one is a PENDING OPERAND: it paints the seam where its
+ *  content belongs, never the □ (a □ is a slot waiting for a key; a broken base
+ *  is a slot whose content is standing beside it), it is ONE place, and
+ *  evaluation refuses it (`expr has no cells`). */
+export function isEmptyExprRow(node: MathNode | null): boolean {
+  return node !== null && node.type === 'expr' && (node as ExprNode).cells.length === 0;
+}
+
+/** True iff this cell is a power whose BASE is broken — the structure that
+ *  paints its own seam at its leading edge, so the enclosing row must not paint
+ *  a second carrier at that pixel (one carrier per pixel, like an open call). */
+export function hasBrokenBase(cell: MathNode): boolean {
+  return cell.type === 'pow' && isEmptyExprRow((cell as PowerNode).base);
 }
 
 export class FractionNode extends MathNode {
@@ -790,6 +811,7 @@ function gapPaintOf(left: ExprOperandKind, right: ExprOperandKind): ExprGapPaint
 export function exprRenderedGaps(cells: readonly MathNode[]): ExprGap[] {
   return tokenPairs(exprCellTokens(cells))
     .filter((pair) => !isOpenCall(cells[pair.index - 1]))
+    .filter((pair) => !hasBrokenBase(cells[pair.index]))
     .map((pair) => ({ index: pair.index, paint: gapPaintOf(pair.left, pair.right) }));
 }
 

@@ -43,6 +43,7 @@ import {
   pathOfRef,
   refOfPath,
   rowArgs,
+  slotIsBroken,
   subLabelText,
   tokenText,
   type Caret,
@@ -335,6 +336,49 @@ function sealedCellExit(spot: Spot & { readonly kind: 'tok' }): Caret | null {
   const ref = refOfPath(spot.path);
   const cell = ref.at === 'slot' ? refOfPath(ref.path) : ref;
   return cell.at === 'cell' ? { kind: 'row', path: cell.path, index: cell.index + 1 } : null;
+}
+
+/** A key at a power's sealed BASE token that the base cannot take lands in the
+ *  BASE's own cell position — a key lands where the caret is, and the typed key
+ *  never leaves the structure it stands in:
+ *   - an OPERAND (a leaf, the dot) becomes the new base, and the old base
+ *     content is EXPELLED into the enclosing row in front of the power:
+ *     `5+5|²` + `a` → `5+5·a²` (a is the only base), `xy|²` + `.` →
+ *     `xy·0.|²` (the seam sits at the juxtaposition, and `0.²` is a legal base);
+ *   - an OPERATOR or `space` is the ROW's key, in front of the power, and it
+ *     leaves the base BROKEN — an empty row, which paints the seam in the base
+ *     slot and is that slot's ONE place: `x|²` + `+` → `x+⟨seam⟩²`, then `y` at
+ *     the seam → `x+y²`.
+ *  Null for every other sealed slot (a subscript's labels keep the cell exit)
+ *  and for a power that is not a row cell (nothing to expel into). */
+function sealedBaseKey(ctx: Ctx, spot: Spot & { readonly kind: 'tok' }, token: TypedToken): EditingState | null {
+  const ref = refOfPath(spot.path);
+  if (ref.at !== 'slot' || ref.slot !== 'base') return null;
+  const pow = nodeAt(ctx.env, ref.path);
+  if (pow === null || pow.type !== 'pow') return null;
+  const cell = refOfPath(ref.path);
+  if (cell.at !== 'cell') return null;
+  const row = nodeAt(ctx.env, cell.path);
+  if (row === null || row.type !== 'expr') return null;
+  const base = (pow as { readonly base: NodeJson | null }).base;
+  const operand: NodeJson | null =
+    token.t === 'leaf' ? token.node : token.t === 'dot' ? ({ type: 'num', value: 0, dot: true } as NodeJson) : null;
+  const glyph = token.t === 'operator' ? OP_GLYPH[token.fn] : token.t === 'space' ? null : undefined;
+  if (operand === null && glyph === undefined) return null;
+  const cells = rowArgs(row);
+  const expelled: (NodeJson | null)[] = base === null ? [] : base.type === 'expr' ? [...rowArgs(base)] : [base];
+  const spliced: NodeJson[] = glyph === null || glyph === undefined ? [] : [{ type: 'glyph', glyph } as NodeJson];
+  const next: NodeJson = {
+    type: 'pow',
+    base: operand ?? ({ type: 'expr', cells: [] } as NodeJson),
+    exp: (pow as { readonly exp: NodeJson | null }).exp,
+  } as NodeJson;
+  const nextCells: (NodeJson | null)[] = [...cells.slice(0, cell.index), ...expelled, ...spliced, next, ...cells.slice(cell.index + 1)];
+  const powIndex = cell.index + expelled.length + spliced.length;
+  const to: Caret = operand === null
+    ? { kind: 'row', path: cell.path, index: powIndex }
+    : tokenEndCaret([...cell.path, powIndex, 'base'], operand);
+  return replaceExprCells(ctx, cell.path, nextCells, to, { structural: true });
 }
 
 // ——— Fn fence pairing: the paren-highlight matcher for fn containers ———
@@ -2355,6 +2399,59 @@ function exprTypeToken(ctx: Ctx, exprPath: Path, station: Station, token: TypedT
   }
 }
 
+// ——— A BROKEN base is a pending operand ———
+
+/** The power whose BROKEN base stands at the caret's boundary, as the power's
+ *  own `{row path, index}` — the pending operand the caret types into. Every
+ *  spelling of that boundary answers (the row gap, the left cell's exit, the
+ *  power's own left flank): one place, one answer. Null when the cell right of
+ *  the caret is not a broken-base power. */
+function brokenBaseBefore(ctx: Ctx): { readonly path: Path; readonly index: number } | null {
+  const rowAt = (path: Path, index: number): { readonly path: Path; readonly index: number } | null => {
+    const row = nodeAt(ctx.env, path);
+    if (row === null || row.type !== 'expr') return null;
+    const cell = rowArgs(row)[index];
+    if (cell === null || cell === undefined || cell.type !== 'pow') return null;
+    const base = (cell as { readonly base: NodeJson | null }).base;
+    if (base === null || base.type !== 'expr' || base.cells.length !== 0) return null;
+    return { path, index };
+  };
+  const bounds = ctx.bounds;
+  if (bounds !== null) {
+    const at = rowAt(bounds.path, bounds.index);
+    if (at !== null) return at;
+  }
+  const caret = ctx.caret;
+  if (caret.kind === 'row') return rowAt(caret.path, caret.index);
+  if (caret.kind === 'node' && caret.side === 'left' && caret.path.length > 0) {
+    const ref = refOfPath(caret.path);
+    if (ref.at === 'cell') return rowAt(ref.path, ref.index);
+  }
+  return null;
+}
+
+/** An operand typed at a broken base's place FILLS the base — the pending
+ *  operand takes the key and the caret lands in it. Null for every other key:
+ *  an operator beside a broken base is the ROW's (`x+⟨seam⟩²` + `+` →
+ *  `x++⟨seam⟩²`). */
+function fillBrokenBase(
+  ctx: Ctx,
+  at: { readonly path: Path; readonly index: number },
+  token: TypedToken,
+): EditingState | null {
+  const operand: NodeJson | null =
+    token.t === 'leaf' ? token.node : token.t === 'dot' ? ({ type: 'num', value: 0, dot: true } as NodeJson) : null;
+  if (operand === null) return null;
+  const row = nodeAt(ctx.env, at.path);
+  if (row === null || row.type !== 'expr') return null;
+  const cells = rowArgs(row);
+  const cell = cells[at.index];
+  if (cell === null || cell === undefined || cell.type !== 'pow') return null;
+  const filled = { ...cell, base: operand } as NodeJson;
+  const nextCells: (NodeJson | null)[] = [...cells.slice(0, at.index), filled, ...cells.slice(at.index + 1)];
+  return replaceExprCells(ctx, at.path, nextCells, tokenEndCaret([...at.path, at.index, 'base'], operand), { structural: true });
+}
+
 // ——— The typing surface ———
 
 /** Whether typing `token` at the current caret BIRTHS a fresh juxtaposed
@@ -2437,12 +2534,12 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
   // A SEALED slot (a power's bare base, a subscript's label strings) holds one
   // operand as a token: a text key belongs to the NAME — `5+x²` + `a` →
   // `5+ax²`, the base's own inner offsets included. A key the name cannot take
-  // (a letter into a NUMBER base, a dot into a symbol) is not a dead key: it
-  // acts at the CELL's own exit, the sibling cell the ruling puts outside the
-  // power. Only a spot that is NOT the row boundary does that — at a boundary
-  // the row's own reading decides, and `space` always stays where it stands
-  // (it arms the flag in place, T3).
-  if (spot.kind === 'tok' && isSealedToken(ctx.env, spot) && station0.kind === 'tok' && token.t !== 'space') {
+  // (a letter into a NUMBER base, a dot into a symbol) never leaves the
+  // structure the caret stands in: inside a power's BASE it lands in the base
+  // (see sealedBaseKey); in a subscript's label it acts at the cell's exit.
+  // Only a spot that is NOT the row boundary does any of that — at a boundary
+  // the row's own reading decides.
+  if (spot.kind === 'tok' && isSealedToken(ctx.env, spot) && station0.kind === 'tok') {
     const atBoundary = seat.bounds !== undefined;
     // At the ROW boundary only a same-type LETTER joins the name (the ruled
     // reversal); every other key is the row's — a digit in front of a number
@@ -2458,7 +2555,11 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
         if (token.node.type === 'sym') return nonExprLeaf(ctx, station0, token.node, token.node.name);
       }
     }
-    if (!atBoundary && (addsCell(token) || token.t === 'leaf' || token.t === 'dot')) {
+    if (!atBoundary) {
+      const inBase = sealedBaseKey(ctx, spot, token);
+      if (inBase !== null) return inBase;
+    }
+    if (!atBoundary && token.t !== 'space' && (addsCell(token) || token.t === 'leaf' || token.t === 'dot')) {
       const exit = sealedCellExit(spot);
       if (exit !== null) return typeToken({ ...state, caret: exit }, token, opts);
     }
@@ -2468,6 +2569,14 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
   // operator splices a glyph cell between the two cells, a structure key grabs
   // the operand unit ending at the boundary.
   const bounds = ctx.bounds;
+  // A BROKEN base is a PENDING OPERAND: the boundary in front of the power is
+  // its one typing place, so an operand typed there FILLS the base instead of
+  // splicing a new row cell (`5⟨seam⟩²` + `x` → `5·x|²`), never a cell beside it.
+  const pending = brokenBaseBefore(ctx);
+  if (pending !== null) {
+    const filled = fillBrokenBase(ctx, pending, token);
+    if (filled !== null) return filled;
+  }
   if (bounds !== null) {
     const row = nodeAt(ctx.env, bounds.path);
     if (row !== null && row.type === 'expr') {
@@ -2490,7 +2599,11 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
       const to: Caret = wrapped.cell.type === 'glyph'
         ? { kind: 'row', path: hostPath, index: 1 }
         : tokenEndCaret([...hostPath, 0], wrapped.cell);
-      return place(ctx, wrapped.expr, posOf(spot.ref), to);
+      // A BROKEN slot still holds a row (the empty one), so it is REPLACED —
+      // filling a pending operand, not inserting into an empty slot.
+      const broken = spot.ref.at === 'slot' && nodeAt(ctx.env, spot.ref.path) !== null &&
+        slotIsBroken(nodeAt(ctx.env, spot.ref.path)! as NodeJson, spot.ref.slot);
+      return place(ctx, wrapped.expr, broken ? replacePosOfRef(spot.ref) : posOf(spot.ref), to);
     }
   }
   switch (token.t) {
