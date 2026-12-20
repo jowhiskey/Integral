@@ -15,13 +15,15 @@ import {
   caretResolvesIn,
   envelopeOf,
   initSession,
+  resolveBoundary,
   resolveMove,
   stations,
   typeToken,
   type Caret,
   type Inventory,
 } from '../src/engine/index.js';
-import { fromJSON, type Envelope } from '../src/ast/index.js';
+import { type Envelope } from '../src/ast/index.js';
+import { CORPUS, storable } from './corpus.js';
 import type { TypedToken } from '../src/engine/index.js';
 
 // ——— Reading an inventory ———
@@ -58,41 +60,6 @@ const seat = (inv: Inventory, caret: Caret): string => {
   const station = inv.stationOf(caret);
   return station === null ? 'NO-PLACE' : show(station.caret);
 };
-
-// ——— The corpus ———
-//
-// One document per shape the caret geography has to answer for: a legal
-// juxtaposition seam, a hand-typed glyph run, a call's fences, a fenced power
-// base, a bare-token power base, a fraction, a radical with an index, an
-// assignment, atomic unit labels, a subscript, and nesting.
-
-const CORPUS: readonly (readonly [string, Envelope])[] = [
-  ['a legal seam', env(expr(num(5), sym('a')))],
-  ['a glyph run', env(expr(num(5), glyph('+'), glyph('+'), num(2)))],
-  ['a call then a symbol', env(expr(fn('sin', sym('x')), glyph('+'), sym('y')))],
-  ['a fenced power base', env(pow(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')), num(2)))],
-  ['a bare-token power base', env(expr(num(5), glyph('+'), pow(sym('x'), num(2))))],
-  ['a fraction then a symbol', env(expr(frac(num(1), num(2)), glyph('+'), sym('x')))],
-  ['a radical with an index', env(root(expr(sym('x'), glyph('+'), num(1)), num(3)))],
-  ['an assignment', env(asg(sym('a'), sym('b')))],
-  ['unit labels', env(expr(num(10), unit(null, 'kohm'), num(100), unit(null, 'nF')))],
-  ['a subscript', env(expr(sub('a', 'b'), glyph('+'), sym('c')))],
-  ['a fraction cell', env(expr(num(5), frac(sym('x'), sym('y'))))],
-  ['nested calls', env(fn('sin', fn('cos', sym('x'))))],
-  ['a grouped numerator', env(frac(expr(glyph('('), sym('x'), glyph('+'), sym('y'), glyph(')')), num(2)))],
-  ['a group then a symbol', env(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'), sym('c')))],
-  // The shapes the walk migration surfaced: a paren span held as a cell (its
-  // own border is the neighbour's boundary), an illegal split (two flanks), a
-  // pending call argument (the void owns the row's border), a power followed by
-  // a cell (the gap after a flush structure is a place), and a bare head with a
-  // glyph in front of it (crossed — so the gap on that side is a place).
-  ['a paren span after a number', env(expr(num(5), expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'))))],
-  ['an illegal number split', env(expr(num(12), num(34)))],
-  ['an illegal symbol split', env(expr(sym('x'), sym('y')))],
-  ['a pending call argument', env(expr(fn('sin', null), glyph('*'), num(5)))],
-  ['a power then a cell', env(expr(pow(sym('b'), num(2)), glyph('+'), num(4)))],
-  ['a bare head after a glyph', env(expr(num(2), glyph('*'), { type: 'fn', name: 'sin', args: [], close: false }))],
-];
 
 describe('the inventory of a document', () => {
   it('walks a legal juxtaposition seam as ONE place', () => {
@@ -263,6 +230,56 @@ describe('one place, one station', () => {
       }
       const lost = inv.stations.filter((s) => !seen.has(s.id)).map((s) => show(s.caret));
       expect(lost, `${name}: unreachable stations`).toEqual([]);
+    }
+  });
+
+  it('answers Home/End ON the arrow walk — a boundary press never crosses the region', () => {
+    // Home/End is "the first/last station of the region I am in", so its answer
+    // must be a place the SAME arrow can walk to. Two regressions this pin
+    // catches, both of them found only in NESTED containers (every older pin
+    // used a root-level structure, where the region override hides the bug): End
+    // at a fraction's denominator end used to jump into the numerator (leftwards
+    // and up — the opposite of the press), and Home at a structure's own flank
+    // station used to dive into the structure's content instead of leaving it.
+    const walk = (doc: Envelope, from: Caret, dir: 'left' | 'right'): string[] => {
+      const inv = stations(doc);
+      const keys: string[] = [];
+      let current: Caret | null = from;
+      while (current !== null && keys.length < 64) {
+        keys.push(inv.stationOf(current)?.key ?? 'NO-PLACE');
+        current = resolveMove(doc, current, dir);
+      }
+      return keys;
+    };
+    let answered = 0;
+    for (const [name, doc] of CORPUS) {
+      const inv = stations(doc);
+      for (const station of inv.stations) {
+        for (const side of ['start', 'end'] as const) {
+          const target = resolveBoundary(doc, station.caret, side);
+          if (target === null) continue; // already at the formula's border
+          answered += 1;
+          const key = inv.stationOf(target)?.key ?? 'NO-PLACE';
+          const dir = side === 'start' ? 'left' : 'right';
+          expect(
+            walk(doc, station.caret, dir),
+            `${name}: ${side} at ${show(station.caret)} → ${show(target)} is off the ${dir} walk`,
+          ).toContain(key);
+        }
+      }
+    }
+    expect(answered).toBeGreaterThan(100); // the pin has to keep answering
+  });
+
+  it('End in a fraction’s lower line leaves the fraction, in a power base and in an assign rhs alike', () => {
+    for (const [name, doc, caret] of [
+      ['a power base', env(pow(frac(num(1), num(2)), num(2))), tk(['base', 'den'], 1)],
+      ['an assign rhs', env(asg(sym('x'), frac(num(1), num(2)))), tk(['rhs', 'den'], 1)],
+      ['a fraction numerator', env(frac(frac(num(1), num(2)), num(3))), tk(['num', 'den'], 1)],
+    ] as const) {
+      const target = resolveBoundary(doc, caret as Caret, 'end');
+      expect(target, `${name}: End at the denominator end went nowhere`).not.toBeNull();
+      expect(show(target as Caret), `${name}: End dove into the numerator`).not.toContain('num');
     }
   });
 
@@ -579,18 +596,6 @@ describe('the spots the migration fixed', () => {
 // this arc exists to delete.
 
 describe('the typing surface reads the inventory', () => {
-  /** The corpus documents `fromJSON` accepts. The generator is total — the walk
-   *  runs on any tree — but a TYPED key goes through the contract gate, so the
-   *  typing properties run on storable states. (A paren span held as a cell is
-   *  the one tolerant shape: `fromJSON` refuses a nested expr cell.) */
-  const storable = (doc: Envelope): boolean => {
-    try {
-      fromJSON(doc);
-      return true;
-    } catch {
-      return false;
-    }
-  };
   const TYPING_CORPUS = CORPUS.filter(([, doc]) => storable(doc));
 
   const KEYS: readonly (readonly [string, TypedToken])[] = [

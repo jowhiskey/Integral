@@ -395,7 +395,9 @@ function sealedCellExit(env: Envelope, spot: Spot & { readonly kind: 'tok' }): C
  *     slot and is that slot's ONE place: `x|²` + `+` → `x+⟨seam⟩²`, then `y` at
  *     the seam → `x+y²`.
  *  Null for every other sealed slot (a subscript's labels keep the cell exit)
- *  and for a power that is not a row cell (nothing to expel into). */
+ *  and for a power that is not a row cell (nothing to expel into — the callers
+ *  answer that themselves: the base-END station no-ops, the token path falls
+ *  through to the gate, which reports it). */
 function sealedBaseKey(ctx: Ctx, spot: Spot & { readonly kind: 'tok' }, token: TypedToken): EditingState | null {
   const sealed = sealedBaseOf(ctx.env, spot);
   return sealed === null ? null : sealedBaseReplace(ctx, sealed.powPath, token);
@@ -2628,6 +2630,12 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
   if (spot.kind === 'after' && spot.before !== true) {
     const baseEnd = sealedBaseAt(ctx.env, spot.path);
     if (baseEnd !== null) {
+      // A power that IS the document (or a bare slot content) has no row in
+      // front of it to expel a broken base into, and minting one is a structure
+      // rule nobody has ruled. Every key here is a defined no-op — the
+      // fall-through this replaces spliced a cell INSIDE the sealed base, which
+      // holds one operand.
+      if (refOfPath(baseEnd.powPath).at !== 'cell') return ctx.state;
       const inBase = sealedBaseReplace(ctx, baseEnd.powPath, token);
       if (inBase !== null) return inBase;
     }

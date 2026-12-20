@@ -208,6 +208,23 @@ describe('R4 — the base has an END station', () => {
     expect(filled.caret).toEqual(tk([2, 'base'], 1));
   });
 
+  it('no-ops at a power with no row to expel into — the base never gains a cell', () => {
+    // A power AS the document (a host shape: the `^` key always wraps it in a
+    // row) has no row in front of it, so the break cannot spill. It used to fall
+    // through to the ordinary flank rule and splice the `+` INTO the sealed base
+    // (`base: expr([1/2, +])`), leaving a state whose own seam types nothing.
+    // The key is a defined no-op instead: zero ops, the tree untouched.
+    const lone = pow(frac(num(1), num(2)), num(2));
+    const atEnd: Caret = nd(['base'], 'right');
+    expect(stations({ v: 2, root: lone }).stationOf(atEnd)?.paint).toBe('flank');
+    const state = { ...initSession({ v: 2, root: lone }), caret: atEnd };
+    for (const token of [{ t: 'operator', fn: 'add' } as TypedToken, letter('y')]) {
+      const out = typeToken(state, token, { coalesce: false });
+      expect(rootOf(out), `token ${JSON.stringify(token)}`).toEqual(lone);
+      expect(out.log.length, `token ${JSON.stringify(token)}`).toBe(0);
+    }
+  });
+
   it('lets an operand replace the base, expelling the old content in front of the power', () => {
     const typed = typedAt(doc, END, letter('y'));
     expect(typed.root).toEqual(expr(frac(num(1), num(2)), pow(sym('y'), num(2)), glyph('+'), sym('x')));

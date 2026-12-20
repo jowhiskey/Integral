@@ -593,7 +593,7 @@ function junctionPlace(env: Envelope, rowPath: Path, index: number): Place | nul
   // the void IS the border (the mirror of the pending cell owning the boundary
   // in front of it — `placeSpot` says so for the index it sits at).
   if (index === args.length && index > 0 && args[index - 1] === null) {
-    return { k: 'junction', path: rowPath, index: index - 1 };
+    return junctionPlace(env, rowPath, index - 1);
   }
   // A FLAT row held as a cell (a paren span) has no border of its own: the
   // boundary in front of its first cell / behind its last IS the boundary
@@ -983,11 +983,17 @@ class Builder {
       if (flowingOn.has(slot)) continue;
       for (const id of exitsOf(slot)) exits.push(id);
     }
-    const enterRight = slotEnterRight[node.type];
+    // The region's END is the flow's own content end — the slot reading order
+    // finishes in, i.e. a fraction's DENOMINATOR — never the container's right
+    // INTERFACE (`slotEnterRight`, the slot a click past the right edge enters,
+    // which for a fraction is the numerator because that is the line a reader
+    // meets first at the right edge). The two questions are distinct: `last` is
+    // what Home/End call "the end of this region", so it has to be the visual
+    // end of the content, or End in a denominator jumps backwards into the
+    // numerator — left and up, the opposite of the press.
     const endSlot = slotContentEnd[node.type] ?? slots[slots.length - 1];
     const first = starts.get(slots[0]) ?? regions.get(slots[0])?.first ?? null;
-    const lastSlot = enterRight ?? endSlot;
-    const last = tails.get(lastSlot) ?? regions.get(lastSlot)?.last ?? null;
+    const last = tails.get(endSlot) ?? regions.get(endSlot)?.last ?? null;
     // Every line the flow does not enter through takes the container's entry
     // place as its own ← target: a fraction's denominator start sits at the
     // structure's left edge, so ← there leaves the fraction, the same way → at

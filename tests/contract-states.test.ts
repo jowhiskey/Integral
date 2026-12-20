@@ -115,16 +115,29 @@ describe('bare-cell caret anchor: a defined, visible anchor for every bare state
     [...rendered.separators.entries()].find(([, s]) => s.index === index)![0];
 
 
-  it('trailing null arg → right edge of the preceding comma; the end seam → right edge of the last filled cell', () => {
-    const root = fnJson('f', [sym('x'), null]);
-    const e = env(root);
-    const rendered = buildMathML(fromJSON(e)!, document);
-    const stub = stubRects();
-    stub.setMath({ left: 0, top: 0, width: 30, height: 14 });
-    stub.set(sepOf(rendered, 1), { left: 0, top: 0, width: 5, height: 14 });
-    stub.set(rendered.elementByPath.get('[0]')!, { left: 10, top: 0, width: 20, height: 14 });
-    expect(caretAnchor(e, { kind: 'row', path: [], index: 1 } satisfies Caret, rendered)).toEqual({ x: 5, y: 0, height: 14 });
-    expect(caretAnchor(e, { kind: 'row', path: [], index: 2 } satisfies Caret, rendered)).toEqual({ x: 30, y: 0, height: 14 });
+  it('a trailing pending arg is ONE place: both row spellings paint on it — the comma for the minted arg, its end for a bare one', () => {
+    const rects = (root: NodeJson) => {
+      const e = env(root);
+      const rendered = buildMathML(fromJSON(e)!, document);
+      const stub = stubRects();
+      stub.setMath({ left: 0, top: 0, width: 30, height: 14 });
+      stub.set(sepOf(rendered, 1), { left: 0, top: 0, width: 5, height: 14 });
+      stub.set(rendered.elementByPath.get('[0]')!, { left: 10, top: 0, width: 20, height: 14 });
+      return { e, rendered };
+    };
+    // A bare argument CLAIMS its own edge, so the pending spot behind the comma
+    // is that argument's in-token END (one place, N2) — the border behind the
+    // pending cell answers with the same place, never a second station.
+    const bare = rects(fnJson('f', [sym('x'), null]));
+    for (const index of [1, 2]) {
+      expect(caretAnchor(bare.e, { kind: 'row', path: [], index } satisfies Caret, bare.rendered)).toEqual({ x: 30, y: 0, height: 14 });
+    }
+    // The spelling the keys mint (the argument wrapped in its own row) owns no
+    // edge, so the pending spot is the row's own void and paints at the comma.
+    const minted = rects(fnJson('f', [expr(sym('x')), null]));
+    for (const index of [1, 2]) {
+      expect(caretAnchor(minted.e, { kind: 'row', path: [], index } satisfies Caret, minted.rendered)).toEqual({ x: 5, y: 0, height: 14 });
+    }
   });
 
 });

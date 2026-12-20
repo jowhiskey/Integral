@@ -16,7 +16,7 @@
 // rules and its neighbours are documented in `./stations.js`.
 
 import type { Envelope } from '../ast/json.js';
-import { nodeAt, refOfPath, type Caret, type Path, type Ref, type SlotName } from './caret.js';
+import { isTokenNode, nodeAt, refOfPath, type Caret, type Path, type Ref, type SlotName } from './caret.js';
 import { chainFrom, stations } from './stations.js';
 
 /** Arrow directions the move op understands. */
@@ -95,10 +95,20 @@ function regionPaths(env: Envelope, caret: Caret, side: 'start' | 'end'): Path[]
       pushSlot(caret.path, caret.slot);
       break;
     case 'token':
-    case 'node':
       out.push(caret.path);
       pushRef(refOfPath(caret.path));
       break;
+    case 'node': {
+      // A node caret is a FLANK or BORDER station unless the node is a token: it
+      // stands BESIDE the structure, inside the parent's geography (the node's
+      // own content start is a different pixel, one press away). Letting the
+      // node speak for the caret made Home at a fraction's left flank dive into
+      // its numerator — an arrow that moved rightwards and inwards.
+      const node = nodeAt(env, caret.path);
+      if (node !== null && isTokenNode(node)) out.push(caret.path);
+      pushRef(refOfPath(caret.path));
+      break;
+    }
   }
   return out;
 }

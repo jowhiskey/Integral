@@ -1,0 +1,110 @@
+{
+  "name": "the illegal split — a neutral gap, then a digit",
+  "keys": [
+    "1",
+    "2",
+    "ArrowLeft",
+    " ",
+    "3"
+  ],
+  "states": [
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "num",
+            "value": 1
+          }
+        ]
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          0
+        ],
+        "index": 1
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "num",
+            "value": 12
+          }
+        ]
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          0
+        ],
+        "index": 2
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "num",
+            "value": 12
+          }
+        ]
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          0
+        ],
+        "index": 1
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "num",
+            "value": 1
+          },
+          {
+            "type": "num",
+            "value": 2
+          }
+        ]
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          1
+        ],
+        "index": 0
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "num",
+            "value": 1
+          },
+          {
+            "type": "num",
+            "value": 32
+          }
+        ]
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          1
+        ],
+        "index": 1
+      }
+    }
+  ]
+}

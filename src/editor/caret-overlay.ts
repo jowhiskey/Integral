@@ -364,15 +364,23 @@ function glyphBoundaryX(
  * carets — the caller then hides the caret div).
  */
 export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath): CaretAnchor | null {
-  // One inventory with the engine: an in-label offset inside an ATOMIC cell (a
-  // unit) paints where it actually seats — the row edge it belongs to, the
-  // station the typing surface would act on — never inside a label the caret
-  // cannot edit. Every other caret paints in its own shape, so the anchor
-  // rules below stay exact.
-  if (caret.kind === 'token' && caret.label === undefined && nodeAt(env, caret.path)?.type === 'unit') {
-    const seat = seated(env, caret);
-    if (seat !== null && !sameCaret(seat, caret)) return caretAnchor(env, seat, rendered);
-  }
+  // ONE PLACE, ONE PAINT. A caret can be an ALIAS spelling of the place it
+  // rests at: an op may leave `row[0,'num']#1` where the inventory says the
+  // `1`'s own end, and the two are one place (the boundary the token's exit
+  // owns). Painting the spelling would draw the caret beside the place the
+  // next key acts on — the caret must never sit where typing does not happen.
+  // So paint asks the same inventory every other reader asks, and draws the
+  // station's own spelling. This is also the atomic unit rule it replaces: an
+  // in-label offset inside a unit seats on the row edge it belongs to, never
+  // inside a label the caret cannot edit. The rules below stay exact because
+  // they see one spelling per place.
+  const seat = seated(env, caret);
+  return anchorAt(env, seat !== null && !sameCaret(seat, caret) ? seat : caret, rendered);
+}
+
+/** The paint rules, one per caret shape. `caret` is a place's own spelling
+ *  (see `caretAnchor`). */
+function anchorAt(env: Envelope, caret: Caret, rendered: RenderedMath): CaretAnchor | null {
   switch (caret.kind) {
     case 'empty': {
       const r = rectOf(rendered.math);
