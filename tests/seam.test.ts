@@ -162,10 +162,26 @@ describe('criterion 5 — space splits eagerly; a row edge has nothing to split'
     expect(cellsOf(typed(expr(sym('abcd')), tk([0], 2), TOKEN.space))).toEqual([sym('ab'), sym('cd')]);
   });
 
-  it('a row edge is the defined no-op', () => {
-    const before = at(expr(num(12)), { kind: 'row', path: [], index: 1 });
-    const after = typeToken(before, TOKEN.space);
-    expect(after).toBe(before);
+  it('a cell edge ARMS the fresh cell — the row ends included — and an empty row is the no-op', () => {
+    // Space means "separate the next input" (the owner's premature-gap ruling):
+    // at a token edge it arms the force-a-fresh-cell flag IN PLACE — no tree
+    // change, no dot, no red seam (the neutral gap is the overlay's paint) — so
+    // `x|` + space + `y` stores TWO cells instead of growing one name.
+    const one = at(expr(num(12)), { kind: 'row', path: [], index: 1 });
+    const armed = typeToken(one, TOKEN.space);
+    expect(armed.root).toBe(one.root); // the tree does not change on the press
+    expect(armed.caret).toEqual({ ...tk([0], 2), boundary: true });
+    expect(cellsOf(typeToken(armed, TOKEN.seven))).toEqual([num(12), num(7)]);
+    // … the row's START is the same rule: a leading cell, never a name grown
+    // in front of the one that was there
+    const start = typeToken(at(expr(sym('x')), { kind: 'row', path: [], index: 0 }), TOKEN.space);
+    expect(cellsOf(typeToken(start, TOKEN.a))).toEqual([sym('a'), sym('x')]);
+    // … and a MID-ROW legal seam (`x|y`) arms a cell between the two
+    const seam = typeToken(at(expr(sym('x'), sym('y')), tk([0], 1)), TOKEN.space);
+    expect(cellsOf(typeToken(seam, TOKEN.a))).toEqual([sym('x'), sym('a'), sym('y')]);
+    // an EMPTY row has nothing to separate from: the defined no-op
+    const empty = at({ type: 'expr', cells: [] } as NodeJson, { kind: 'row', path: [], index: 0 });
+    expect(typeToken(empty, TOKEN.space)).toBe(empty);
   });
 });
 

@@ -37,7 +37,7 @@ import type { Envelope, NodeJson } from '../ast/json.js';
 import { exprSeamIndicesJson } from '../ast/validation.js';
 
 import { isRowNode, nodeAt, rowArgs, sameCaret, tokenText, type Caret, type Path } from '../engine/caret.js';
-import { seated } from '../engine/stations.js';
+import { seated, stations } from '../engine/stations.js';
 
 import { fenceRefKey, caretKey, pathKey, type RenderedMath } from './mathml-dom.js';
 
@@ -122,10 +122,30 @@ export function seamAnchorSpec(env: Envelope, caret: Caret): SeamAnchorSpec | nu
   return null;
 }
 
+/** The NEUTRAL row gap an ARMED boundary opened — a space press at a cell
+ *  edge, which changes no tree and so has no carrier of its own. It is the
+ *  row gap the next key will fill, painted as a plain separation: no dot (the
+ *  pair is not licensed yet) and no red seam (nothing is illegal yet). Null
+ *  when the caret is not armed, and for the places whose arm breaks a
+ *  structure instead of opening a row gap (a sealed slot's edge, a sub label). */
+export function armedGapOf(env: Envelope, caret: Caret): { readonly path: Path; readonly index: number } | null {
+  if (caret.boundary !== true) return null;
+  const seat = stations(env).stationOf(caret);
+  if (seat === null) return null;
+  if (seat.spot.kind === 'seam') return { path: seat.spot.path, index: seat.spot.index };
+  if (seat.spot.kind !== 'tok' || seat.spot.label !== undefined) return null;
+  const ref = refOfPath(seat.spot.path);
+  if (ref.at !== 'cell') return null;
+  const node = nodeAt(env, seat.spot.path);
+  if (node === null) return null;
+  const len = tokenText(node).length;
+  if (seat.spot.offset !== 0 && seat.spot.offset !== len) return null;
+  return { path: ref.path, index: seat.spot.offset === 0 ? ref.index : ref.index + 1 };
+}
+
 /** Resolve the spec against the rendered maps (the anchor element only —
  *  the caller projects its rect onto the caret's own x). */
-function seamAnchorElement(caret: Caret, spec: SeamAnchorSpec | null, rendered: RenderedMath): Element | null {
-  if (spec === null) return null;
+function seamAnchorElement(caret: Caret, spec: SeamAnchorSpec | null, rendered: RenderedMath): Element | null {  if (spec === null) return null;
   if (spec.kind === 'separator') {
     return rendered.separatorBySeam.get(`${pathKey(spec.rowPath)}/${spec.index}`) ?? null;
   }

@@ -200,6 +200,32 @@ describe('editor renderer: per-type pinned structure', () => {
     // ... while a null index WITHOUT the flag stays the v1 square root.
     expect(shape(built('plainRootNullIndex').math)).toBe('<math><msqrt><mn>#2</mn></msqrt></math>');
   });
+
+  it('the ARMED gap paints a neutral separation — no dot, no red — and never double-paints a carrier', () => {
+    // A space press at a cell edge arms the force-a-fresh-cell boundary and
+    // changes no tree, so the gap has no carrier of its own: the renderer is
+    // told where the armed boundary stands and paints the plain `.integral-gap`
+    // space there — the separation, decided by the NEXT key.
+    const built = (root: NodeJson, armedGap?: { path: (string | number)[]; index: number }) =>
+      buildMathML(fromJSON({ v: 2, root }), document, armedGap === undefined ? {} : { armedGap: armedGap as never });
+    // `5+|x` armed after the glyph: the thin space sits BETWEEN the cells
+    expect(shape(built(expr(num(5), glyph('+'), sym('x')), { path: [], index: 2 }).math)).toBe(
+      '<math><mrow><mn>#5</mn><mo>#+</mo><mspace></mspace><mi>#x</mi></mrow></math>',
+    );
+    const opened = built(expr(num(5), glyph('+'), sym('x')), { path: [], index: 2 });
+    const gapEl = opened.math.querySelector('.integral-gap')!;
+    expect(gapEl.getAttribute('width')).toBe('0.1667em');
+    expect(opened.math.querySelector('.integral-dot')).toBeNull();
+    expect(opened.math.querySelector('.integral-seam')).toBeNull();
+    // … at a ROW END, after the last cell
+    expect(shape(built(expr(num(12)), { path: [], index: 1 }).math)).toBe(
+      '<math><mrow><mn>#12</mn><mspace></mspace></mrow></math>',
+    );
+    // … and never where a carrier already stands: one per pixel
+    const occupied = built(expr(num(5), num(3)), { path: [], index: 1 });
+    expect(occupied.math.querySelectorAll('mspace').length).toBe(1);
+    expect(occupied.math.querySelector('.integral-gap')).toBeNull();
+  });
 });
 
 

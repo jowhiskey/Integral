@@ -117,6 +117,12 @@ export const fenceRefKey = (ref: { readonly path: Path; readonly side: string })
 
 /** buildMathML options (additive). */
 export interface BuildMathOptions {
+  /** The row gap an ARMED boundary opened (a space press at a cell edge): a
+   *  plain `.integral-gap` separation painted at that seam — no dot (the pair
+   *  is not licensed yet), no red seam (nothing is illegal yet) — until the
+   *  next key decides. A paint only: the tree does not change on the space
+   *  press, so the gap cannot come from the AST's own carriers. */
+  readonly armedGap?: { readonly path: Path; readonly index: number };
   /** Optional styling-seam classifier: returns the CSS class(es) to stamp on the
    *  node's glyph element — sym <mi>, unit label <mi>, a sub's WHOLE <msub>
    *  element, a pow's WHOLE <msup> element (the class of a
@@ -525,12 +531,20 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         // marker itself.
         const expr = node as ExprNode;
         const gapByIndex = new Map(exprRenderedGaps(expr.cells).map((gap) => [gap.index, gap.paint]));
+        const armed = opts.armedGap;
+        const armedAt = (i: number): boolean =>
+          armed !== undefined && pathKey(armed.path) === pathKey(path) && armed.index === i;
         const mrow = el('mrow');
         expr.cells.forEach((cell, i) => {
           const paint = gapByIndex.get(i);
           if (paint !== undefined) mrow.appendChild(gapMarker(path, i, paint === 'seam' ? 'flanks' : 'pair', paint));
+          // An ARMED seam paints the neutral separation the space press opened:
+          // the tree has no carrier there yet (the next key decides whether the
+          // pair is licensed — dot — rejected — red — or joined away).
+          else if (armedAt(i)) mrow.appendChild(gapMarker(path, i, 'pair', 'space'));
           for (const f of fragment(cell, [...path, i])) mrow.appendChild(f);
         });
+        if (armedAt(expr.cells.length)) mrow.appendChild(gapMarker(path, expr.cells.length, 'pair', 'space'));
         return own(path, [mrow], mrow);
       }
       case 'glyph': {

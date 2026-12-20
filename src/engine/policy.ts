@@ -2373,16 +2373,16 @@ function exprGlyphKey(ctx: Ctx, exprPath: Path, station: Station, glyph: ExprGly
 
 /** Space on the flat row: inside a text-like token it CUTS the token in two
  *  cells of the same kind at the caret, the caret on the new seam's right
- *  flank — so the red carrier appears on the keystroke itself. Everywhere else
- *  (a cell edge, a mid-row seam) it only arms the boundary flag, the
- *  force-a-fresh-cell channel. A row edge has nothing to cut and nothing to
- *  force: the defined no-op. Units and subs are atomic cells, never cut. */
+ *  flank — so the separation appears on the keystroke itself. At a cell edge
+ *  (the row's ends INCLUDED — `x|` + space is the one-token case of the same
+ *  thing) it arms the boundary flag, the force-a-fresh-cell channel: the next
+ *  key either joins, or starts the new cell the space opened. The paint is the
+ *  overlay's job (a NEUTRAL gap — no dot, no red — until the key decides).
+ *  Units and subs are atomic cells, never cut. */
 function exprSpaceKey(ctx: Ctx, exprPath: Path, station: Station): EditingState {
   const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
-  // The ROW edge has nothing to cut and nothing to force: the defined no-op,
-  // whatever spells the spot (the cell's own start/end included).
-  const seam = exprSeamOfStation(station, exprPath, cells.length);
-  if (seam === 0 || seam === cells.length) return ctx.state;
+  // A row with no cell has nothing to separate from: the defined no-op.
+  if (cells.length === 0) return ctx.state;
   if (station.kind === 'seam') return armed(ctx);
   if (station.kind !== 'tok' || station.ref.at !== 'cell') return ctx.state;
   const { node, ref, offset } = station;
