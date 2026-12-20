@@ -20,6 +20,7 @@ import {
   isEvaluable,
   toMathML,
   toJSON,
+  exprSeamIndicesJson,
   type Envelope,
   type ExprGlyph,
   type NodeJson,
@@ -319,16 +320,21 @@ describe('expr juxtaposition: legal pairs render glyph-less and evaluate; illega
     expect(isEvaluable(beforeUnit)).toBe(false);
   });
 
-  it('`x` next to `3` refuses; `x(a+b)` is a product (sym-before-span is legal, owner ruling 2026-12-19)', () => {
+  it('`x` next to `3` refuses; `x(a+b)` refuses too (a name before a paren span is a product OR a call)', () => {
     const symFirst = fromJSON(env(expr(sym('x'), num(3))))!;
     expect(isEvaluable(symFirst)).toBe(false);
     expect(() => symFirst.toMathNode()).toThrow(/illegal operand juxtaposition/);
+    // Nothing on screen says whether this is x·(a+b) or an application x(a+b);
+    // `sin x` omits its parens by convention, so the sign is REQUIRED here.
     const symCall = fromJSON(env(expr(sym('x'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'))))!;
-    expect(isEvaluable(symCall)).toBe(true);
-    // The fold spells the product sign: space-joined `x ( a + b )` is a CALL.
-    expect(symCall.toMathNode().toString()).toBe('x * (a + b)');
+    expect(isEvaluable(symCall)).toBe(false);
+    expect(() => symCall.toMathNode()).toThrow(/illegal operand juxtaposition/);
+    expect(mathOf(expr(sym('x'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')))).toContain('integral-seam');
+    // ... and the same name behind an explicit sign is an ordinary product.
+    const explicit = fromJSON(env(expr(sym('x'), glyph('*'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'))))!;
+    expect(isEvaluable(explicit)).toBe(true);
     // @ts-expect-error mathjs Node.evaluate takes a scope
-    expect(symCall.toMathNode().evaluate({ x: 2, a: 1, b: 2 })).toBe(6);
+    expect(explicit.toMathNode().evaluate({ x: 2, a: 1, b: 2 })).toBe(6);
   });
 
   it('a longer row refuses at the first illegal pair (symbol mid-row)', () => {
@@ -343,15 +349,17 @@ describe('expr juxtaposition: legal pairs render glyph-less and evaluate; illega
     expect(mathOf(expr(num(5), num(3)))).toBe(`<math><mrow><mn>5</mn>${SEAM}<mn>3</mn></mrow></math>`);
   });
 
-  it('OA-seam-family (2): EVERY illegal pair renders the wide red carrier; legal pairs render the thin gap instead', () => {
-    // sym-before-X and X-before-num are the illegal splits → the marker
+  it('OA-seam-family (2): EVERY illegal pair renders the wide red carrier; legal pairs render the dot instead', () => {
+    // sym-before-num is illegal (a name never takes a number) → the marker;
+    // sym-sym is a LICENSED product now (the painted dot tells it from `xy`) → the dot
     expect(mathOf(expr(sym('x'), num(3)))).toBe(`<math><mrow><mi>x</mi>${SEAM}<mn>3</mn></mrow></math>`);
-    expect(mathOf(expr(sym('x'), sym('y')))).toBe(`<math><mrow><mi>x</mi>${SEAM}<mi>y</mi></mrow></math>`);
-    // legal pairs (num/span/structure before non-num, sym before X): the thin
-    // unpainted gap carrier, never the red seam element
+    expect(mathOf(expr(sym('x'), sym('y')))).toBe(`<math><mrow><mi>x</mi>${DOT}<mi>y</mi></mrow></math>`);
+    // legal pairs (num/span/structure before non-num): the product dot, never
+    // the red seam element
     expect(mathOf(expr(num(5), sym('x')))).not.toContain('integral-seam');
-    expect(mathOf(expr(sym('x'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')))).not.toContain('integral-seam');
+    // num/span/structure before a non-num is licensed; a NAME before a span is not
     expect(mathOf(expr(num(5), glyph('('), sym('a'), glyph(')')))).not.toContain('integral-seam');
+    expect(mathOf(expr(sym('x'), glyph('('), sym('a'), glyph(')')))).toContain('integral-seam');
     expect(mathOf(expr(glyph('('), sym('a'), glyph(')'), sym('x')))).not.toContain('integral-seam');
     expect(mathOf(expr(num(5), frac(sym('a'), num(2))))).not.toContain('integral-seam');
     // a 3-cell row: the marker only at the illegal gap (x|23), the dot at the
@@ -475,10 +483,10 @@ describe('widened juxtaposition pairing: paren-span-before-X evaluates, like num
     expect(mathOf(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'), num(3)))).toContain(SEAM);
   });
 
-  it('the single shared predicate drives gate + fold: number-number refuses, sym-before-span passes both', () => {
+  it('the single shared predicate drives gate + fold: number-number refuses, and so does sym-before-span', () => {
     const sx = fromJSON(env(expr(sym('x'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'))))!;
-    expect(isEvaluable(sx)).toBe(true);
-    expect(sx.toMathNode().toString()).toBe('x * (a + b)');
+    expect(isEvaluable(sx)).toBe(false);
+    expect(exprSeamIndicesJson((sx.toJSON() as { cells?: unknown[] }).cells ?? [])).toEqual([1]);
     const nn = fromJSON(env(expr(num(5), num(3))))!;
     expect(isEvaluable(nn)).toBe(false);
   });

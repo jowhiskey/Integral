@@ -82,7 +82,7 @@ describe('a gap carrier seats the gap it paints', () => {
   });
 
   it('an ILLEGAL seam seats the nearer flank by half', () => {
-    const e = env(expr(sym('a'), sym('b')));
+    const e = env(expr(sym('a'), num(5)));
     expect(caretFromHit(e, gapHit(1, 'flanks', 0.1))).toEqual({ kind: 'token', path: [0], index: 1 });
     expect(caretFromHit(e, gapHit(1, 'flanks', 0.9))).toEqual({ kind: 'token', path: [1], index: 0 });
   });

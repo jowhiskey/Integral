@@ -683,8 +683,14 @@ describe('the typing surface reads the inventory', () => {
     const legal = stations(env(expr(sym('a'), glyph('+'), num(2))));
     expect(seat(legal, tk([0], 1))).toBe('tk[0]@1');
     expect(legal.stationOf(tk([0], 1))?.bounds).toEqual({ path: [], index: 1 });
-    const illegal = stations(env(expr(sym('x'), sym('y'))));
+    // A still-illegal split (a name never takes a number) has two faces and
+    // neither is the row's.
+    const illegal = stations(env(expr(sym('x'), num(5))));
     expect(illegal.stationOf(tk([0], 1))?.bounds).toBeUndefined();
     expect(illegal.stationOf(tk([1], 0))?.bounds).toBeUndefined();
+    // ... while x·y is a LICENSED product: ONE station, and it IS the row's.
+    const licensed = stations(env(expr(sym('x'), sym('y'))));
+    expect(licensed.stationOf(tk([0], 1))?.bounds).toEqual({ path: [], index: 1 });
+    expect(licensed.stationOf(tk([1], 0))?.caret).toEqual(tk([0], 1));
   });
 });

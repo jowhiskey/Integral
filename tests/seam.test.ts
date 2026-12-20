@@ -95,11 +95,13 @@ describe('criterion 2 — an illegal adjacency keeps two flanks and never blocks
     expect(cellsOf(typed(expr(num(123), num(456)), tk([1], 0), TOKEN.b))).toEqual([num(123), sym('b'), num(456)]);
   });
 
-  it('`x y` keeps two symbol flanks, and a letter at either flank grows that cell', () => {
-    const e = env(expr(sym('x'), sym('y')));
+  it('`a 5` keeps two flanks, and a letter at either flank lands there', () => {
+    // The still-illegal mixed pair: a name never takes a number. (Two symbols
+    // are a LICENSED product now — they have ONE station, see criterion 1.)
+    const e = env(expr(sym('a'), num(5)));
     expect(walk(e, tk([0], 0), 'right', 6)).toEqual([tk([0], 1), tk([1], 0), tk([1], 1)]);
-    expect(cellsOf(typed(expr(sym('x'), sym('y')), tk([0], 1), TOKEN.b))).toEqual([sym('xb'), sym('y')]);
-    expect(cellsOf(typed(expr(sym('x'), sym('y')), tk([1], 0), TOKEN.b))).toEqual([sym('x'), sym('by')]);
+    expect(cellsOf(typed(expr(sym('a'), num(5)), tk([0], 1), TOKEN.b))).toEqual([sym('ab'), num(5)]);
+    expect(cellsOf(typed(expr(sym('a'), num(5)), tk([1], 0), TOKEN.b))).toEqual([sym('a'), sym('b'), num(5)]);
   });
 });
 
@@ -120,9 +122,12 @@ describe('criterion 3 — same-kind flanks re-join on both keys', () => {
     ]);
   });
 
-  it('two symbols re-join into one symbol on both keys', () => {
-    expect(cellsOf(backspace(at(expr(sym('x'), sym('y')), tk([1], 0))))).toEqual([sym('xy')]);
-    expect(cellsOf(forwardDelete(at(expr(sym('x'), sym('y')), tk([0], 1))))).toEqual([sym('xy')]);
+  it('two symbols are a LICENSED product now: the seam deletes the neighbour cell, no re-join', () => {
+    // The painted dot separates two factors, so the pair's one station deletes
+    // like every other legal pair's — BS removes the left cell, Delete the
+    // right, exactly the rule `5|x` and `50|mm` already follow.
+    expect(cellsOf(backspace(at(expr(sym('x'), sym('y')), tk([1], 0))))).toEqual([sym('y')]);
+    expect(cellsOf(forwardDelete(at(expr(sym('x'), sym('y')), tk([0], 1))))).toEqual([sym('x')]);
   });
 });
 

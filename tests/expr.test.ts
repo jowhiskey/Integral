@@ -23,6 +23,9 @@ import {
   isSymNameLegal,
   isReservedPlaceholderName,
   exprGatePasses,
+  exprRenderedGaps,
+  exprSeamIndicesJson,
+  exprSeamIndicesOf,
   SYM_NAME_PATTERN,
   PLACEHOLDER_NAME_PATTERN,
   toJSON,
@@ -68,18 +71,23 @@ describe('expr projection parity (2026-12-15 recon spike, 13/13 pin set)', () =>
     expect(evalIn(node, { a: 3, x: 2 })).toBe(12);
     expect(isEvaluable(node)).toBe(true);
     // every structure-cell shape takes the same sign: frac, root, fn, a label
-    expect(evalIn(load(expr(sym('a'), frac(num(6), num(3)))), { a: 2 })).toBe(4);
+    expect(evalIn(load(expr(sym('a'), frac(sym('x'), num(3)))), { a: 2, x: 6 })).toBe(4);
     expect(evalIn(load(expr(sym('a'), { type: 'root', radicand: num(9) })), { a: 2 })).toBe(6);
     expect(evalIn(load(expr(sym('a'), fn('sin', num(0)))), { a: 2 })).toBe(0);
   });
 
-  it('a sym beside a paren span folds to a PRODUCT too (a·(b+1))', () => {
-    // NOTE: the hardened juxtaposition table makes `a(b+c)` an illegal pair
-    // (product vs function application). Until the gate says so, the FOLD must
-    // still mean the product it used to lose to FunctionNode.
-    const node = load(expr(sym('a'), glyph('('), sym('b'), glyph('+'), num(1), glyph(')')));
-    expect(node.toMathNode().type).toBe('OperatorNode');
-    expect(evalIn(node, { a: 3, b: 2 })).toBe(9);
+  it('a sym beside a paren span never folds: the gate refuses the ambiguous pair', () => {
+    // Nothing on screen says whether `a(b+1)` is a·(b+1) or an application
+    // (convention already omits the parens of `sin x`), so the sign is required
+    // and the projection refuses instead of guessing. An explicit `*` is an
+    // ordinary product, and a NUMBER may still pick up a span implicitly.
+    expect(() => load(expr(sym('a'), glyph('('), sym('b'), glyph('+'), num(1), glyph(')'))).toMathNode()).toThrow(
+      /illegal operand juxtaposition/,
+    );
+    const explicit = load(expr(sym('a'), glyph('*'), glyph('('), sym('b'), glyph('+'), num(1), glyph(')')));
+    expect(evalIn(explicit, { a: 3, b: 2 })).toBe(9);
+    const numeral = load(expr(num(3), glyph('('), sym('b'), glyph('+'), num(1), glyph(')')));
+    expect(evalIn(numeral, { b: 2 })).toBe(9);
   });
 
   it('structure cell splices mid-expr: 5 + x/y + 10 = 16.5 (x=6, y=4)', () => {
@@ -110,12 +118,12 @@ describe('expr projection parity (2026-12-15 recon spike, 13/13 pin set)', () =>
     expect(() => parse('5 3')).toThrow(); // space-joined stringification never fuses tokens into "53"
   });
 
-  it('sym-sym juxtaposition refuses even though mathjs alone would compute a b = 6', () => {
+  it('sym-sym juxtaposition is LICENSED: the painted dot tells a b from the name ab', () => {
     // @ts-expect-error mathjs Node.evaluate takes a scope
-    expect(parse('a b').evaluate({ a: 3, b: 2 })).toBe(6); // the reference behavior the gate exists for
+    expect(parse('a b').evaluate({ a: 3, b: 2 })).toBe(6); // mathjs's own reading, now the gate's too
     const node = load(expr(sym('a'), sym('b')));
-    expect(isEvaluable(node)).toBe(false);
-    expect(() => node.toMathNode()).toThrow(/illegal operand juxtaposition/);
+    expect(isEvaluable(node)).toBe(true);
+    expect(evalIn(node, { a: 3, b: 2 })).toBe(6);
   });
 
   it('dangling ) refuses via the parse throw and gets NO seam', () => {
@@ -158,19 +166,75 @@ describe('expr projection parity (2026-12-15 recon spike, 13/13 pin set)', () =>
 describe('expr pairwise seam gate (ruling 5)', () => {
   const cellsOf = (root: NodeJson): MathNode[] => (load(root) as ExprNode).cells;
 
-  it('legal pairs: num-sym, span-sym, structure-sym, num-span', () => {
-    expect(exprGatePasses(cellsOf(expr(num(5), sym('x'))))).toBe(true); // 5x
-    expect(exprGatePasses(cellsOf(expr(glyph('('), num(2), glyph('+'), num(3), glyph(')'), sym('x'))))).toBe(true); // (2+3)x
-    expect(exprGatePasses(cellsOf(expr(frac(num(1), num(2)), sym('x'))))).toBe(true); // (1/2)x
-    expect(exprGatePasses(cellsOf(expr(num(5), glyph('('), num(3), glyph(')'))))).toBe(true); // 5(3)
+  const span = (a: string): NodeJson[] => [glyph('('), sym(a), glyph('+'), sym('b'), glyph(')')];
+  const rootOf2 = (n: number): NodeJson => ({ type: 'root', radicand: num(n) });
+  const powOf = (base: NodeJson, exp: NodeJson): NodeJson => pow(base, exp);
+
+  it('LICENSED — juxtaposition abbreviates the multiplication sign, so the pair is a product', () => {
+    const licensed: readonly (readonly [string, NodeJson])[] = [
+      ['5x', expr(num(5), sym('x'))],
+      ['5x²', expr(num(5), powOf(expr(sym('x')), expr(num(2))))],
+      ['5(x+1)', expr(num(5), ...span('x'))],
+      ['(a+b)(c+d)', expr(...span('a'), ...span('c'))],
+      ['√2 √3', expr(rootOf2(2), rootOf2(3))],
+      ['x√2', expr(sym('x'), rootOf2(2))],
+      ['x·y (the painted dot tells it from one name)', expr(sym('x'), sym('y'))],
+      ['a·x²', expr(sym('a'), powOf(expr(sym('x')), expr(num(2))))],
+      ['½ x', expr(frac(num(1), num(2)), sym('x'))],
+      ['50 mm (the value-unit bond)', expr(num(50), unit('mm'))],
+      ['x²(a+b) — a power is read by its BASE, so this is no call', expr(powOf(expr(sym('x')), expr(num(2))), ...span('a'))],
+      ['50x² mm — a computed quantity still binds to its label', expr(num(50), powOf(expr(sym('x')), expr(num(2))), unit('mm'))],
+    ];
+    for (const [label, root] of licensed) expect(exprGatePasses(cellsOf(root)), label).toBe(true);
   });
 
-  it('illegal pairs: num-num, sym-sym, sym-num, span-num, structure-num', () => {
-    expect(exprGatePasses(cellsOf(expr(num(5), num(3))))).toBe(false);
-    expect(exprGatePasses(cellsOf(expr(sym('a'), sym('b'))))).toBe(false);
-    expect(exprGatePasses(cellsOf(expr(sym('a'), num(3))))).toBe(false);
-    expect(exprGatePasses(cellsOf(expr(glyph('('), num(2), glyph(')'), num(4))))).toBe(false); // (2)4
-    expect(exprGatePasses(cellsOf(expr(frac(num(1), num(2)), num(4))))).toBe(false); // (1/2)4
+  it('RED — a required sign is missing: a number or numeral-led factor on the right, a name before a span or a unit, a unit on the left', () => {
+    const illegal: readonly (readonly [string, NodeJson])[] = [
+      ['x|5', expr(sym('x'), num(5))],
+      ['(a+b)|5', expr(...span('a'), num(5))],
+      ['√2|5', expr(rootOf2(2), num(5))],
+      ['5|5', expr(num(5), num(5))],
+      ['5·5²', expr(num(5), powOf(expr(num(5)), expr(num(2))))],
+      ['a·5²', expr(sym('a'), powOf(expr(num(5)), expr(num(2))))],
+      ['xy·0.²', expr(sym('xy'), powOf(expr(num(0, true)), expr(num(2))))],
+      ['2·½', expr(num(2), frac(num(1), num(2)))],
+      ['a·½', expr(sym('a'), frac(num(1), num(2)))],
+      ['a(b+c)', expr(sym('a'), ...span('b'))],
+      ['mm 5', expr(unit('mm'), num(5))],
+      ['x mm', expr(sym('x'), unit('mm'))],
+    ];
+    for (const [label, root] of illegal) expect(exprGatePasses(cellsOf(root)), label).toBe(false);
+  });
+
+  it('the raw-JSON gate mirror answers the same as the node gate, row for row', () => {
+    // fromJSON runs the gate on untrusted JSON before any node exists, so its
+    // mirror must agree on the numeral-led refinement too (a cell it cannot
+    // see into is where a mirror drifts).
+    const rows: NodeJson[] = [
+      expr(num(5), sym('x')),
+      expr(sym('x'), sym('y')),
+      expr(num(50), unit('mm')),
+      expr(sym('a'), num(5)),
+      expr(sym('a'), powOf(expr(num(5)), expr(num(2)))),
+      expr(sym('a'), powOf(expr(sym('x')), expr(num(2)))),
+      expr(sym('a'), frac(num(1), num(2))),
+      expr(num(2), frac(sym('x'), num(2))),
+      expr(sym('a'), ...span('b')),
+    ];
+    for (const root of rows) {
+      const cells = (root as { cells: NodeJson[] }).cells;
+      expect(exprSeamIndicesJson(cells)).toEqual(exprSeamIndicesOf(cellsOf(root)));
+    }
+  });
+
+  it('the carrier follows the table: dot at a licensed product, space at the value-unit bond, seam at a red pair', () => {
+    const paint = (root: NodeJson): string[] => exprRenderedGaps(cellsOf(root)).map((gap) => gap.paint);
+    expect(paint(expr(num(5), sym('x')))).toEqual(['dot']);
+    expect(paint(expr(sym('x'), sym('y')))).toEqual(['dot']);
+    expect(paint(expr(num(50), unit('mm')))).toEqual(['space']);
+    expect(paint(expr(sym('a'), num(5)))).toEqual(['seam']);
+    expect(paint(expr(sym('a'), powOf(expr(num(5)), expr(num(2)))))).toEqual(['seam']);
+    expect(paint(expr(num(1), sym('x'), num(23)))).toEqual(['dot', 'seam']);
   });
 
   it('operator glyphs and unmatched fences break adjacency — never a seam themselves', () => {

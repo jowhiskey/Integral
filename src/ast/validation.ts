@@ -67,15 +67,31 @@ function isGlyphJson(value: unknown, glyph?: string): boolean {
  *  untrusted JSON. Exported for the engine's span-aware structure-key grab. */
 export type ExprUnitTokenJson = ExprUnitToken;
 
+/** True when the factor a raw slot/chain BEGINS with is a numeral — the
+ *  byte-parallel mirror of nodes.ts numeralLed (a power's base, a fraction's
+ *  numerator, a slot expr's first cell). */
+function numeralLedJson(cell: unknown): boolean {
+  let cur = cell;
+  while (cur !== null && typeof cur === 'object') {
+    const node = cur as { readonly type?: unknown; readonly base?: unknown; readonly num?: unknown; readonly cells?: unknown };
+    if (node.type === 'num') return true;
+    if (node.type === 'pow') cur = node.base ?? null;
+    else if (node.type === 'frac') cur = node.num ?? null;
+    else if (node.type === 'expr') cur = Array.isArray(node.cells) && node.cells.length > 0 ? node.cells[0] : null;
+    else return false;
+  }
+  return false;
+}
+
 /** The operand-unit kind of a non-glyph raw cell (mirrors nodes.ts
  *  exprOperandKindOf: num; sym + sub; unit; every other node is a structure
- *  cell). */
+ *  cell — read as `num` when the factor it begins with is numeral-led). */
 function exprCellKindJson(cell: unknown): ExprOperandKind {
   const t = (cell as { type?: unknown }).type;
   if (t === 'num') return 'num';
   if (t === 'sym' || t === 'sub') return 'sym';
   if (t === 'unit') return 'unit';
-  return 'structure';
+  return numeralLedJson(cell) ? 'num' : 'structure';
 }
 
 /** The operand-unit scan of a raw expr cells array (a span reports its opening

@@ -583,19 +583,53 @@ export class GlyphNode extends MathNode {
 /** The operand-unit kinds of the pairwise seam gate: num; sym (sym + sub —
  *  both project to one flat symbol); unit (a value/label quantity token, which
  *  never juxtaposes from the left — `10 kohm 100 nF` is a wide red seam);
- *  structure (frac/pow/root/fn and any other non-leaf cell); span (a paren
- *  span, atomic). */
+ *  structure (frac/pow/root/fn and any other non-leaf cell, read by the factor
+ *  it BEGINS with); span (a paren span, atomic).
+ *
+ *  `num` therefore means "this factor is numeral-LED", not "this cell is a
+ *  num": a power on a numeral base (`5²`, `0.²`) and a fraction on a numeral
+ *  numerator (`½`) read as `num`, because the hardened convention refuses a
+ *  numeral-led factor on the RIGHT of any juxtaposition — a numeral is a
+ *  coefficient and goes in FRONT, and `a½` reads as a mixed number. Reading a
+ *  power by its BASE is why `a·x²` stays licensed while `a·5²` does not; and it
+ *  is why a power never reads as `sym`: `x²(a+b)` and `50x² mm` are products
+ *  and a quantity, not a call and not a seam. */
 export type ExprOperandKind = 'num' | 'sym' | 'unit' | 'structure' | 'span';
 
-/** The pairwise seam rule over operand units — what math allows, nothing more.
- *  NO pair takes a number on its right: `(a+b)2` and `½2` are not products. A
- *  UNIT on the left never juxtaposes either (a quantity does not multiply what
- *  follows it). A symbol on the left only precedes a structure or a paren span
- *  (`x√2`, `a(b+c)`) — never another symbol (`xy` cannot be told from one name),
- *  a number, or a unit (`x mm`). Every other pair is legal. Fences never seam. */
+/** True when the factor this slot/chain BEGINS with is a numeral. Follows the
+ *  one chain that can start a rendered factor — a power's base, a fraction's
+ *  numerator, a slot expr's first cell — so it costs one loop and no stack. */
+function numeralLed(cell: unknown): boolean {
+  let cur = cell;
+  while (cur !== null && typeof cur === 'object') {
+    const node = cur as { readonly type: string; readonly base?: unknown; readonly num?: unknown; readonly cells?: readonly unknown[] };
+    if (node.type === 'num') return true;
+    if (node.type === 'pow') cur = node.base ?? null;
+    else if (node.type === 'frac') cur = node.num ?? null;
+    else if (node.type === 'expr') cur = node.cells !== undefined && node.cells.length > 0 ? node.cells[0] : null;
+    else return false;
+  }
+  return false;
+}
+
+/** The pairwise seam rule over operand units — the hardened convention on
+ *  juxtaposition, nothing more. Juxtaposition abbreviates the multiplication
+ *  sign, so a pair is refused only where the missing sign is genuinely
+ *  ambiguous or where the reading would be WRONG:
+ *   - a NUMBER (or numeral-led factor) on the right: `x5`, `(a+b)2`, `5·5²`,
+ *     `a·½` — a numeral is a coefficient and goes in front, and a numeral after
+ *     a numeral is the mixed-number reading (addition, not a product);
+ *   - a SYMBOL immediately before a paren span: `a(b+c)` is a product or a
+ *     function application and nothing on screen says which;
+ *   - a UNIT on the left: `10 kohm 100 nF` is not a product, and the SI space
+ *     binds a value to its unit (`mm 5` is not `mm·5`);
+ *   - a SYMBOL before a unit label: `x mm` is either x millimetres or x·mm.
+ *  Every other pair is a licensed product — including `x·y`, which the painted
+ *  dot tells apart from one name `xy`. Fences never seam. */
 export function exprSeamLegal(left: ExprOperandKind, right: ExprOperandKind): boolean {
-  if (left === 'unit' || right === 'num') return false;
-  return left !== 'sym' || right === 'structure' || right === 'span';
+  if (right === 'num') return false;
+  if (left === 'unit') return false;
+  return left !== 'sym' || (right !== 'span' && right !== 'unit');
 }
 
 export function exprOperandKindOf(cell: { readonly type: string }): ExprOperandKind | null {
@@ -610,7 +644,7 @@ export function exprOperandKindOf(cell: { readonly type: string }): ExprOperandK
     case 'glyph':
       return null;
     default:
-      return 'structure';
+      return numeralLed(cell) ? 'num' : 'structure';
   }
 }
 

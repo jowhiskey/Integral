@@ -104,9 +104,9 @@ describe('toMathML: incomplete trees render, never throw (display, not evaluatio
         M`<math><mrow><mn>5</mn>${SEAM}<mn>3</mn></mrow></math>`,
       ],
       [
-        'illegal seam [a, b] (sym-sym) renders the marker; [5, x] is legal and renders none',
-        env(expr(sym('a'), sym('b'))),
-        M`<math><mrow><mi>a</mi>${SEAM}<mi>b</mi></mrow></math>`,
+        'illegal seam [a, 5] (a name never takes a number) renders the marker; [5, x] is legal and renders none',
+        env(expr(sym('a'), num(5))),
+        M`<math><mrow><mi>a</mi>${SEAM}<mn>5</mn></mrow></math>`,
       ],
       [
         'legal juxtaposition 5x renders the product dot, never a seam marker',
@@ -236,9 +236,10 @@ describe('toMathML: seam markers render from the gate (illegal juxtaposition onl
     expect(toMathML(fromJSON(env(expr(num(5), num(3), sym('x'))))!)).toBe(
       M`<math><mrow><mn>5</mn>${SEAM}<mn>3</mn>${DOT}<mi>x</mi></mrow></math>`,
     );
-    // [a, b, 3]: seam at cell 1 (sym-sym illegal); cell 2 is sym-num — also illegal (right is num).
+    // [a, b, 3]: a·b is a LICENSED product (the painted dot tells it from one
+    // name); cell 2 is sym-num — still illegal (a number on the right).
     expect(toMathML(fromJSON(env(expr(sym('a'), sym('b'), num(3))))!)).toBe(
-      M`<math><mrow><mi>a</mi>${SEAM}<mi>b</mi>${SEAM}<mn>3</mn></mrow></math>`,
+      M`<math><mrow><mi>a</mi>${DOT}<mi>b</mi>${SEAM}<mn>3</mn></mrow></math>`,
     );
   });
 
