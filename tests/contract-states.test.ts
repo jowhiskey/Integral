@@ -314,7 +314,10 @@ describe('expr juxtaposition: legal pairs render glyph-less and evaluate; illega
     expect(() => symFirst.toMathNode()).toThrow(/illegal operand juxtaposition/);
     const symCall = fromJSON(env(expr(sym('x'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'))))!;
     expect(isEvaluable(symCall)).toBe(true);
-    expect(symCall.toMathNode().toString()).toBe('x(a + b)'); // mathjs renders the product implicitly
+    // The fold spells the product sign: space-joined `x ( a + b )` is a CALL.
+    expect(symCall.toMathNode().toString()).toBe('x * (a + b)');
+    // @ts-expect-error mathjs Node.evaluate takes a scope
+    expect(symCall.toMathNode().evaluate({ x: 2, a: 1, b: 2 })).toBe(6);
   });
 
   it('a longer row refuses at the first illegal pair (symbol mid-row)', () => {
@@ -464,7 +467,7 @@ describe('widened juxtaposition pairing: paren-span-before-X evaluates, like num
   it('the single shared predicate drives gate + fold: number-number refuses, sym-before-span passes both', () => {
     const sx = fromJSON(env(expr(sym('x'), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'))))!;
     expect(isEvaluable(sx)).toBe(true);
-    expect(sx.toMathNode().toString()).toBe('x(a + b)');
+    expect(sx.toMathNode().toString()).toBe('x * (a + b)');
     const nn = fromJSON(env(expr(num(5), num(3))))!;
     expect(isEvaluable(nn)).toBe(false);
   });

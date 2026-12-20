@@ -781,8 +781,21 @@ export class ExprNode extends MathNode {
     if (!exprGatePasses(this.cells)) {
       throw incomplete('expr has an illegal operand juxtaposition (seam)');
     }
+    // An adjacency the gate allows is implicit MULTIPLICATION, and the fold
+    // spells the sign out: space-joined, mathjs reads `a (_i0)` and `a ( b )`
+    // as a FUNCTION CALL (a SymbolNode followed by a paren span is an
+    // application, not a product), so `a·5²` would fold to `a(5^2)`. The gate
+    // has already accepted every pair spelled here, so the explicit `*` is the
+    // same product the row means — and no cell can stringify to a `/`, so no
+    // division precedence can shift.
     const structureCells: MathNode[] = [];
-    const text = this.cells.map((cell) => exprCellString(cell, structureCells)).join(' ');
+    const products = new Set(tokenPairs(exprCellTokens(this.cells)).map((pair) => pair.index));
+    const parts: string[] = [];
+    this.cells.forEach((cell, i) => {
+      if (products.has(i)) parts.push('*');
+      parts.push(exprCellString(cell, structureCells));
+    });
+    const text = parts.join(' ');
     let parsed: MathJsNode;
     try {
       parsed = mathParse(text);

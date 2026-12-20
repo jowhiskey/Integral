@@ -60,6 +60,28 @@ describe('expr projection parity (2026-12-15 recon spike, 13/13 pin set)', () =>
     expect(isEvaluable(node)).toBe(true);
   });
 
+  it('a sym beside a structure cell folds to a PRODUCT, never a function call (a·x² = 12)', () => {
+    // Space-joined this row reads `a (_i0)`, which mathjs parses as a CALL —
+    // the fold spells the sign so a licenced adjacency is what it renders as.
+    const node = load(expr(sym('a'), pow(sym('x'), num(2))));
+    expect(node.toMathNode().type).toBe('OperatorNode');
+    expect(evalIn(node, { a: 3, x: 2 })).toBe(12);
+    expect(isEvaluable(node)).toBe(true);
+    // every structure-cell shape takes the same sign: frac, root, fn, a label
+    expect(evalIn(load(expr(sym('a'), frac(num(6), num(3)))), { a: 2 })).toBe(4);
+    expect(evalIn(load(expr(sym('a'), { type: 'root', radicand: num(9) })), { a: 2 })).toBe(6);
+    expect(evalIn(load(expr(sym('a'), fn('sin', num(0)))), { a: 2 })).toBe(0);
+  });
+
+  it('a sym beside a paren span folds to a PRODUCT too (a·(b+1))', () => {
+    // NOTE: the hardened juxtaposition table makes `a(b+c)` an illegal pair
+    // (product vs function application). Until the gate says so, the FOLD must
+    // still mean the product it used to lose to FunctionNode.
+    const node = load(expr(sym('a'), glyph('('), sym('b'), glyph('+'), num(1), glyph(')')));
+    expect(node.toMathNode().type).toBe('OperatorNode');
+    expect(evalIn(node, { a: 3, b: 2 })).toBe(9);
+  });
+
   it('structure cell splices mid-expr: 5 + x/y + 10 = 16.5 (x=6, y=4)', () => {
     const node = load(expr(num(5), glyph('+'), frac(sym('x'), sym('y')), glyph('+'), num(10)));
     expect(evalIn(node, { x: 6, y: 4 })).toBe(16.5);
