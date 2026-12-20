@@ -348,6 +348,15 @@ function rowStartsFlush(row: NodeJson): boolean {
   return first !== null && first !== undefined && claimsEdge(first, 'left');
 }
 
+/** The mirror: true iff the row's content ENDS at the row's own right edge —
+ *  its last cell's own edge claims the spot. A dangling `)` and an atomic
+ *  label push the last station inward (or nowhere), so neither is flush. */
+function rowEndsFlush(row: NodeJson): boolean {
+  const args = isRowNode(row) ? rowArgs(row) : [];
+  const last = args[args.length - 1];
+  return last !== null && last !== undefined && claimsEdge(last, 'right');
+}
+
 /** True iff the structure's LEFT edge IS its own content's start — a
  *  subscript's base label, a power whose base is a bare token or a row
  *  opening with one. A container or an EMPTY base keeps its distinct pixel,
@@ -615,7 +624,15 @@ function junctionPlace(env: Envelope, rowPath: Path, index: number): Place | nul
   // boundary in front of its first cell / behind its last IS the boundary
   // between the span and its neighbour, so the enclosing row decides who owns
   // it. A call's row is not one of these — its borders sit inside its fences.
-  if (row.type === 'expr' && ref.at === 'cell' && (index === 0 || index === args.length)) {
+  // A FLUSH row is not one either: its drawn edge IS its first/last cell's edge,
+  // so handing its outer boundary back to the enclosing row would name the place
+  // one level up — the row's own gap, then its parent's, forever.
+  if (
+    row.type === 'expr' &&
+    ref.at === 'cell' &&
+    (index === 0 || index === args.length) &&
+    !(index === 0 ? rowStartsFlush(row) : rowEndsFlush(row))
+  ) {
     return junctionPlace(env, ref.path, index === 0 ? ref.index : ref.index + 1);
   }
   if (ref.at === 'slot') {
@@ -630,6 +647,31 @@ function junctionPlace(env: Envelope, rowPath: Path, index: number): Place | nul
   const right = index < args.length ? args[index] : null;
   if (left !== null && claimsEdge(left, 'right')) return edgePlace(env, left, [...rowPath, index - 1], 'right');
   if (right !== null && claimsEdge(right, 'left')) return edgePlace(env, right, [...rowPath, index], 'left');
+  // A PENDING cell owns the boundary in front of it: the □ IS the place (a key
+  // fills it), so no neighbour's flush content edge may claim that boundary —
+  // the void would vanish and the next key would type into the cell beside it
+  // (`sin(50,` + `1` grew `50` instead of filling the new argument).
+  if (index < args.length && args[index] === null) return { k: 'junction', path: rowPath, index };
+  // A flat row CELL has no border of its own either: when it is FLUSH on the
+  // facing side its drawn edge IS its content's edge, so the boundary is that
+  // cell's own first/last place — never a gap of the parent row. Without this
+  // every call argument stood twice: the parent's gap (typing into the cell)
+  // painted on the argument's own first character (typing into the name), and
+  // the gap BETWEEN two arguments typed into the cell on the LEFT while painting
+  // on the cell on the right. `sin(50,100)` walked with three positions that
+  // were each two places on one pixel.
+  const cellEdge = (cell: NodeJson | null, path: Path, side: FlankSide): Place | null => {
+    // A FLAT row only: a call's args row is a structure whose fences stand past
+    // its content, so its outer boundary is the call's own flank (2b), never its
+    // first argument's edge.
+    if (cell === null || cell.type !== 'expr') return null;
+    if (!(side === 'left' ? rowStartsFlush(cell) : rowEndsFlush(cell))) return null;
+    return junctionPlace(env, path, side === 'left' ? 0 : rowArgs(cell).length);
+  };
+  const leftRow = cellEdge(left, [...rowPath, index - 1], 'right');
+  if (leftRow !== null) return leftRow;
+  const rightRow = cellEdge(right, [...rowPath, index], 'left');
+  if (rightRow !== null) return rightRow;
   if (left !== null && isFlankable(left) && !isBareHead(left) && !flankIsTwin(left, 'right')) {
     return { k: 'flank', path: [...rowPath, index - 1], side: 'right' };
   }
@@ -807,6 +849,12 @@ class Builder {
       const left = this.edge(root, [], 'left', NO_VERTICAL);
       const right = this.edge(root, [], 'right', NO_VERTICAL);
       if (left !== null) this.flowInto([left], ends.first, ends.backstops);
+      // A container whose whole content owns no place of its own — a radical over
+      // a unit label, a power whose base and exponent are both atomic — is
+      // crossed like a glyph: its two border stations are neighbours. Left
+      // unlinked, the document had two stations and neither could be reached
+      // from the other, in either direction.
+      if (left !== null && right !== null && ends.first === null) this.flowInto([left], right);
       if (right !== null) this.flowInto(ends.exits, right);
       // A document whose content owns no place of its own (a lone glyph, a lone
       // unit label) is ONE station — the document node itself — and it is the
@@ -996,11 +1044,30 @@ class Builder {
     }
     // Every slot that does not flow onward leaves the container.
     const flowingOn = new Set(chain.slice(0, -1));
-    const exits: number[] = [];
+    let exits: number[] = [];
     for (const slot of slots) {
       if (flowingOn.has(slot)) continue;
       for (const id of exitsOf(slot)) exits.push(id);
     }
+    const firstOwned = slots.reduce<number | null>(
+      (at, slot) => at ?? starts.get(slot) ?? regions.get(slot)?.first ?? null,
+      null,
+    );
+    const lastOf = (slot: SlotName): number | null => tails.get(slot) ?? regions.get(slot)?.last ?? null;
+    // A slot whose content owns NO place of its own — a bare unit label, a glyph
+    // — contributes no station at all. So the container's ends must name the
+    // stations it DOES own, in reading order, or the door in front of the
+    // structure opens onto nothing and the caret cannot leave it:
+    //
+    //   `mm^2`  the base owns no place, so the container starts at the exponent
+    //           and `→` from the structure's left flank reaches the `2`;
+    //   `x^mm`  the exponent owns no place, so the container ENDS on the base's
+    //           last station and exits there — the atomic exponent is crossed
+    //           like a glyph.
+    //
+    // Both walks used to dead-end: `sin(mm^2)` could be entered and never left,
+    // the caret sitting in the exponent's `2` with no key able to move it.
+    for (let i = slots.length - 1; i >= 0 && exits.length === 0; i -= 1) exits = [...exitsOf(slots[i])];
     // The region's END is the flow's own content end — the slot reading order
     // finishes in, i.e. a fraction's DENOMINATOR — never the container's right
     // INTERFACE (`slotEnterRight`, the slot a click past the right edge enters,
@@ -1010,8 +1077,9 @@ class Builder {
     // end of the content, or End in a denominator jumps backwards into the
     // numerator — left and up, the opposite of the press.
     const endSlot = slotContentEnd[node.type] ?? slots[slots.length - 1];
-    const first = starts.get(slots[0]) ?? regions.get(slots[0])?.first ?? null;
-    const last = tails.get(endSlot) ?? regions.get(endSlot)?.last ?? null;
+    const first = firstOwned;
+    let last = lastOf(endSlot);
+    for (let i = slots.indexOf(endSlot) - 1; i >= 0 && last === null; i -= 1) last = lastOf(slots[i]);
     // Every line the flow does not enter through takes the container's entry
     // place as its own ← target: a fraction's denominator start sits at the
     // structure's left edge, so ← there leaves the fraction, the same way → at
@@ -1048,7 +1116,12 @@ class Builder {
     const content = slotValue(owner, slot);
     if (content === null || slotIsBroken(owner, slot)) {
       const id = this.place({ k: 'slot', path, slot }, v);
-      return { first: id, last: id, all: [id], exits: [id], backstops: [] };
+      const ends: Ends = { first: id, last: id, all: [id], exits: [id], backstops: [] };
+      // An empty slot's □ is a place like any other region, so the landings and
+      // Home/End reach it: `firstAt(['base'])` on a bare `□^2` used to be null,
+      // which made the key that mints that very □ unable to seat the caret in it.
+      this.endsAt.set(pathKey([...path, slot]), ends);
+      return ends;
     }
     return this.buildNode(content, [...path, slot], v);
   }

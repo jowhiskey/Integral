@@ -43,6 +43,7 @@ import {
   refOfPath,
   rowArgs,
   slotIsBroken,
+  slotValue,
   subLabelText,
   tokenText,
   type Caret,
@@ -1255,6 +1256,24 @@ function commaKey(ctx: Ctx): EditingState {
 function nonExprStructureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow'): EditingState {
   const mk = (a: NodeJson | null, b: NodeJson | null): NodeJson => structJsonOf(kind, a, b);
   const { left: leftSlot, right: rightSlot, entry: entrySlot } = STRUCT_SLOTS[kind];
+  /** The caret the built structure leaves: the grabbed content's own start when
+   *  it owns a place (a token's offset 0), else the container's first place — the
+   *  pending operand this very key made. Asked of the tree the key PRODUCES,
+   *  never hand-built: an atomic neighbour (a bare unit label, a glyph) has no
+   *  row to stand in, so `f(|mm)` + `^` used to throw `caret normalization
+   *  failed` out of the engine with the caret naming a place that was not there. */
+  const seat = (structPath: Path, node: NodeJson, slots: readonly SlotName[]): Caret => {
+    const inv = stations({ v: 2, root: node });
+    for (const slot of slots) {
+      const at = inv.firstAt([slot]);
+      if (at === null || at.caret.kind === 'empty') continue;
+      return { ...at.caret, path: [...structPath, ...at.caret.path] } as Caret;
+    }
+    // Nothing owned: the □ the key itself minted is the landing (the slot the
+    // grab left empty), never a slot the grab filled.
+    const empty = slots.find((slot) => slotValue(node, slot) === null) ?? slots[0];
+    return { kind: 'slot', path: structPath, slot: empty };
+  };
   switch (station.kind) {
     case 'void':
       return place(ctx, mk(null, null), posOf(station.ref), {
@@ -1267,27 +1286,18 @@ function nonExprStructureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow')
         // whole-node grab at the edges; slots hold exprs (exprWrap)
         const structPath = pathOfRef(ref);
         const struct = offset === 0 ? mk(null, exprWrap([node])) : mk(exprWrap([node]), null);
-        const to: Caret = offset === 0
-          ? { kind: 'row', path: [...structPath, rightSlot], index: 0 }
-          : { kind: 'slot', path: structPath, slot: rightSlot };
-        return place(ctx, struct, replacePosOfRef(ref), to);
+        return place(ctx, struct, replacePosOfRef(ref), seat(structPath, struct, [rightSlot, leftSlot]));
       }
       const halves = exprTokenSplitAt(node, text, offset);
       if (halves === null) return ctx.state;
       const structPath = pathOfRef(ref);
-      const to: Caret = halves.right === null
-        ? { kind: 'slot', path: structPath, slot: rightSlot }
-        : { kind: 'row', path: [...structPath, rightSlot], index: 0 };
-      return place(ctx, mk(exprWrap(halves.left === null ? [] : [halves.left]), exprWrap(halves.right === null ? [] : [halves.right])), replacePosOfRef(ref), to);
+      const struct = mk(exprWrap(halves.left === null ? [] : [halves.left]), exprWrap(halves.right === null ? [] : [halves.right]));
+      return place(ctx, struct, replacePosOfRef(ref), seat(structPath, struct, [rightSlot, leftSlot]));
     }
     case 'after': {
-      return station.before
-        ? place(ctx, mk(null, exprWrap([station.node])), replacePosOfRef(station.ref), {
-            kind: 'slot', path: pathOfRef(station.ref), slot: leftSlot,
-          })
-        : place(ctx, mk(exprWrap([station.node]), null), replacePosOfRef(station.ref), {
-            kind: 'slot', path: pathOfRef(station.ref), slot: rightSlot,
-          });
+      const structPath = pathOfRef(station.ref);
+      const struct = station.before ? mk(null, exprWrap([station.node])) : mk(exprWrap([station.node]), null);
+      return place(ctx, struct, replacePosOfRef(station.ref), seat(structPath, struct, [leftSlot, rightSlot]));
     }
     case 'seam': {
       // an fn-row seam grabs the adjacent arg whole (args are exprs already)
@@ -1295,12 +1305,14 @@ function nonExprStructureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow')
       const left = station.index > 0 ? args[station.index - 1] : null;
       const right = station.index < args.length ? args[station.index] : null;
       if (left !== null) {
-        const at = replacePosOfRef(refOfPath([...station.path, station.index - 1]));
-        return place(ctx, mk(left, null), at, { kind: 'slot', path: [...station.path, station.index - 1], slot: rightSlot });
+        const structPath = [...station.path, station.index - 1];
+        const struct = mk(left, null);
+        return place(ctx, struct, replacePosOfRef(refOfPath(structPath)), seat(structPath, struct, [rightSlot, leftSlot]));
       }
       if (right !== null) {
-        const at = replacePosOfRef(refOfPath([...station.path, station.index]));
-        return place(ctx, mk(null, right), at, { kind: 'row', path: [...station.path, station.index, rightSlot], index: 0 });
+        const structPath = [...station.path, station.index];
+        const struct = mk(null, right);
+        return place(ctx, struct, replacePosOfRef(refOfPath(structPath)), seat(structPath, struct, [rightSlot, leftSlot]));
       }
       return place(ctx, mk(null, null), { at: 'row', path: station.path, index: station.index }, {
         kind: 'slot', path: [...station.path, station.index], slot: entrySlot,

@@ -54,6 +54,15 @@ export const CORPUS: readonly (readonly [string, Envelope])[] = [
   // cell's edge, not a void station).
   ['an assignment over rows', env(asg(expr(sym('a'), glyph('+'), sym('b')), expr(num(5))))],
   ['a value then a pending argument', env(fn('g', sym('y'), num(2), null))],
+  // A SLOT WHOSE CONTENT OWNS NO PLACE: an atomic label (a unit) holding a slot
+  // side makes that side own no station, so the container's own ends are the
+  // first/last places its content DOES own (N9). The paint and deletion pins need
+  // these shapes — an atomic base's power had an isolated exponent and every pin
+  // was green, because no corpus document held a label in a slot.
+  ['a power over a unit base', env(pow(unit(null, 'mm'), num(2)))],
+  ['a power with a unit exponent', env(pow(sym('x'), unit(null, 'mm')))],
+  ['a fraction over a unit numerator', env(frac(unit(null, 'mm'), num(2)))],
+  ['an assignment with a unit lhs', env(asg(unit(null, 'mm'), num(5)))],
 ];
 
 /** Documents whose whole content owns no place of its own: the node drawn there
