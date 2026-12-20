@@ -13,7 +13,7 @@
 // repaint after surgical MathML DOM changes): buildMathML produces a fresh <math>
 // tree every call; the controller replaceChild's it.
 
-import type { MathNode } from '../ast/nodes.js';
+import type { ExprGapPaint, MathNode } from '../ast/nodes.js';
 import {
   AssignNode,
   ExprNode,
@@ -62,16 +62,28 @@ const SEAM_HEIGHT = '0.75em';
 const SEAM_DEPTH = '0.2em';
 const SEAM_STYLE = 'background:#c62828';
 
-/** The legal-gap carrier (styling-level): the classed mspace at an ALLOWED
- *  adjacency of an expr row (mirrors the string renderer's GAP_MARKER bytes;
- *  the parity pin catches drift). It paints nothing — a legal adjacency is not
- *  an error state — but it carries the height of a digit so the gap itself is
- *  what the pointer hits (a box-less carrier lets a click in the hairline fall
- *  through to the row's coarse fraction and land two stations away). Matching
- *  a digit's own box and taking no depth keeps the row's metrics unchanged. */
+/** The legal-gap carrier (styling-level): the classed mspace at the ONE legal
+ *  adjacency that is not a product — the SI value-unit bond (mirrors the string
+ *  renderer's GAP_MARKER bytes; the parity pin catches drift). It paints
+ *  nothing — a quantity is not an error state — but it carries the height of a
+ *  digit so the gap itself is what the pointer hits (a box-less carrier lets a
+ *  click in the hairline fall through to the row's coarse fraction and land two
+ *  stations away). Matching a digit's own box and taking no depth keeps the
+ *  row's metrics unchanged. */
 const GAP_CLASS = 'integral-gap';
 const GAP_WIDTH = '0.1667em';
 const GAP_HEIGHT = '0.65em';
+
+/** The product dot (styling-level): the classed mo at every LEGAL implicit
+ *  multiplication — juxtaposition abbreviates the multiplication sign, so the
+ *  sign is painted (mirrors the string renderer's DOT_MARKER bytes; the parity
+ *  pin catches drift). U+22C5 DOT OPERATOR is a binary operator in the MathML
+ *  Core dictionary, so the layout supplies its spacing: no attributes needed,
+ *  and the element is its own click box (the pointer that used to hit the
+ *  invisible gap now hits the sign). Purely visual — the row stores no cell for
+ *  it, so the caret may paint over it. */
+const DOT_CLASS = 'integral-dot';
+const DOT_TEXT = '\u22C5';
 
 /** How the carrier at a boundary seats a click.
  *  - `pair`: a LEGAL juxtaposition's one seam station — the left cell's own
@@ -240,8 +252,9 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
     return seam;
   };
 
-  /** The bare legal-gap mspace: the thin unpainted carrier, byte-parallel with
-   *  the string renderer's GAP_MARKER bytes (the parity pin catches drift). */
+  /** The bare legal-gap mspace: the thin unpainted value-unit carrier,
+   *  byte-parallel with the string renderer's GAP_MARKER bytes (the parity pin
+   *  catches drift). */
   const legalMspace = (): Element => {
     const gap = el('mspace');
     gap.setAttribute('class', GAP_CLASS);
@@ -250,12 +263,22 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
     return gap;
   };
 
-  /** The gap carrier at boundary `index` of the expr row at `path` — the thin
-   *  legal gap at an allowed pair, the wide red seam marker at an illegal one.
-   *  Registered as the gap's own click target (seamGaps + gapBySeam); `seat`
-   *  tells the click resolver which station(s) the carrier stands for. */
-  const gapMarker = (path: Path, index: number, seat: GapSeat): Element => {
-    const gap = seat === 'pair' ? legalMspace() : seamMspace();
+  /** The product dot: the classed mo at a licensed juxtaposition,
+   *  byte-parallel with the string renderer's DOT_MARKER bytes. */
+  const dotMo = (): Element => {
+    const dot = el('mo');
+    dot.setAttribute('class', DOT_CLASS);
+    dot.textContent = DOT_TEXT;
+    return dot;
+  };
+
+  /** The gap carrier at boundary `index` of the expr row at `path` — the
+   *  product dot at a licensed juxtaposition, the thin value-unit space, the
+   *  wide red seam marker at a rejected pair. Registered as the gap's own click
+   *  target (seamGaps + gapBySeam); `seat` tells the click resolver which
+   *  station(s) the carrier stands for. */
+  const gapMarker = (path: Path, index: number, seat: GapSeat, paint: ExprGapPaint): Element => {
+    const gap = paint === 'dot' ? dotMo() : paint === 'space' ? legalMspace() : seamMspace();
     seamGaps.set(gap, { path, index, seat });
     gapBySeam.set(`${pathKey(path)}/${index}`, gap);
     return gap;
@@ -479,16 +502,17 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
       case 'expr': {
         // The expr node: the plain mrow of its cell fragments, each cell
         // addressed by its index step; a no-glyph adjacency renders its carrier
-        // (the gate's own exprRenderedGaps) — the thin legal gap at an allowed
-        // pair, the wide red seam marker at an illegal one, byte-parallel with
-        // the string renderer. A boundary an open call owns is not marked here:
-        // that call paints the marker itself.
+        // (the gate's own exprRenderedGaps) — the product dot at a licensed
+        // juxtaposition, the unpainted value-unit space, the wide red seam
+        // marker at a rejected pair, byte-parallel with the string renderer. A
+        // boundary an open call owns is not marked here: that call paints the
+        // marker itself.
         const expr = node as ExprNode;
-        const gapByIndex = new Map(exprRenderedGaps(expr.cells).map((gap) => [gap.index, gap.legal]));
+        const gapByIndex = new Map(exprRenderedGaps(expr.cells).map((gap) => [gap.index, gap.paint]));
         const mrow = el('mrow');
         expr.cells.forEach((cell, i) => {
-          const legal = gapByIndex.get(i);
-          if (legal !== undefined) mrow.appendChild(gapMarker(path, i, legal ? 'pair' : 'flanks'));
+          const paint = gapByIndex.get(i);
+          if (paint !== undefined) mrow.appendChild(gapMarker(path, i, paint === 'seam' ? 'flanks' : 'pair', paint));
           for (const f of fragment(cell, [...path, i])) mrow.appendChild(f);
         });
         return own(path, [mrow], mrow);

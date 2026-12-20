@@ -377,9 +377,15 @@ describe('chunk 5 — editor: structure cells inside an expr render byte-paralle
       assign(expr(sym('x')), expr(num(2), glyph('+'), num(3))),
       expr(fn('sin', expr(num(2), glyph('+'), num(3)))),
       expr(frac(expr(num(1)), null)),
-      // the two gap carriers: the thin legal gap and the wide red seam marker
+      // the three carriers: the product dot, the value-unit space, the wide red
+      // seam marker
       expr(num(5), sym('x')),
+      unit(num(50), 'mm'),
       expr(sym('a'), sym('b')),
+      // a row that paints all of it at once: 1·x⟨seam⟩23
+      expr(num(1), sym('x'), num(23)),
+      // a structure cell is a licensed left operand too: a·x²
+      expr(sym('a'), pow(expr(sym('x')), expr(num(2)))),
     ];
     for (const root of roots) {
       const parsed = fromJSON(env(root))!;

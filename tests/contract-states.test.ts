@@ -39,7 +39,11 @@ import { stubRects } from './editor-support.js';
 // (inline style): an illegal split renders as an error state.
 const SEAM =
   '<mspace class="integral-seam" width="0.5em" height="0.75em" depth="0.2em" style="background:#c62828"/>';
-/** The legal-gap carrier at an ALLOWED adjacency: thin, unpainted, no box. */
+/** The product dot at a LICENSED juxtaposition: the painted multiplication
+ *  sign (juxtaposition abbreviates it). */
+const DOT = '<mo class="integral-dot">\u22C5</mo>';
+/** The legal-gap carrier at the one legal adjacency that is NOT a product —
+ *  the SI value-unit bond: thin, unpainted, a digit-height box. */
 const GAP = '<mspace class="integral-gap" width="0.1667em" height="0.65em"/>';
 
 const num = (value: number): NodeJson => ({ type: 'num', value });
@@ -266,10 +270,12 @@ describe('unbalanced states: round-trip identity, refusal, render — and the v2
 
 describe('expr juxtaposition: legal pairs render glyph-less and evaluate; illegal pairs render the wide red seam and refuse', () => {
   it('renders WITHOUT any operator glyph — byte-pinned', () => {
-    expect(mathOf(expr(num(5), sym('x')))).toBe(`<math><mrow><mn>5</mn>${GAP}<mi>x</mi></mrow></math>`);
-    // `5 (a+b)`: the gap sits before the SPAN's open fence (a span is one unit)
+    // the dot IS the sign the juxtaposition abbreviates, so the row renders it
+    // and nothing else: no `*` operator glyph, no seam
+    expect(mathOf(expr(num(5), sym('x')))).toBe(`<math><mrow><mn>5</mn>${DOT}<mi>x</mi></mrow></math>`);
+    // `5 (a+b)`: the dot sits before the SPAN's open fence (a span is one unit)
     expect(mathOf(expr(num(5), glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')))).toBe(
-      `<math><mrow><mn>5</mn>${GAP}<mo fence="true">(</mo><mi>a</mi><mo>+</mo><mi>b</mi><mo fence="true">)</mo></mrow></math>`,
+      `<math><mrow><mn>5</mn>${DOT}<mo fence="true">(</mo><mi>a</mi><mo>+</mo><mi>b</mi><mo fence="true">)</mo></mrow></math>`,
     );
   });
 
@@ -293,6 +299,11 @@ describe('expr juxtaposition: legal pairs render glyph-less and evaluate; illega
     expect(isEvaluable(fnFirst)).toBe(true);
     expect(fnFirst.toMathNode().evaluate({ x: 3 })).toBe(6);
     expect(mathOf(expr(fnJson('sin', [num(1)]), sym('x')))).not.toContain('integral-seam');
+    // The one legal adjacency that is NOT a product: the SI value-unit bond.
+    // It renders as a space, never as the multiplication dot.
+    expect(mathOf(expr(num(50), unit(null, 'mm')))).toBe(
+      `<math><mrow><mn>50</mn>${GAP}<mi mathvariant="normal">mm</mi></mrow></math>`,
+    );
     // A quantity never multiplies what follows it implicitly: `5 mm x` is a
     // wide red seam and refuses evaluation (the label cell, not the number,
     // is the left operand of the bad pair).
@@ -343,10 +354,10 @@ describe('expr juxtaposition: legal pairs render glyph-less and evaluate; illega
     expect(mathOf(expr(num(5), glyph('('), sym('a'), glyph(')')))).not.toContain('integral-seam');
     expect(mathOf(expr(glyph('('), sym('a'), glyph(')'), sym('x')))).not.toContain('integral-seam');
     expect(mathOf(expr(num(5), frac(sym('a'), num(2))))).not.toContain('integral-seam');
-    // a 3-cell row: the marker only at the illegal gap (x|23), the thin carrier
-    // at the legal one (1|x)
+    // a 3-cell row: the marker only at the illegal gap (x|23), the dot at the
+    // licensed product (1|x)
     const three = mathOf(expr(num(1), sym('x'), num(23)));
-    expect(three).toBe(`<math><mrow><mn>1</mn>${GAP}<mi>x</mi>${SEAM}<mn>23</mn></mrow></math>`);
+    expect(three).toBe(`<math><mrow><mn>1</mn>${DOT}<mi>x</mi>${SEAM}<mn>23</mn></mrow></math>`);
     // fences never seam: a dangling `)` next to a unit carries no marker
     expect(mathOf(expr(glyph(')'), sym('x')))).not.toContain('integral-seam');
   });

@@ -582,12 +582,15 @@
 
       /* OA-seam-family (2) seam marker: the wide red error carrier rendered
          between two adjacent cells of a glyph-less row whose pair is ILLEGAL
-         (num-num S-098, sym-before-X, fn/unit-before-X). An illegal split is an
+         (num-num S-098, sym-before-X, unit-before-X). An illegal split is an
          error state and renders as one — visibly wide (the two edge stations
          are two distinct spots) and red. The carrier mspace carries its own
          height/depth (MathML Core) plus an inline red background (rendered by
          default even where the host styles nothing); this class rule is the
-         host-side styling hook. Legal pairs render no marker at all. */
+         host-side styling hook. A LEGAL pair paints no error: it paints the
+         product dot (`.integral-dot`, an mo holding U+22C5 — the sign
+         juxtaposition abbreviates), and the value-unit bond paints the
+         unpainted `.integral-gap` space. */
       math .integral-seam {
         background: #c62828;
         border-radius: 2px;

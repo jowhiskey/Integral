@@ -112,16 +112,38 @@ const SEAM_MARKER =
   '<mspace class="integral-seam" width="0.5em" height="0.75em" depth="0.2em" style="background:#c62828"/>';
 
 /**
- * The legal-gap carrier: rendered between two cells whose pairing the gate
- * ALLOWS (`5a`, `50 mm`, `(a+b)x`). It paints nothing — a legal adjacency is
- * not an error state — but it must still be a real BOX: it carries the height
- * of a digit (`0.65em`, no depth) so a pointer lands on the gap itself instead
- * of falling through to the row's coarse fraction, and matching a digit's own
- * box keeps a `5a` row's height/depth exactly as they were. No background, no
- * error paint. Styling-level only — never stored; byte-parallel with the
- * editor DOM builder's classed mspace.
+ * The legal-gap carrier: rendered at the ONE legal adjacency that is not a
+ * product — the SI value-unit bond (`50 mm`, `50x² mm`). It paints nothing (a
+ * quantity is not an error state) but it must still be a real BOX: it carries
+ * the height of a digit (`0.65em`, no depth) so a pointer lands on the gap
+ * itself instead of falling through to the row's coarse fraction, and matching
+ * a digit's own box keeps a `50 mm` row's height/depth exactly as they were.
+ * Styling-level only — never stored; byte-parallel with the editor DOM
+ * builder's classed mspace.
  */
 const GAP_MARKER = '<mspace class="integral-gap" width="0.1667em" height="0.65em"/>';
+
+/**
+ * The product dot: rendered at every LEGAL implicit multiplication (`5x`,
+ * `5(x+1)`, `(a+b)(c+d)`, `x√2`, `½ x`). ISO 80000-2 makes the multiplication
+ * sign omissible — juxtaposition is an ABBREVIATION of the sign, not a
+ * different operation — and the dot is that sign, painted: it is what tells
+ * `x·y` from one name and it is why a licensed pair needs no red. Purely
+ * visual, never stored (the row has no cell for it), so the caret may paint
+ * over it. U+22C5 DOT OPERATOR is a binary operator in the MathML Core
+ * dictionary, which supplies its own spacing — no inline style needed, and a
+ * host that styles nothing still renders a proper half-high dot.
+ * Byte-parallel with the editor DOM builder's classed mo.
+ */
+const DOT_MARKER = '<mo class="integral-dot">\u22C5</mo>';
+
+/** The carrier of each gap paint — the string renderer's one lookup, so a
+ *  painted boundary can only ever be one of these three. */
+const GAP_MARKERS: Readonly<Record<ExprGapPaint, string>> = {
+  dot: DOT_MARKER,
+  space: GAP_MARKER,
+  seam: SEAM_MARKER,
+};
 
 /** XML-escape text content — sym/fn names and unit strings are host-provided. */
 const escapeMathml = (text: string): string =>
@@ -699,23 +721,42 @@ export function exprSeamIndicesOf(cells: readonly MathNode[]): number[] {
   return tokenSeams(exprCellTokens(cells));
 }
 
-/** One gap a row PAINTS: the boundary index (the right cell's) and whether the
- *  gate allows the juxtaposition there. */
+/** How a row paints the gap before a cell — the three painterly outcomes of the
+ *  pairwise gate:
+ *  - `dot`: a LEGAL product. Juxtaposition abbreviates the multiplication sign,
+ *    so the sign is painted: `5·x`. Purely visual, never stored.
+ *  - `space`: the ONE legal adjacency that is not a product — the SI value-unit
+ *    bond. A space, never a dot: `50 mm` is one quantity, not 50 times mm.
+ *  - `seam`: a REJECTED pair, or a broken structure. The wide red marker: a
+ *    required sign (or a structure) is missing here. */
+export type ExprGapPaint = 'dot' | 'space' | 'seam';
+
+/** One gap a row PAINTS: the boundary index (the right cell's) and the carrier
+ *  that boundary gets. */
 export interface ExprGap {
   readonly index: number;
-  readonly legal: boolean;
+  readonly paint: ExprGapPaint;
+}
+
+/** The carrier of one no-glyph adjacency: the gate's verdict, minus the
+ *  quantity bond (a unit LABEL on the right is always the value-unit space,
+ *  whatever the value is, and only ever legal when the gate says so). */
+function gapPaintOf(left: ExprOperandKind, right: ExprOperandKind): ExprGapPaint {
+  if (!exprSeamLegal(left, right)) return 'seam';
+  return right === 'unit' ? 'space' : 'dot';
 }
 
 /** The gaps an expr row MARKS, as rendered: every no-glyph adjacency, minus
  *  the one an OPEN call owns — that call paints its own open-edge ownership
  *  marker at the same pixel (T5), so the row must not paint a second carrier
- *  there. The gate decides the carrier each remaining gap gets: the thin legal
- *  carrier at an allowed pair, the wide red seam marker at a rejected one.
+ *  there. The gate decides the carrier each remaining gap gets: the product dot
+ *  at a licensed juxtaposition, the value-unit space at a quantity's number,
+ *  the wide red seam marker at a rejected pair.
  *  Marking only: legality for evaluation keeps reading exprSeamIndicesOf. */
 export function exprRenderedGaps(cells: readonly MathNode[]): ExprGap[] {
   return tokenPairs(exprCellTokens(cells))
     .filter((pair) => !isOpenCall(cells[pair.index - 1]))
-    .map((pair) => ({ index: pair.index, legal: exprSeamLegal(pair.left, pair.right) }));
+    .map((pair) => ({ index: pair.index, paint: gapPaintOf(pair.left, pair.right) }));
 }
 
 /**
@@ -816,14 +857,14 @@ export class ExprNode extends MathNode {
   }
   protected mathmlContent(): string {
     // A no-glyph adjacency renders its carrier (rendered from the gate at
-    // exprRenderedGaps): the thin unpainted gap when the pair is legal, the
-    // wide red seam marker when it is not — byte-parallel with the editor DOM
-    // builder's classed mspace.
-    const gaps = new Map(exprRenderedGaps(this.cells).map((gap) => [gap.index, gap.legal]));
+    // exprRenderedGaps): the product dot at a licensed juxtaposition, the
+    // unpainted space at a quantity's value-unit bond, the wide red seam marker
+    // at a rejected pair — byte-parallel with the editor DOM builder's elements.
+    const gaps = new Map(exprRenderedGaps(this.cells).map((gap) => [gap.index, gap.paint]));
     const parts: string[] = [];
     this.cells.forEach((cell, i) => {
-      const legal = gaps.get(i);
-      if (legal !== undefined) parts.push(legal ? GAP_MARKER : SEAM_MARKER);
+      const paint = gaps.get(i);
+      if (paint !== undefined) parts.push(GAP_MARKERS[paint]);
       parts.push(this.childMathml(cell));
     });
     return `<mrow>${parts.join('')}</mrow>`;
