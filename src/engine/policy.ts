@@ -54,7 +54,7 @@ import {
 } from './caret.js';
 import { EngineError } from './errors.js';
 import { reportNoop } from './noop.js';
-import { stations, type Spot, type Station as Place } from './stations.js';
+import { enclosingRowCell, stations, type Spot, type Station as Place } from './stations.js';
 
 import {
   refPosition,
@@ -365,13 +365,14 @@ function nameEdit(
 /** The row gap AFTER the row cell a sealed token belongs to — where a
  *  cell-adding key at the token acts (the cell's own exit), or null when the
  *  cell is not a row cell (a lone structure at the root or in a slot). A bare
- *  base, either spelling, belongs to the POWER's cell: the row around a
- *  one-cell base row is not a row. */
+ *  base, either spelling, belongs to the POWER's cell, and a label inside a
+ *  one-cell base row belongs to the cell the POWER stands in: the row around a
+ *  bare base is not a row, so the exit can never point back inside the sealed
+ *  box (which would re-enter the same station and never terminate). */
 function sealedCellExit(env: Envelope, spot: Spot & { readonly kind: 'tok' }): Caret | null {
   const base = sealedBaseOf(env, spot);
-  const ref = base === null ? refOfPath(spot.path) : refOfPath(base.powPath);
-  const cell = ref.at === 'slot' ? refOfPath(ref.path) : ref;
-  return cell.at === 'cell' ? { kind: 'row', path: cell.path, index: cell.index + 1 } : null;
+  const cell = base === null ? enclosingRowCell(env, spot.path) : enclosingRowCell(env, base.powPath);
+  return cell === null ? null : { kind: 'row', path: cell.path, index: cell.index + 1 };
 }
 
 /** A key at a power's sealed BASE token that the base cannot take lands in the

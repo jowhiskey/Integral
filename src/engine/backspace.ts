@@ -310,9 +310,26 @@ function baseFenceSpill(
     exp: (pow as { readonly exp: NodeJson | null }).exp,
   } as NodeJson;
   // The deleted half is GONE: the spill is what survives beside it.
-  const spilled = [...cells.slice(0, ref.index), ...cells.slice(ref.index + 1), broken];
+  let spilled: (NodeJson | null)[] = [...cells.slice(0, ref.index), ...cells.slice(ref.index + 1), broken];
+  // The seam the spill OPENED — the caret's landing, in front of the power whose
+  // base broke. A climb appends after it, so the landing stays on that seam.
   const powIndex = spilled.length - 1;
-  const outer = refOfPath(slot.path);
+  let outer = refOfPath(slot.path);
+  // A sealed base cannot hold a ROW: when the spill's target is itself a power's
+  // base, that power breaks too and the whole run climbs one level up — a base
+  // takes one operand, so a row of spilled cells never lands in one (the
+  // contract would reject the op and the key would die silently).
+  while (outer.at === 'slot') {
+    const owner = nodeAt(env, outer.path);
+    if (owner === null || owner.type !== 'pow' || outer.slot !== 'base') break;
+    const above: NodeJson = {
+      type: 'pow',
+      base: { type: 'expr', cells: [] } as NodeJson,
+      exp: (owner as { readonly exp: NodeJson | null }).exp,
+    } as NodeJson;
+    spilled = [...spilled, above];
+    outer = refOfPath(outer.path);
+  }
   if (outer.at === 'cell') {
     const enclosing = nodeAt(env, outer.path);
     if (enclosing === null) return null;

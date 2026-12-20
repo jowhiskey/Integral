@@ -457,6 +457,16 @@ describe('criterion 7 — a flush structure has ONE left station: the content st
     expect(callSpill.root?.toJSON()).toEqual(
       expr({ type: 'fn', name: 'sin', args: [expr(sym('a'), glyph('+'), sym('b'), glyph(')'), broken())] } as NodeJson),
     );
+    // a base that holds a POWER climbs: a sealed base cannot take a row, so the
+    // outer power breaks too and the run lands in front of it (one op, no throw,
+    // and the caret stays on the seam the first break opened)
+    const stacked = pow(pow(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')), num(2)), num(9));
+    const climbed = backspace(at(expr(stacked), tk([0, 'base', 'base', 1], 0)));
+    expect(climbed.root?.toJSON()).toEqual(
+      expr(sym('a'), glyph('+'), sym('b'), glyph(')'), broken(), pow({ type: 'expr', cells: [] } as NodeJson, num(9))),
+    );
+    expect(climbed.caret).toEqual({ kind: 'row', path: [], index: 4 });
+    expect(climbed.log.length).toBe(1);
     // an INNER paren is not the base's own pair: the base keeps its fence and no
     // spill happens (the row is still one wrapped unit)
     const nested = expr(pow(expr(glyph('('), sym('a'), glyph('+'), glyph('('), sym('b'), glyph(')'), glyph(')')), num(2)));
@@ -464,6 +474,33 @@ describe('criterion 7 — a flush structure has ONE left station: the content st
     expect(cellsOf(inner)[0]).toEqual(
       pow(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'), glyph(')')), num(2)),
     );
+  });
+
+  it('a SUBSCRIPT base is sealed too: a label key acts OUTSIDE the power, never back inside it', () => {
+    // A bare base holds any one operand, a subscript included (`x_1` squared).
+    // A key a label cannot take acts at the POWER's cell exit; a key that pointed
+    // back into the base row would re-enter the station it came from and never
+    // terminate (the row spelling has a row; the bare spelling has none).
+    const seed = (base: NodeJson) => pow(base, num(2));
+    const bare = seed(sub('x', '1'));
+    const row = seed(expr(sub('x', '1')));
+    const pairs: [Caret, Caret][] = [
+      [tk(['base'], 0, 'base'), tk(['base', 0], 0, 'base')],
+      [tk(['base'], 1, 'base'), tk(['base', 0], 1, 'base')],
+      [tk(['base'], 0, 'sub'), tk(['base', 0], 0, 'sub')],
+      [tk(['base'], 1, 'sub'), tk(['base', 0], 1, 'sub')],
+    ];
+    for (const [bareCaret, rowCaret] of pairs) {
+      for (const token of [TOKEN.plus, TOKEN.a, TOKEN.seven, TOKEN.space, TOKEN.divide, TOKEN.dot, TOKEN.mul]) {
+        const label = JSON.stringify([rowCaret, token]);
+        expect(() => typed(row, rowCaret, token), label).not.toThrow();
+        expect(() => typed(bare, bareCaret, token), label).not.toThrow();
+      }
+    }
+    // and the digit a BASE label cannot take is never written into the SCRIPT:
+    // it acts outside the power, in both spellings
+    expect(j(typed(row, tk(['base', 0], 0, 'base'), TOKEN.seven))).not.toContain('"sub":"17"');
+    expect(j(typed(bare, tk(['base'], 0, 'base'), TOKEN.seven))).not.toContain('"sub":"17"');
   });
 
   it('a click at the base left edge seats the content start — the one station of that pixel', () => {

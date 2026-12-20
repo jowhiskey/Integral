@@ -204,13 +204,15 @@ function soloBaseRowOf(env: Envelope, rowPath: Path): NodeJson | null {
   return nodeAt(env, owner.path)?.type === 'pow' ? cell : null;
 }
 
-/** The nearest CELL holding the node at `path` — the cell a slot path descends
- *  from (a power's base token sits in the power's cell of the enclosing row).
- *  A solo base row is transparent: it is the power's base, not a row, so the
- *  cell that counts is the one the POWER stands in (typing at the base's start
- *  is typing at the power's, and the base's end is no boundary at all).
- *  Null when the node is not inside a row (the root, a lone structure). */
-function enclosingCell(env: Envelope, path: Path): { readonly path: Path; readonly index: number } | null {
+/** The nearest row CELL holding the node at `path` — the cell a slot path
+ *  descends from (a power's base token sits in the power's cell of the enclosing
+ *  row). A solo base row is TRANSPARENT: it is the power's base, not a row, so
+ *  the cell that counts is the one the POWER stands in (typing at the base's
+ *  start is typing at the power's, the base's end is no boundary at all, and a
+ *  sealed label's cell exit is outside the power). Null when the node is not
+ *  inside a row (the root, a lone structure). Exported because the key policy
+ *  asks the same question when it looks for a sealed token's cell exit. */
+export function enclosingRowCell(env: Envelope, path: Path): { readonly path: Path; readonly index: number } | null {
   for (let len = path.length; len > 0; len -= 1) {
     const ref = refOfPath(path.slice(0, len));
     if (ref.at !== 'cell') continue;
@@ -328,8 +330,14 @@ function leftEdgeIsContentStart(cell: NodeJson): boolean {
   if (cell.type !== 'pow') return false;
   const base = slotValue(cell, 'base');
   if (base === null) return false;
-  if (isTokenNode(base)) return true;
-  return rowStartsFlush(base);
+  // A bare token's drawn edge is its text edge and a sub's is its base label's
+  // start; a UNIT label is atomic (its text is never addressable), so it claims
+  // nothing and the power keeps its own flank there. Everything else is asked
+  // the one question the model already answers — does its content start at its
+  // own drawn left edge? — so a nested flush power answers like the token it
+  // opens with, in either base spelling.
+  if (base.type === 'expr') return rowStartsFlush(base);
+  return claimsEdge(base, 'left');
 }
 
 /** True iff the structure's RIGHT edge IS its own content's end — a power's
@@ -648,7 +656,7 @@ class Builder {
    *  its structure's content start, the same one-station case. */
   private bound(id: number, place: Place, rowPath: Path, index: number): void {
     if (place.k !== 'token' || this.list[id].bounds !== undefined) return;
-    const ref = enclosingCell(this.env, place.path);
+    const ref = enclosingRowCell(this.env, place.path);
     if (ref === null || pathKey(ref.path) !== pathKey(rowPath)) return;
     const node = nodeAt(this.env, place.path);
     if (node === null) return;

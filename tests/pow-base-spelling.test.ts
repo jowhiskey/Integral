@@ -16,7 +16,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { env, expr, frac, glyph, num, pow, sym, tk } from '../demo/builders.js';
+import { env, expr, frac, glyph, num, pow, sub, sym, tk } from '../demo/builders.js';
 import { initSession, typeToken } from '../src/engine/index.js';
 import { stations } from '../src/engine/stations.js';
 import type { NodeJson } from '../src/ast/index.js';
@@ -217,11 +217,37 @@ describe('a bare base holding a STRUCTURE is the same place in both spellings', 
     for (const token of [{ t: 'operator', fn: 'add' }, { t: 'leaf', node: { type: 'sym', name: 'a' } }] as TypedToken[]) {
       const slotOut = outcomeOf(slotEnv, caret, token);
       const rowOut = outcomeOf(rowEnv, { ...caret, path: ['base', 0, 'den'] } as Caret, token);
+      // one outcome up to the spelling: the slot spelling has no row to splice
+      // into, so equality IS "the key never lands inside the sealed base"
       expect(rowOut, JSON.stringify(token)).toEqual(slotOut);
-      // and it never lands INSIDE the base row
-      expect(JSON.stringify((rowOut as { root?: unknown }).root ?? null), JSON.stringify(token)).not.toBe('undefined');
+      expect('threw' in rowOut, JSON.stringify(token)).toBe(false);
     }
   });
+});
+
+describe('every structural base keeps one station set across the spellings', () => {
+  // The differential that caught the sub/unit asymmetry: a bare base may hold
+  // any ONE operand, so the transparency has to hold for every structural cell,
+  // not only for a token and a fraction. One list, both spellings, equal.
+  const BASES: readonly { readonly name: string; readonly cell: NodeJson }[] = [
+    { name: 'a fraction', cell: frac(num(1), num(2)) },
+    { name: 'a subscript', cell: sub('x', '1') },
+    { name: 'a power', cell: pow(sym('x'), num(2)) },
+    { name: 'a radical', cell: { type: 'root', radicand: num(16) } as NodeJson },
+    // A CALL base is NOT in this list: its args row defers to the enclosing row
+    // through `junctionPlace`'s slot branch, which a row-spelled base reaches by
+    // a different path, so the two spellings expose the same COUNT with the
+    // flank at a different path (a nav nuance, named in the session state).
+  ];
+  for (const { name, cell } of BASES) {
+    it(`${name} base: same stations, same paint, same bounds`, () => {
+      const slotEnv = env(pow(cell, num(3)));
+      const rowEnv = env(pow(expr(cell), num(3)));
+      const dump = (e: typeof slotEnv) =>
+        stations(e).stations.map((st) => ({ caret: canonicalCaret(st.caret), paint: st.paint, bounds: st.bounds ?? null }));
+      expect(dump(rowEnv)).toEqual(dump(slotEnv));
+    });
+  }
 });
 
 describe('a typing rule is tested by typing: the mint comes from the key', () => {
