@@ -20,7 +20,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { CORPUS, spellingsOf, storable } from './corpus.js';
+import { ATOMIC_DOCS, CORPUS, spellingsOf, storable } from './corpus.js';
 import { stubRects } from './editor-support.js';
 import { fromJSON, type Envelope } from '../src/ast/index.js';
 import { stations, type Caret } from '../src/engine/index.js';
@@ -29,8 +29,12 @@ import { buildMathML, type RenderedMath } from '../src/editor/mathml-dom.js';
 
 const show = (caret: Caret): string => JSON.stringify(caret);
 
-/** The documents `fromJSON` accepts (the paint runs on rendered trees). */
-const DOCS = CORPUS.filter(([, doc]) => storable(doc));
+/** The documents `fromJSON` accepts (the paint runs on rendered trees), plus the
+ *  atomic ones — a document whose whole content owns no place of its own is ONE
+ *  station, and an invisible caret is exactly what the pin forbids. A lone GLYPH
+ *  document stays out: `fromJSON` refuses a glyph root, so there is no tree to
+ *  render (the validity pin reads its geography instead). */
+const DOCS = [...CORPUS.filter(([, doc]) => storable(doc)), ...ATOMIC_DOCS.filter(([, doc]) => storable(doc))];
 
 /**
  * The rendered tree under a synthetic layout: every element gets its own

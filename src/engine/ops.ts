@@ -20,7 +20,6 @@ import { powBaseViolation } from '../ast/validation.js';
 import type { StaticVocabulary } from '../ast/vocabulary.js';
 import {
   adjustRowCaret,
-  caretResolvesIn,
   entryPath,
   type Step,
   hasSlot,
@@ -40,7 +39,7 @@ import {
 import { EngineError } from './errors.js';
 import { cloneEnvelope, samePath } from './internal.js';
 import { resolveMove, type NavDir } from './nav.js';
-import { stations } from './stations.js';
+import { caretResolvesIn, stations } from './stations.js';
 
 /** Where an op acts — always an explicit path, never a policy decision.
  *
@@ -200,9 +199,10 @@ export function envelopeOf(state: EditingState): Envelope {
   return toJSON(state.root);
 }
 
-/** True iff the caret resolves to a real position in this tree (or the defined
- *  empty-formula state). Exported for hosts, navigation and the insertion
- *  policy — the engine itself guarantees it after every op. */
+/** True iff the caret names a place in this tree (or the defined empty-formula
+ *  state) — the public form of `caretResolvesIn`. Exported for host
+ *  applications and the editor controller; the engine itself guarantees it
+ *  after every op and every move. */
 export function caretResolves(root: MathNode | null, caret: Caret): boolean {
   return caretResolvesIn(toJSON(root), caret);
 }

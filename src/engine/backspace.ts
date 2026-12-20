@@ -92,7 +92,6 @@
 import type { Envelope, NodeJson } from '../ast/json.js';
 
 import {
-  caretResolvesIn,
   isRowNode,
   isTokenNode,
   nodeAt,
@@ -121,7 +120,7 @@ import {
   symOf,
   withRefSet,
 } from './internal.js';
-import { stations, type Inventory, type Station } from './stations.js';
+import { nearestAt, stations, type Inventory, type Station } from './stations.js';
 
 import { applyOps, envelopeOf, type EditingState, type Op, type Position } from './ops.js';
 
@@ -242,7 +241,10 @@ function spliceStation(after: Envelope, ref: Ref, facing: 'left' | 'right'): Car
     return { kind: 'row', path: ref.path, index: facing === 'left' ? ref.index : ref.index + 1 };
   }
   const inv = stations(after);
-  return (facing === 'left' ? inv.firstAt(contentPath) : inv.lastAt(contentPath))?.caret ?? { kind: 'node', path: contentPath };
+  const own = facing === 'left' ? inv.firstAt(contentPath) : inv.lastAt(contentPath);
+  // The promoted content can own no place of its own (an atomic label): the
+  // nearest rest position beside it answers, never a caret that names nothing.
+  return (own ?? nearestAt(inv, contentPath))?.caret ?? { kind: 'empty' };
 }
 
 // ——— the structure-highlight gate ———
@@ -1272,9 +1274,6 @@ function rowStationEntry(env: Envelope, caret: Extract<Caret, { kind: 'row' }>, 
  * Throws caret-invalid on an unresolvable caret.
  */
 export function decideBackspace(env: Envelope, caret: Caret, opts: BackspaceOpts = {}): BackspaceDecision {
-  if (!caretResolvesIn(env, caret)) {
-    throw new EngineError('caret-invalid', `decideBackspace: caret does not resolve (${JSON.stringify(caret)})`);
-  }
   const ctx: BsCtx = {
     ctrl: opts.ctrl === true,
     highlighted: opts.highlighted,
@@ -1289,12 +1288,16 @@ export function decideBackspace(env: Envelope, caret: Caret, opts: BackspaceOpts
   // place's own spelling.
   // An ATOMIC label (a unit) has no interior state at all: a caret fed INSIDE
   // one — a host, a stale store — is the WHOLE cell's death, exactly like the
-  // gap behind it, never the left neighbour's character.
+  // gap behind it, never the left neighbour's character. Asked BEFORE the
+  // inventory, because the in-label offset is an alias of the row edge beside
+  // it and that edge's own rule would take the cell on its left.
   if (caret.kind === 'token' && nodeAt(env, caret.path)?.type === 'unit') {
     return tokenStation(env, caret, ctx);
   }
   const seat = stations(env).stationOf(caret);
-  if (seat === null) return noopDecision(caret);
+  if (seat === null) {
+    throw new EngineError('caret-invalid', `decideBackspace: caret does not resolve (${JSON.stringify(caret)})`);
+  }
   const key = seat.caret;
   switch (seat.spot.kind) {
     case 'tok':
@@ -1309,6 +1312,8 @@ export function decideBackspace(env: Envelope, caret: Caret, opts: BackspaceOpts
         : key.kind === 'row'
           ? rowStationEntry(env, key, ctx)
           : noopDecision(caret); // the empty formula: the silent no-op
+    case 'none':
+      return noopDecision(caret); // a place no key acts on (an atomic document)
   }
 }
 
@@ -1567,9 +1572,6 @@ function delPendingCell(env: Envelope, rowPath: Path, index: number, caret: Care
  * label's own end. A dangling close fence node still dies whole.
  */
 export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {}): DeleteDecision {
-  if (!caretResolvesIn(env, caret)) {
-    throw new EngineError('caret-invalid', `decideDelete: caret does not resolve (${JSON.stringify(caret)})`);
-  }
   const inv = stations(env);
   const seat = inv.stationOf(caret);
   if (seat === null) {
@@ -1584,7 +1586,7 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
         ? delExprCell(env, ref, caret, functions)
         : delTokenDeath(env, caret.path, functions);
     }
-    return delNoop(caret); // a caret that addresses no place: nothing to take
+    throw new EngineError('caret-invalid', `decideDelete: caret does not resolve (${JSON.stringify(caret)})`);
   }
   // The `=` glyph zone is asked of the PLACE's spelling, never the caller's: a
   // caret reached through an alias must not answer differently from the place.
@@ -1604,6 +1606,8 @@ export function decideDelete(env: Envelope, caret: Caret, opts: DeleteOpts = {})
       return delFlankSpot(env, key as Extract<Caret, { kind: 'node' }>, ctx);
     case 'void':
       return delVoidSpot(env, key, seat.spot.ref, ctx);
+    case 'none':
+      return delNoop(caret); // a place no key acts on (an atomic document)
   }
 }
 

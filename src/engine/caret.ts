@@ -5,9 +5,12 @@
 // JSON." A path is a list of steps from the root — a numeric step indexes an
 // args row (fn args, or an expr's cells), a string step names a fixed-arity
 // slot by its JSON field name. Everything here works on the JSON envelope
-// (NodeJson), not on node class instances: the reducer transforms envelopes
-// and validates here, so no second tree-walking implementation ever
+// (NodeJson), not on node class instances: the reducer transforms envelopes and
+// this module is the one tree walk over them, so no second implementation ever
 // duplicates fromJSON's parse.
+//
+// Where the caret may STAND is not answered here: the station inventory owns the
+// places (`stations(env).stationOf`) and `caretResolvesIn` is its answer.
 
 import { numText, type Envelope, type NodeJson } from '../ast/json.js';
 
@@ -44,9 +47,10 @@ const SLOTS: Readonly<Record<NodeJson['type'], readonly SlotName[]>> = {
  * The caret, as engine-owned data:
  * - `empty`   — the whole formula is empty (root null); the one defined
  *               empty-formula caret state.
- * - `node`    — on the node at `path` (leaf or container, `[]` = root). For a
- *               num/sym leaf it reads as the token's right edge (the station
- *               a token's continued typing continues from).
+ * - `node`    — on the node at `path` (leaf or container, `[]` = root). A
+ *               side-less node caret on a num/sym reads as the token's START
+ *               (its cell's left face); the token's own offsets are the `token`
+ *               kind.
  *               Additive `side`: `side: 'left'` = the station directly
  *               against the structure's left edge (the glyph zone between
  *               the preceding separator and the structure), `side: 'right'`
@@ -239,62 +243,6 @@ export function nodeAt(env: Envelope, path: Path): NodeJson | null {
     }
   }
   return current;
-}
-
-/** True iff the caret resolves to a real position in this tree (or the
- *  defined empty-formula state when the tree is empty). `empty` is valid iff
- *  the root is null; no other caret kind is valid then. */
-export function caretResolvesIn(env: Envelope, caret: Caret): boolean {
-  switch (caret.kind) {
-    case 'empty':
-      return env.root === null;
-    case 'node': {
-      const node = nodeAt(env, caret.path);
-      if (node === null) return false;
-      // The additive border side: guarded to whole containers — fn (fenced)
-      // + frac/pow/root (fenceless 2D) + `sub` (a mid-row subscript's edges
-      // are flank stations; a lone sub never PRODUCES one, so a lone root
-      // keeps its border behavior). Tokens and rows are addressed in-token /
-      // by their own seams.
-      if (caret.side !== undefined) {
-        const t = node.type;
-        return t === 'fn' || t === 'frac' || t === 'pow' || t === 'root' || t === 'sub';
-      }
-      return true;
-    }
-    case 'slot': {
-      const parent = nodeAt(env, caret.path);
-      if (parent === null || !hasSlot(parent, caret.slot)) return false;
-      return slotValue(parent, caret.slot) === null || slotIsBroken(parent, caret.slot);
-    }
-    case 'row': {
-      const parent = nodeAt(env, caret.path);
-      if (parent === null || !isRowNode(parent)) return false;
-      // A bare head owns no interior station (T5): its single station is the
-      // parent row's gap AFTER the head, so its own empty args row is no caret
-      // target at all. Parking there is what let a single keystroke splice
-      // content into an open call — refused here, never silently repaired.
-      if (parent.type === 'fn' && (parent as { close?: boolean }).close === false && rowArgs(parent).length === 0) {
-        return false;
-      }
-      const args = rowArgs(parent);
-      return caret.index >= 0 && caret.index <= args.length;
-    }
-    case 'token': {
-      const node = nodeAt(env, caret.path);
-      if (node === null) return false;
-      if (node.type === 'sub') {
-        // Sub labels are addressed one at a time: the `label` field is
-        // required here and forbidden everywhere else.
-        if (caret.label !== 'base' && caret.label !== 'sub') return false;
-        const len = subLabelText(node, caret.label).length;
-        return Number.isInteger(caret.index) && caret.index >= 0 && caret.index <= len;
-      }
-      if (caret.label !== undefined) return false;
-      if (!isTokenNode(node)) return false;
-      return Number.isInteger(caret.index) && caret.index >= 0 && caret.index <= tokenText(node).length;
-    }
-  }
 }
 
 // ——— Splice adjustment ———

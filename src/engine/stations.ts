@@ -118,14 +118,17 @@ export type PaintKind =
   /** the empty formula's caret */
   | 'empty';
 
-/** The typing station a place is — the four kinds the key policy recognises.
- *  Every place is exactly one of them, so the policy reads this instead of
- *  deriving a station from the caret's shape. */
+/** The typing station a place is — the kinds the key policy recognises. Every
+ *  place is exactly one of them, so the policy reads this instead of deriving a
+ *  station from the caret's shape. `none` is the place no key acts on: a
+ *  document whose whole content is atomic (a lone glyph, a lone unit label) owns
+ *  ONE station, and nothing typed or deleted there has a ruled meaning. */
 export type Spot =
   | { readonly kind: 'tok'; readonly path: Path; readonly offset: number; readonly label?: SubLabel }
   | { readonly kind: 'seam'; readonly path: Path; readonly index: number }
   | { readonly kind: 'after'; readonly path: Path; readonly before: boolean }
-  | { readonly kind: 'void'; readonly ref: Ref };
+  | { readonly kind: 'void'; readonly ref: Ref }
+  | { readonly kind: 'none' };
 
 /** One place: its spelling, its neighbours, and its typing station. */
 export interface Station {
@@ -248,7 +251,7 @@ const placeKey = (place: Place): string => {
 };
 
 /** The caret that spells a place. */
-const placeCaret = (place: Place): Caret => {
+const placeCaret = (env: Envelope, place: Place): Caret => {
   switch (place.k) {
     case 'empty':
       return { kind: 'empty' };
@@ -256,8 +259,17 @@ const placeCaret = (place: Place): Caret => {
       return place.label === undefined
         ? { kind: 'token', path: place.path, index: place.offset }
         : { kind: 'token', path: place.path, index: place.offset, label: place.label };
-    case 'junction':
-      return { kind: 'row', path: place.path, index: place.index };
+    case 'junction': {
+      // A junction is a ROW gap, and a row caret addresses the row it sits in —
+      // except the one place the document mints for content that owns none
+      // itself (a lone glyph, a lone unit label). There is no row to stand in,
+      // so the spelling is the document node, and `resolvePlaces` reads it back
+      // as that same place.
+      const row = nodeAt(env, place.path);
+      return row !== null && isRowNode(row)
+        ? { kind: 'row', path: place.path, index: place.index }
+        : { kind: 'node', path: place.path };
+    }
     case 'flank':
       return { kind: 'node', path: place.path, side: place.side };
     case 'slot':
@@ -276,7 +288,11 @@ const placeSpot = (env: Envelope, place: Place): Spot => {
         : { kind: 'tok', path: place.path, offset: place.offset, label: place.label };
     case 'junction': {
       const row = nodeAt(env, place.path);
-      const args = row === null || !isRowNode(row) ? [] : rowArgs(row);
+      // A junction is a ROW gap. The one junction no row holds is the place a
+      // document mints for content that owns no place of its own — nothing typed
+      // there is ruled, so the place types nothing.
+      if (row === null || !isRowNode(row)) return { kind: 'none' };
+      const args = rowArgs(row);
       if (place.index < args.length && args[place.index] === null) {
         return { kind: 'void', ref: { at: 'cell', path: place.path, index: place.index } };
       }
@@ -694,7 +710,7 @@ class Builder {
     const id = this.list.length;
     this.list.push({
       key,
-      caret: placeCaret(place),
+      caret: placeCaret(this.env, place),
       paint: placePaint(place),
       spot: placeSpot(this.env, place),
       prev: null,
@@ -792,20 +808,22 @@ class Builder {
       const right = this.edge(root, [], 'right', NO_VERTICAL);
       if (left !== null) this.flowInto([left], ends.first, ends.backstops);
       if (right !== null) this.flowInto(ends.exits, right);
+      // A document whose content owns no place of its own (a lone glyph, a lone
+      // unit label) is ONE station — the document node itself — and it is the
+      // region's first AND last, so Home/End and every landing reach it.
+      const only =
+        ends.all.length === 0 && left === null && right === null
+          ? this.place({ k: 'junction', path: [], index: 0 }, NO_VERTICAL)
+          : null;
       // The document region ENDS at its border stations: Home/End reach the
       // frame, not the last content edge (a border flank is where the walk's
       // right end rests, R5).
       this.endsAt.set(pathKey([]), {
         ...ends,
-        first: left ?? ends.first,
-        last: right ?? ends.last,
+        first: left ?? ends.first ?? only,
+        last: right ?? ends.last ?? only,
         exits: right === null ? ends.exits : [right],
       });
-      if (ends.all.length === 0 && left === null && right === null) {
-        // A document with no place of its own (a lone unit label): the node
-        // caret is the one defined station.
-        this.place({ k: 'junction', path: [], index: 0 }, NO_VERTICAL);
-      }
     }
     return this.inventory();
   }
@@ -1148,6 +1166,19 @@ function resolvePlaces(env: Envelope, caret: Caret): readonly Place[] {
         if (caret.label !== 'base' && caret.label !== 'sub') return [];
         const len = subLabelText(node, caret.label).length;
         if (caret.index < 0 || caret.index > len) return [];
+        // The base label's start IS the cell's start, so where the boundary in
+        // front of the cell is another station's spot (the builder drops the
+        // offset — `startRetired` is that one decision), this offset is the
+        // junction's alias, exactly like a plain token cell's offset 0.
+        const ref = refOfPath(caret.path);
+        if (
+          caret.label === 'base' &&
+          caret.index === 0 &&
+          ref.at === 'cell' &&
+          startRetired(env, ref.path, ref.index)
+        ) {
+          return one(junctionPlace(env, ref.path, ref.index));
+        }
         return [{ k: 'token', path: caret.path, offset: caret.index, label: caret.label }];
       }
       if (!isTokenNode(node)) return [];
@@ -1185,7 +1216,15 @@ function resolvePlaces(env: Envelope, caret: Caret): readonly Place[] {
         const face = caret.side === 'right' ? faces.left : faces.right;
         return [...(face === null ? [] : [face]), ...(own === null ? [] : [own]), ...(owner === null ? [] : [owner])];
       }
-      return one(edgePlace(env, node, caret.path, caret.side ?? 'left'));
+      const own = edgePlace(env, node, caret.path, caret.side ?? 'left');
+      // A document whose whole content owns no place of its own (a lone glyph, a
+      // lone unit label) is ONE place — the one `build` mints. Every other
+      // owner-less node (a glyph in a row, an atomic label beside a value) is no
+      // place: the gaps around it are, and those are row places.
+      if (own === null && caret.side === undefined && caret.path.length === 0) {
+        return [{ k: 'junction', path: [], index: 0 }];
+      }
+      return one(own);
     }
     case 'row': {
       const row = nodeAt(env, caret.path);
@@ -1249,7 +1288,13 @@ function contentEndOf(env: Envelope, node: NodeJson, path: Path): Place | null {
         return isBareHead(node) ? edgePlace(env, node, path, 'right') : { k: 'junction', path, index: 0 };
       }
       const last = args[args.length - 1];
-      if (last === null) return { k: 'junction', path, index: args.length - 1 };
+      if (last === null) {
+        // The boundary in front of the pending cell, ASKED of the ownership rule:
+        // where the boundary is a cell's own edge or the enclosing structure's
+        // box edge, that place is the row end too — one spot, one station.
+        const index = args.length - 1;
+        return junctionPlace(env, path, index) ?? { k: 'junction', path, index };
+      }
       if (isFencelessStructure(last) || last.type === 'unit' || last.type === 'glyph') {
         // The seam BESIDE the structure is the region's end ("the first
         // possible resting position") — the boundary place, whatever spells it.
@@ -1301,4 +1346,40 @@ export function stations(env: Envelope): Inventory {
  *  unit's in-label offset comes back as the row edge it rests on. */
 export function seated(env: Envelope, caret: Caret): Caret | null {
   return stations(env).stationOf(caret)?.caret ?? null;
+}
+
+/**
+ * The nearest place at or AROUND `path`: the region's own first station, else the
+ * nearest enclosing region's. A LANDING asks this instead of inventing a caret —
+ * a promoted or grabbed node can own no place itself (an atomic label), and the
+ * answer is then the rest position beside it, never a caret that names nothing.
+ * Null only for a document with no place at all (the empty formula).
+ */
+export function nearestAt(inv: Inventory, path: Path): Station | null {
+  for (let len = path.length; len >= 0; len -= 1) {
+    const seat = inv.firstAt(path.slice(0, len));
+    if (seat !== null) return seat;
+  }
+  return null;
+}
+
+/**
+ * True iff the caret names a PLACE in this envelope (the defined empty-formula
+ * caret included). This is the validity question every reader asks — the
+ * reducer guards every op with it, typing and deletion refuse an unresolvable
+ * caret, a host's stored caret is discarded when it fails, and `caretResolves`
+ * hands it to host applications — and it has ONE answer, because it is asked of
+ * the one inventory that knows the places.
+ *
+ * It used to walk the caret's SHAPE instead (a token offset inside a text-like
+ * node, a row index inside a row container, an empty-or-broken slot), which is a
+ * guess about where places live. Measured over 3 312 spelled candidates in 141
+ * documents, the guess was wrong in both directions: 64 spellings it accepted
+ * name no place (a plain square root's phantom index, a caret inside an atomic
+ * unit label), and the one station a content-less document mints was spelled in
+ * a caret it refused. A caret that names no place must never be restored or
+ * typed at, so the answer follows the inventory.
+ */
+export function caretResolvesIn(env: Envelope, caret: Caret): boolean {
+  return stations(env).stationOf(caret) !== null;
 }

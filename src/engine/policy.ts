@@ -37,7 +37,6 @@ import type { Envelope, ExprGlyph, NodeJson } from '../ast/json.js';
 import { exprSeamIndicesJson, exprUnitTokensJson, type ExprUnitTokenJson } from '../ast/validation.js';
 import { defaultStaticVocabulary, isSymNameLegal } from '../ast/vocabulary.js';
 import {
-  caretResolvesIn,
   isTokenNode,
   nodeAt,
   pathOfRef,
@@ -54,7 +53,7 @@ import {
 } from './caret.js';
 import { EngineError } from './errors.js';
 import { reportNoop } from './noop.js';
-import { enclosingRowCell, stations, type Spot, type Station as Place } from './stations.js';
+import { enclosingRowCell, nearestAt, stations, type Spot, type Station as Place } from './stations.js';
 
 import {
   refPosition,
@@ -268,6 +267,10 @@ function stationFromSpot(env: Envelope, spot: Spot): Station {
         path: spot.path,
         before: spot.before,
       };
+    case 'none':
+      // A place no key acts on: the document whose whole content is atomic has
+      // one station, and typing there is refused like any other unruled key.
+      throw new EngineError('not-a-typing-point', 'the caret rests on a place no key acts on');
   }
 }
 
@@ -1360,29 +1363,21 @@ function nonExprAssign(ctx: Ctx, station: Station): EditingState {
 
 // ——— Root / subscript insertion outside exprs ———
 
-/** The insertion guard typeToken uses: an unresolvable caret is a typed
- *  rejection, never a silent wrong placement. */
 /** The dispatch context of one keyboard read. `caret` is the ONE spelling of
  *  the place the state's caret addresses (`stations(env)`), so every handler
  *  works on the station and a host's alias types the same formula as the
- *  walk's own spelling. A caret that resolves structurally but addresses no
- *  place is a refused read — never a silent wrong placement. */
+ *  walk's own spelling. A caret that addresses no place is a refused read —
+ *  never a silent wrong placement. */
 function typingCtx(
   state: EditingState,
   opts: { readonly coalesce?: boolean } = {},
 ): { readonly ctx: Ctx; readonly spot: Spot } {
   const env = envelopeOf(state);
-  if (!caretResolvesIn(env, state.caret)) {
-    throw new EngineError(
-      'not-a-typing-point',
-      `caret does not resolve in this envelope (${JSON.stringify(state.caret)})`,
-    );
-  }
   const seat = stations(env).stationOf(state.caret);
   if (seat === null) {
     throw new EngineError(
       'not-a-typing-point',
-      `caret addresses no place in this envelope (${JSON.stringify(state.caret)})`,
+      `caret does not resolve in this envelope (${JSON.stringify(state.caret)})`,
     );
   }
   const flagged = state.caret.boundary === true;
@@ -1423,19 +1418,16 @@ function resolvableRowStationOf(state: EditingState): { ctx: Ctx; station: Stati
 /** Shift a caret that pointed at/into the grabbed subtree one level down:
  *  after the grab the content sits under the fresh radicand slot of the
  *  root that replaced it in place. */
-function underRadicand(caret: Caret, at: number): Caret {
-  if (caret.kind === 'empty') return caret; // unreachable: a grabbed entry caret is never empty
-  const path = [...caret.path];
-  path.splice(at, 0, 'radicand');
-  return { ...caret, path };
-}
-
-/** Grab the node at `targetPath` into a fresh root, replacing it in place;
- *  the caret lands at the radicand's beginning. */
+/** Grab the node at `targetPath` into a fresh root, replacing it in place; the
+ *  caret lands at the radicand's beginning — asked of the tree the grab
+ *  PRODUCES, so a grabbed node that owns no place of its own (an atomic label)
+ *  leaves the caret on the nearest rest position beside it. */
 function grabCell(ctx: Ctx, targetPath: Path, mk: (radicand: NodeJson | null) => NodeJson): EditingState {
   const target = nodeAt(ctx.env, targetPath) as NodeJson;
-  const entry = stations(ctx.env).firstAt(targetPath)?.caret ?? { kind: 'node', path: targetPath };
-  return place(ctx, mk(target), replacePosOfRef(refOfPath(targetPath)), underRadicand(entry, targetPath.length));
+  const rebuilt = mk(target);
+  const after = withRefSet(ctx.env, refOfPath(targetPath), rebuilt);
+  const seat = nearestAt(stations(after), [...targetPath, 'radicand']);
+  return place(ctx, rebuilt, replacePosOfRef(refOfPath(targetPath)), seat?.caret ?? { kind: 'node', path: targetPath });
 }
 
 /** The row-cell FORWARD of a ref (insertions at after-stations): the args
@@ -2518,7 +2510,6 @@ function fillBrokenBase(
 export function birthsImplicitPair(state: EditingState, token: TypedToken): boolean {
   if (token.t !== 'leaf') return false;
   const env = envelopeOf(state);
-  if (!caretResolvesIn(env, state.caret)) return false;
   const seat = stations(env).stationOf(state.caret);
   if (seat === null || seat.spot.kind !== 'tok') return false;
   const station = stationFromSpot(env, seat.spot);

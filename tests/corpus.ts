@@ -56,6 +56,25 @@ export const CORPUS: readonly (readonly [string, Envelope])[] = [
   ['a value then a pending argument', env(fn('g', sym('y'), num(2), null))],
 ];
 
+/** Documents whose whole content owns no place of its own: the node drawn there
+ *  is atomic (a glyph has no interior, a unit's label is sealed), so the
+ *  document is ONE station — and it is the document node itself, not a row gap
+ *  (there is no row to stand in). Not in `CORPUS`: `fromJSON` refuses a glyph or
+ *  a unit as a root, so only the geography pins can read them. */
+export const ATOMIC_DOCS: readonly (readonly [string, Envelope])[] = [
+  ['a lone glyph', env(glyph('+'))],
+  ['a lone unit label', env(unit(null, 'mm'))],
+];
+
+/** A row that ENDS in a pending argument: the vertical arrival at that row's
+ *  end is the boundary in front of the pending cell, and the boundary's owner
+ *  may be a cell edge rather than the row's own gap — one place, one station. */
+export const PENDING_END_DOCS: readonly (readonly [string, Envelope])[] = [
+  ['a call ending in a pending argument', env(fn('f', num(1), null))],
+  ['a pending-argument call in a fraction', env(frac(fn('f', num(1), null), num(2)))],
+  ['a pending-argument call as a power base', env(pow(fn('f', null), num(2)))],
+];
+
 /** Documents the DELETION parity pin needs but the walk pins cannot take yet:
  *  an assign whose lhs is ONE structure. Its end is spelled INSIDE the
  *  structure (a power's exponent exit, a sub's script end, a call's argument
