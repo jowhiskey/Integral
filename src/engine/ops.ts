@@ -40,7 +40,7 @@ import {
 import { EngineError } from './errors.js';
 import { cloneEnvelope, samePath } from './internal.js';
 import { resolveMove, type NavDir } from './nav.js';
-import { caretResolvesIn, stations } from './stations.js';
+import { activeSlots, caretResolvesIn, stations } from './stations.js';
 
 /** Where an op acts — always an explicit path, never a policy decision.
  *
@@ -167,11 +167,11 @@ const EMPTY_ENVELOPE: Envelope = { v: 2, root: null };
  * actually paint there):
  * - an INCOMPLETE tree pends in its first empty station — the □ slot or the
  *   pending null cell (the natural continue);
- * - a lone text token / sub / unit rests at its in-token END (the node
- *   caret's "right edge" reading);
- * - a complete op row rests at its collapsed row end;
- * - a complete fenced/fenceless container (group/fn/frac/pow/root) rests at
- *   its whole-structure after-station (the additive node `side: 'right'`).
+ * - anything else rests on the inventory's LAST station: a lone text token or
+ *   sub at its in-token end, a complete op row at its collapsed row end, a
+ *   complete fenced/fenceless container at its whole-structure after-station
+ *   (the additive node `side: 'right'`). One reading — the model's — so a host
+ *   load seats the caret exactly where the arrow walk already stands.
  */
 export function initSession(envelope?: unknown, vocabulary?: StaticVocabulary): EditingState {
   const root = fromJSON(envelope ?? EMPTY_ENVELOPE, vocabulary);
@@ -187,11 +187,7 @@ export function initSession(envelope?: unknown, vocabulary?: StaticVocabulary): 
       vocabulary,
     };
   }
-  const t = (env.root as NodeJson).type;
-  const caret: Caret =
-    t === 'fn' || t === 'frac' || t === 'pow' || t === 'root'
-      ? { kind: 'node', path: [], side: 'right' }
-      : (stations(env).lastAt([])?.caret ?? { kind: 'node', path: [] });
+  const caret: Caret = stations(env).lastAt([])?.caret ?? { kind: 'node', path: [] };
   return { root, caret, log: [], redo: [], vocabulary };
 }
 
@@ -574,17 +570,20 @@ function enteredVia(caret: Caret, path: Path, step: Step): boolean {
 }
 
 /** The first empty child of a node, shallow: args cells in reading order
- *  first, then fixed slots in flow order (nav-profile flow, declaration
- *  order where a type declares none). The natural-continue position — the
- *  operand a freshly attached structure is waiting for. */
+ *  first, then fixed slots in declaration order — but only a slot the inventory
+ *  calls ACTIVE, because a place that is not drawn is not a place to pend in
+ *  (a square root's omitted index owns no box, so `√2` rests after the root
+ *  rather than in a slot that does not exist). The natural-continue position —
+ *  the operand a freshly attached structure is waiting for. */
 export function firstEmpty(node: NodeJson): { index: number } | { slot: SlotName } | null {
   if (isRowNode(node)) {
     const args = rowArgs(node);
     const index = args.findIndex((cell) => cell === null);
     return index === -1 ? null : { index };
   }
-  const flow = slotsOf(node); // declaration order IS the flow order
-  for (const slot of flow) {
+  const active = activeSlots(node);
+  for (const slot of slotsOf(node)) {
+    if (!active.includes(slot)) continue;
     if (slotValue(node, slot) === null) return { slot };
   }
   return null;

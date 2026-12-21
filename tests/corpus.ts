@@ -27,6 +27,9 @@ export const CORPUS: readonly (readonly [string, Envelope])[] = [
   ['a broken base in a row', env(expr(sym('x'), glyph('+'), pow(expr(), num(2))))],
   ['a fraction then a symbol', env(expr(frac(num(1), num(2)), glyph('+'), sym('x')))],
   ['a radical with an index', env(root(expr(sym('x'), glyph('+'), num(1)), num(3)))],
+  // A bare square root: its OMITTED index owns no box, so a document that is one
+  // must load after the structure, never into a slot that has no place.
+  ['a square root', env(root(num(2)))],
   ['an assignment', env(asg(sym('a'), sym('b')))],
   ['unit labels', env(expr(num(10), unit(null, 'kohm'), num(100), unit(null, 'nF')))],
   ['a subscript', env(expr(sub('a', 'b'), glyph('+'), sym('c')))],

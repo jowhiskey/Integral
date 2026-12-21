@@ -211,6 +211,17 @@ describe('one place, one station', () => {
     }
   });
 
+  it('seats a stored document in a place it owns — every storable document loads', () => {
+    // A host load is the one caret the engine hands out without a key: it has
+    // to land on a place the model knows. A square root's omitted index is the
+    // regression this pins — it is not drawn, so it is not a place to pend in.
+    for (const [name, doc] of CORPUS) {
+      if (!storable(doc)) continue; // the tolerant shapes are not loadable documents
+      const state = initSession(doc);
+      expect(caretResolvesIn(doc, state.caret), `${name}: the initial caret addresses no place`).toBe(true);
+    }
+  });
+
   it('is connected: every station is reachable from the document start', () => {
     for (const [name, doc] of CORPUS) {
       const inv = stations(doc);

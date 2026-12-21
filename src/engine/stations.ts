@@ -518,8 +518,10 @@ function enclosureSide(node: NodeJson, slot: SlotName): FlankSide | null {
 }
 
 /** The active flow slots of a container: a square root's omitted index is a
- *  complete root with no index geography; an mroot's □ index IS geography. */
-function activeSlots(node: NodeJson): SlotName[] {
+ *  complete root with no index geography; an mroot's □ index IS geography.
+ *  Exported because "is this slot a place" is asked by the readers that pick a
+ *  slot to land in (`firstEmpty`), not only by the inventory. */
+export function activeSlots(node: NodeJson): SlotName[] {
   const flow = slotFlow[node.type] ?? [];
   return flow.filter((slot) => {
     if (!hasSlot(node, slot)) return false;
