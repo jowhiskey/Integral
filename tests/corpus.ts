@@ -20,6 +20,11 @@ export const CORPUS: readonly (readonly [string, Envelope])[] = [
   ['a call then a symbol', env(expr(fn('sin', sym('x')), glyph('+'), sym('y')))],
   ['a fenced power base', env(pow(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')), num(2)))],
   ['a bare-token power base', env(expr(num(5), glyph('+'), pow(sym('x'), num(2))))],
+  // A BROKEN BASE STANDING IN A ROW: the empty row has no width, so the seam it
+  // paints IS the power's left face. The row boundary there is the one place —
+  // nothing stands in the slot, and no vertical arrival descends into it either,
+  // which is the half the four-sided pin catches and the horizontal walk cannot.
+  ['a broken base in a row', env(expr(sym('x'), glyph('+'), pow(expr(), num(2))))],
   ['a fraction then a symbol', env(expr(frac(num(1), num(2)), glyph('+'), sym('x')))],
   ['a radical with an index', env(root(expr(sym('x'), glyph('+'), num(1)), num(3)))],
   ['an assignment', env(asg(sym('a'), sym('b')))],

@@ -283,20 +283,25 @@ describe('one place, one station', () => {
     }
   });
 
-  it('links are symmetric: every next is a prev', () => {
+  it('links are symmetric: no column is one-way', () => {
     for (const [name, doc] of CORPUS) {
       const inv = stations(doc);
       for (const station of inv.stations) {
         // Several sources may flow into one target (a stacked layout has two
         // exits into the same station), and several stations may share one
         // entry place, so neither direction is a bijection: every link just
-        // has to point at a station.
+        // has to point at a station, and every vertical step has to be
+        // returnable — a column you can enter and not climb out of is a place
+        // the arrows reach and the model does not own.
         for (const id of [station.prev, station.next, station.up, station.down]) {
           if (id === null) continue;
           expect(Number.isInteger(id) && id >= 0 && id < inv.stations.length, `${name}: ${show(station.caret)} link out of range`).toBe(true);
         }
         if (station.up !== null) {
           expect(inv.stations[station.up].down, `${name}: ${show(station.caret)} climbs nowhere back`).not.toBeNull();
+        }
+        if (station.down !== null) {
+          expect(inv.stations[station.down].up, `${name}: ${show(station.caret)} descends nowhere back`).not.toBeNull();
         }
       }
     }

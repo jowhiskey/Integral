@@ -447,6 +447,17 @@ const flankIsTwin = (cell: NodeJson, side: FlankSide): boolean =>
 const brokenBaseIsRowPlace = (owner: NodeJson, path: Path, slot: SlotName): boolean =>
   slotIsBroken(owner, slot) && refOfPath(path).at === 'cell';
 
+/** True iff the slot owns NO place of its own: no station is built in it and no
+ *  vertical arrival stands in it. Two shapes qualify — a broken base standing as
+ *  a row cell, whose one place is the row boundary in front of the POWER
+ *  (`brokenBaseIsRowPlace`), and a standard powered unit's exponent, which is
+ *  part of the unit rather than an operand. One predicate, because the two
+ *  readers that skip such a slot must skip the same slots: a box that is not
+ *  there cannot be built by one of them and reached by the other. */
+const slotOwnsNoPlace = (owner: NodeJson, path: Path, slot: SlotName): boolean =>
+  brokenBaseIsRowPlace(owner, path, slot) ||
+  (owner.type === 'pow' && slot === 'exp' && isStandardPoweredUnit(owner));
+
 /**
  * True iff the node's own content edge IS the boundary on `side`, so a row
  * junction there is spelled by the node's content and not by a row gap.
@@ -1171,11 +1182,11 @@ class Builder {
 
   /** One fixed slot's content. */
   private buildSlot(owner: NodeJson, path: Path, slot: SlotName, v: Vertical): Ends {
+    // A slot that owns no place mints no station: a broken base standing in a row
+    // has no box to stand in, and a powered unit's exponent is not a line. Every
+    // other empty slot keeps its □.
+    if (slotOwnsNoPlace(owner, path, slot)) return NO_ENDS;
     const content = slotValue(owner, slot);
-    // A broken base standing as a row cell has no box to stand in (see
-    // `brokenBaseIsRowPlace`): the row boundary in front of the power is its one
-    // place, and every other empty slot keeps its □ station.
-    if (brokenBaseIsRowPlace(owner, path, slot)) return NO_ENDS;
     if (content === null || slotIsBroken(owner, slot)) {
       const id = this.place({ k: 'slot', path, slot }, v);
       const ends: Ends = { first: id, last: id, all: [id], exits: [id], backstops: [] };
@@ -1185,10 +1196,6 @@ class Builder {
       this.endsAt.set(pathKey([...path, slot]), ends);
       return ends;
     }
-    // A standard powered unit's exponent is part of the unit, not an operand:
-    // it owns no place, so the column is crossed like a glyph and the structure
-    // is entered, typed beside and deleted from its flanks.
-    if (owner.type === 'pow' && slot === 'exp' && isStandardPoweredUnit(owner)) return NO_ENDS;
     return this.buildNode(content, [...path, slot], v);
   }
 
@@ -1211,8 +1218,9 @@ class Builder {
    *  instead of standing on a phantom □ that is not there. */
   private arrival(owner: NodeJson, path: Path, slot: SlotName): number | null {
     if (!activeSlots(owner).includes(slot)) return null;
-    // A sealed exponent is not a line: nothing arrives inside a powered unit.
-    if (owner.type === 'pow' && slot === 'exp' && isStandardPoweredUnit(owner)) return null;
+    // A slot that owns no place takes no arrival either: the seam beside a broken
+    // base and the column of a powered unit are not lines to stand in.
+    if (slotOwnsNoPlace(owner, path, slot)) return null;
     const place = contentEndPlace(this.env, owner, path, slot);
     return place === null ? null : this.place(place, NO_VERTICAL);
   }
