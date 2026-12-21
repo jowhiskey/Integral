@@ -33,7 +33,17 @@ const walk = (envelope: Envelope, from: Caret, dir: 'left' | 'right', steps = 10
   return out;
 };
 
-const at = (root: NodeJson | null, caret: Caret): EditingState => ({ ...initSession({ v: 2, root }), caret });
+/** A SEEDED state. The illegal adjacencies these pins work on are host shapes —
+ *  typing never mints them — so they are seeded, but through `initSession` and
+ *  never through hand-built JSON. The caret a pin names must be a place the
+ *  model owns: a seed that addresses no station would be a pin asserting against
+ *  a state the editor cannot reach. Everything that CAN be typed in this suite
+ *  is typed (`typed` below). */
+const at = (root: NodeJson | null, caret: Caret): EditingState => {
+  const state = initSession({ v: 2, root });
+  expect(caretResolvesIn(envelopeOf(state), caret), `seeded caret ${JSON.stringify(caret)} addresses no place`).toBe(true);
+  return { ...state, caret };
+};
 
 const TOKEN = {
   a: { t: 'leaf', node: { type: 'sym', name: 'a' } } as TypedToken,
