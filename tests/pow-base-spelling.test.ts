@@ -17,9 +17,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { env, expr, frac, glyph, num, pow, sub, sym, tk } from '../demo/builders.js';
-import { initSession, typeToken } from '../src/engine/index.js';
+import { initSession, resolveMove, typeToken } from '../src/engine/index.js';
 import { stations } from '../src/engine/stations.js';
-import type { NodeJson } from '../src/ast/index.js';
+import type { Envelope, NodeJson } from '../src/ast/index.js';
 import type { Caret, EditingState, Path, TypedToken } from '../src/engine/index.js';
 
 /** A spellings table entry: the bare token either in the slot or as a one-cell
@@ -304,3 +304,105 @@ describe('the two spellings expose the same stations', () => {
 
 const tokenLength = (token: NodeJson): number =>
   token.type === 'num' ? String(token.value).length : token.type === 'sym' ? token.name.length : 0;
+
+// ——— A GLYPH at the base's end is the ROW's key (owner bug round) ———
+//
+// The ruled base rules name an OPERAND (becomes the base), an OPERATOR and
+// `space` (the ROW's key, the base left BROKEN). A PAREN fell through both: at a
+// bare token base it escaped to the row gap BEHIND the power (`x|²` + `)` put
+// the paren after the whole `x²`) and at a structure base it spliced into the
+// sealed base row (`(x/y)|²` + `)` wrote `base: expr([frac, )])` — the one shape
+// the base rule forbids, and the reason a pair typed on the two flanks of one
+// power never met. A paren is a row glyph like `+`: same rule, same seam.
+//
+// These pins TYPE the keys (never hand-build the state a key should mint), walk
+// to the station by the ruled geography, and then assert the shape the ruling
+// gives.
+
+const digit = (value: number): TypedToken => ({ t: 'leaf', node: { type: 'num', value } });
+const letter = (name: string): TypedToken => ({ t: 'leaf', node: { type: 'sym', name } });
+const POW_KEY: TypedToken = { t: 'pow' };
+const DIVIDE_KEY: TypedToken = { t: 'divide' };
+const ADD_KEY: TypedToken = { t: 'operator', fn: 'add' };
+const OPEN_KEY: TypedToken = { t: 'groupOpen' };
+const CLOSE_KEY: TypedToken = { t: 'groupClose' };
+
+/** A run of typed keys from the empty formula — the only way a state arrives. */
+const typeAll = (keys: readonly TypedToken[]): EditingState =>
+  keys.reduce((state, token) => typeToken(state, token), initSession());
+
+/** A state's own JSON envelope (the walk's input; the state stays the record). */
+const envelopeNow = (state: EditingState): Envelope => ({ v: 2, root: state.root?.toJSON() ?? null });
+
+/** The base's END station by the ruled geography (N5: ← from exponent offset 0
+ *  lands on the base end) — never a hand-written caret. */
+const baseEndOf = (state: EditingState, powPath: Path): Caret => {
+  const e = envelopeNow(state);
+  const expStart = stations(e).firstAt([...powPath, 'exp']);
+  expect(expStart, 'the exponent owns a first station').not.toBeNull();
+  const back = resolveMove(e, (expStart as { caret: Caret }).caret, 'left');
+  expect(back, 'the base end is one step left of the exponent start').not.toBeNull();
+  return back as Caret;
+};
+
+describe('a GLYPH at the base end is the ROW key, never a sealed-base splice', () => {
+  it('`x^2` + `)` at the base end: the base breaks and the paren stands AT the caret', () => {
+    // The reported state: `x|²`, two lefts from the exponent end. The paren used
+    // to appear BEHIND the whole power (`[pow, )]`, the caret at the document end).
+    const s = typeAll([letter('x'), POW_KEY, digit(2)]);
+    const after = typeToken({ ...s, caret: baseEndOf(s, [0]) }, CLOSE_KEY);
+    expect(after.root?.toJSON()).toEqual(expr(sym('x'), glyph(')'), pow(expr(), expr(num(2)))));
+    expect(after.caret).toEqual({ kind: 'row', path: [], index: 2 }); // the seam's left flank
+    // the broken base is the PENDING OPERAND: the next operand fills it (with the
+    // BARE token — the sealed base's own spelling), so the key after the paren
+    // lands in the power's base and not in the row
+    expect(typeToken(after, letter('y')).root?.toJSON()).toEqual(
+      expr(sym('x'), glyph(')'), pow(sym('y'), expr(num(2)))),
+    );
+  });
+
+  it('`x/y^2` + a paren at the base end: the same rule over a structure base', () => {
+    // `x` `/` `y`, out to the right, `^`, `2`, then two lefts to the base end.
+    // The paren used to land INSIDE the sealed base (`base: expr([frac, )])`),
+    // which is what put a pair typed on the two flanks in two different layers.
+    const typed = typeAll([letter('x'), DIVIDE_KEY, letter('y')]);
+    const out = resolveMove(envelopeNow(typed), typed.caret, 'right') as Caret;
+    const powed = typeToken(typeToken({ ...typed, caret: out }, POW_KEY), digit(2));
+    const after = typeToken({ ...powed, caret: baseEndOf(powed, [0]) }, CLOSE_KEY);
+    const cells = (after.root?.toJSON() as { cells: NodeJson[] }).cells;
+    expect(cells.map((cell) => cell.type)).toEqual(['frac', 'glyph', 'pow']);
+    expect(cells[1]).toEqual(glyph(')'));
+    expect(cells[2]).toMatchObject({ type: 'pow', base: { type: 'expr', cells: [] } });
+    expect(after.caret).toEqual({ kind: 'row', path: [], index: 2 });
+  });
+
+  it('every base kind, both spellings: the glyph stands in the row, the base is BROKEN', () => {
+    // Only the bases whose CONTENT END is the sealed base's own end are listed: a
+    // nested power or a subscript ends in a ROW of its own (an exponent, a
+    // script), so the station there answers with that row's rule — a glyph typed
+    // AT the caret, inside the row it stands in. Their geography is pinned by
+    // their own suites.
+    const BASES: readonly { readonly name: string; readonly cell: NodeJson }[] = [
+      { name: 'a number', cell: num(5) },
+      { name: 'a name', cell: sym('xy') },
+      { name: 'a fraction', cell: frac(num(1), num(2)) },
+    ];
+    for (const { name, cell } of BASES) {
+      for (const token of [CLOSE_KEY, OPEN_KEY, ADD_KEY]) {
+        const outcomes = [SPELLINGS.slot.base, SPELLINGS.row.base].map((base) => {
+          const start = initSession(env(expr(num(5), glyph('+'), pow(base(cell), num(2)))));
+          const after = typeToken({ ...start, caret: baseEndOf(start, [2]) }, token);
+          return { root: canonical(after.root?.toJSON() ?? null) as { cells: NodeJson[] }, caret: canonicalCaret(after.caret) };
+        });
+        // one answer up to the spelling: no key may read the two spellings apart
+        expect(outcomes[1], `${name} / ${JSON.stringify(token)}`).toEqual(outcomes[0]);
+        // … and it is the ROW answer: the last cell is the power with its base
+        // BROKEN, so no typed glyph ever enters the sealed slot
+        expect(outcomes[0].root.cells[outcomes[0].root.cells.length - 1], `${name} / ${JSON.stringify(token)}`).toMatchObject({
+          type: 'pow',
+          base: { type: 'expr', cells: [] },
+        });
+      }
+    }
+  });
+});

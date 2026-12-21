@@ -320,10 +320,68 @@ describe('R4 — the base has an END station', () => {
     }
   });
 
+  it('takes a PAREN on the same road as an operator: the base breaks, the paren stays at the caret', () => {
+    // The owner's report: `(x/y)|²` + `)` used to land INSIDE the sealed base
+    // (`base: expr([frac, )])`) — the one shape the base rule forbids, and why a
+    // pair typed on the two flanks of one power ended up in two layers.
+    const typed = typedAt(doc, END, { t: 'groupClose' });
+    expect(typed.root).toEqual(expr(frac(num(1), num(2)), glyph(')'), pow(expr(), num(2)), glyph('+'), sym('x')));
+    expect(typed.caret).toEqual(rw([], 2));
+    // the open fence answers the same way (a paren is a row glyph, either side)
+    expect(typedAt(doc, END, { t: 'groupOpen' })).toEqual({
+      root: expr(frac(num(1), num(2)), glyph('('), pow(expr(), num(2)), glyph('+'), sym('x')),
+      caret: rw([], 2),
+    });
+  });
+
   it('lets an operand replace the base, expelling the old content in front of the power', () => {
     const typed = typedAt(doc, END, letter('y'));
     expect(typed.root).toEqual(expr(frac(num(1), num(2)), pow(sym('y'), num(2)), glyph('+'), sym('x')));
     expect(typed.caret).toEqual(tk([1, 'base'], 1));
+  });
+});
+
+describe("the base's START is the ROW's boundary, on both keys", () => {
+  // The owner's bug: `1+|x^2` + BS did NOTHING (a silent dead key), and `(` typed
+  // there left the caret on that same dead pixel (`1+(x^2`, the paren unremovable
+  // by Backspace). The station IS the row boundary in front of the POWER
+  // (`bounds`), which typing and Del already read; BS went into the base's
+  // one-cell row instead and came back with nothing.
+  const flush = expr(num(1), glyph('+'), pow(expr(sym('x')), expr(num(2))));
+  const START: Caret = tk([2, 'base', 0], 0);
+
+  it('Backspace deletes the glyph left of the power — the seam rule, not a dive into the base', () => {
+    const station = stations({ v: 2, root: flush }).stationOf(START);
+    expect(station?.bounds).toEqual({ path: [], index: 2 });
+    const decided = decideBackspace({ v: 2, root: flush }, START);
+    expect(decided.kind).not.toBe('noop');
+    expect(applied(flush, START, decided.ops)).toEqual(expr(num(1), pow(expr(sym('x')), expr(num(2)))));
+    // both spellings of the base delete the same glyph and keep their own base
+    // shape — the one-cell row is not a row, so nothing inside it moves
+    const slot = expr(num(1), glyph('+'), pow(sym('x'), num(2)));
+    const slotStart: Caret = tk([2, 'base'], 0);
+    const slotDecided = decideBackspace({ v: 2, root: slot }, slotStart);
+    expect(slotDecided.kind).toBe(decided.kind);
+    expect(applied(slot, slotStart, slotDecided.ops)).toEqual(expr(num(1), pow(sym('x'), num(2))));
+    // at the ROW start nothing stands left: the seam's own no-op, with zero ops
+    const leading = expr(pow(expr(sym('x')), expr(num(2))), glyph('+'), num(1));
+    const rowStart = decideBackspace({ v: 2, root: leading }, tk([0, 'base', 0], 0));
+    expect(rowStart.kind).toBe('noop');
+    expect(rowStart.ops).toEqual([]);
+  });
+
+  it('the reported `1+(x^2` sequence unwinds: the paren, then the `+`', () => {
+    // Typed, in order: `1`, `+`, `x`, `^`, `2`, three lefts to the base start,
+    // then `(` — the paren is a ROW cell (the base keeps its content) ...
+    const opened = typedAt(flush, START, { t: 'groupOpen' });
+    expect(opened.root).toEqual(expr(num(1), glyph('+'), glyph('('), pow(expr(sym('x')), expr(num(2)))));
+    expect(opened.caret).toEqual(rw([], 3));
+    // ... and BS takes the paren, then the `+` — never a dead pixel again
+    const first = applied(opened.root, opened.caret, decideBackspace({ v: 2, root: opened.root }, opened.caret).ops);
+    expect(first).toEqual(flush);
+    const backAtStart: Caret = tk([2, 'base', 0], 0);
+    const second = applied(first, backAtStart, decideBackspace({ v: 2, root: first }, backAtStart).ops);
+    expect(second).toEqual(expr(num(1), pow(expr(sym('x')), expr(num(2)))));
   });
 });
 

@@ -403,10 +403,14 @@ function sealedCellExit(env: Envelope, spot: Spot & { readonly kind: 'tok' }): C
  *     content is EXPELLED into the enclosing row in front of the power:
  *     `5+5|²` + `a` → `5+5·a²` (a is the only base), `xy|²` + `.` →
  *     `xy·0.|²` (the seam sits at the juxtaposition, and `0.²` is a legal base);
- *   - an OPERATOR or `space` is the ROW's key, in front of the power, and it
- *     leaves the base BROKEN — an empty row, which paints the seam in the base
- *     slot and is that slot's ONE place: `x|²` + `+` → `x+⟨seam⟩²`, then `y` at
- *     the seam → `x+y²`.
+ *   - a GLYPH (`+`, `−`, `*`, `(`, `)`) or `space` is the ROW's key, in front
+ *     of the power, and it leaves the base BROKEN — an empty row, which paints
+ *     the seam in the base slot and is that slot's ONE place: `x|²` + `+` →
+ *     `x+⟨seam⟩²`, then `y` at the seam → `x+y²`; `x|²` + `)` → `x)⟨seam⟩²`.
+ *     A paren goes where an operator goes because a base takes no second cell:
+ *     before this rule it escaped to the row gap BEHIND the power (a bare
+ *     token base) or spliced into the base row itself (a structure base), both
+ *     of them places the caret was not.
  *  Null for every other sealed slot (a subscript's labels keep the cell exit)
  *  and for a power that is not a row cell (nothing to expel into — the callers
  *  answer that themselves: the base-END station no-ops, the token path falls
@@ -414,6 +418,19 @@ function sealedCellExit(env: Envelope, spot: Spot & { readonly kind: 'tok' }): C
 function sealedBaseKey(ctx: Ctx, spot: Spot & { readonly kind: 'tok' }, token: TypedToken): EditingState | null {
   const sealed = sealedBaseOf(ctx.env, spot);
   return sealed === null ? null : sealedBaseReplace(ctx, sealed.powPath, token);
+}
+
+/** The flat GLYPH cell a typed token contributes to a row — an operator, or a
+ *  paren. `null` for the space (the key that only breaks the base), undefined
+ *  for every token that is not a row glyph (operands, structure keys). */
+function rowGlyphOf(token: TypedToken): ExprGlyph | null | undefined {
+  switch (token.t) {
+    case 'operator': return OP_GLYPH[token.fn];
+    case 'groupOpen': return '(';
+    case 'groupClose': return ')';
+    case 'space': return null;
+    default: return undefined;
+  }
 }
 
 /** The replacement itself, shared by the base token and the base's own END
@@ -428,7 +445,7 @@ function sealedBaseReplace(ctx: Ctx, powPath: Path, token: TypedToken): EditingS
   const base = (pow as { readonly base: NodeJson | null }).base;
   const operand: NodeJson | null =
     token.t === 'leaf' ? token.node : token.t === 'dot' ? ({ type: 'num', value: 0, dot: true } as NodeJson) : null;
-  const glyph = token.t === 'operator' ? OP_GLYPH[token.fn] : token.t === 'space' ? null : undefined;
+  const glyph = rowGlyphOf(token);
   if (operand === null && glyph === undefined) return null;
   const cells = rowArgs(row);
   const expelled: (NodeJson | null)[] = base === null ? [] : base.type === 'expr' ? [...rowArgs(base)] : [base];

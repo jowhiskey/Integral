@@ -182,6 +182,10 @@ interface BsCtx {
   readonly functions: ReadonlySet<string>;
 }
 
+/** The row boundary a station IS, when its token edge spells it (the
+ *  inventory's `bounds`, one shape for typing, Delete and Backspace). */
+type ParsedBounds = { readonly path: Path; readonly index: number };
+
 const noopDecision = (caret: Caret): BackspaceDecision => ({ kind: 'noop', ops: [], caret });
 
 // ——— positions / refs / freed spots ———
@@ -1074,22 +1078,11 @@ function stationLeftOf(env: Envelope, caret: Caret, ctx: BsCtx): BackspaceDecisi
       // glyph zone — the glyph rule fires.
       return assignGlyphDelete(env, ref.path, ctx.functions);
     }
-    if (parent.type === 'pow' && ref.slot === 'base') {
-      // The base token's offset-0 edge (this function is only reached at a
-      // content start) is the pixel twin of the pow cell's left seam — BS
-      // there fires the row seam's rule (the binding glyph / gap), not a
-      // noop. Guards: bare-token base, cell-ref pow only.
-      const base = slotValue(parent, 'base');
-      const powRef = refOfPath(ref.path);
-      if (base !== null && isTokenNode(base) && powRef.at === 'cell') {
-        return rowSeam(env, powRef.path, powRef.index, caret, ctx);
-      }
-    }
   }
   return noopDecision(caret); // rejection pattern (region start)
 }
 
-function tokenStation(env: Envelope, caret: Extract<Caret, { kind: 'token' }>, ctx: BsCtx): BackspaceDecision {
+function tokenStation(env: Envelope, caret: Extract<Caret, { kind: 'token' }>, ctx: BsCtx, bounds?: ParsedBounds): BackspaceDecision {
   const node = nodeAt(env, caret.path) as NodeJson;
   if (node.type === 'sub') {
     if (caret.label === undefined) return noopDecision(caret);
@@ -1109,6 +1102,15 @@ function tokenStation(env: Envelope, caret: Extract<Caret, { kind: 'token' }>, c
     const to: Caret = { kind: 'token', path: caret.path, index: caret.index - 1 };
     return charDrop(env, node, caret.path, caret.index - 1, to, ctx);
   }
+  // A token START that IS a row boundary belongs to the ROW — the same reading
+  // typing and forward Delete take from `bounds`. A flush structure's content
+  // start (a bare power's base, the shape the `^` key mints) is the boundary in
+  // front of the POWER, so BS is that seam's own rule (`5+|x²` + BS → `5|x²`,
+  // the glyph left of the power); it used to dive into the base's one-cell row
+  // and come back a silent dead key. At the row start the seam's own no-op
+  // stands. A label's start keeps its own path (the sub rules above), and an
+  // illegal split's right face claims no boundary at all, so its nibble stands.
+  if (caret.label === undefined && bounds !== undefined) return rowSeam(env, bounds.path, bounds.index, caret, ctx);
   return stationLeftOf(env, caret, ctx);
 }
 
@@ -1307,7 +1309,7 @@ export function decideBackspace(env: Envelope, caret: Caret, opts: BackspaceOpts
   const key = seat.caret;
   switch (seat.spot.kind) {
     case 'tok':
-      return tokenStation(env, key as Extract<Caret, { kind: 'token' }>, ctx);
+      return tokenStation(env, key as Extract<Caret, { kind: 'token' }>, ctx, seat.bounds);
     case 'seam':
       return rowStationEntry(env, key as Extract<Caret, { kind: 'row' }>, ctx);
     case 'after':
