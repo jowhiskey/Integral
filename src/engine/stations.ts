@@ -363,9 +363,8 @@ const isFlankable = (node: NodeJson): boolean =>
 /** True iff the node is a bare function head — an unclosed call carrying an
  *  EMPTY argument row (`close:false`, no □). Its drawn extent exceeds its
  *  content (there is none), so it owns no interior place: it is crossed like
- *  a glyph, the row gaps on either side being the stations. Exported because
- *  the shape is a rule other readers name. */
-export const isBareHead = (node: NodeJson): boolean =>
+ *  a glyph, the row gaps on either side being the stations. */
+const isBareHead = (node: NodeJson): boolean =>
   node.type === 'fn' && !containerClosed(node) && rowArgs(node).length === 0;
 
 /** True iff the row's content starts at the row's own left edge: its first
@@ -547,7 +546,7 @@ export function activeSlots(node: NodeJson): SlotName[] {
  *  fence glyph). */
 function edgePlace(env: Envelope, node: NodeJson, path: Path, side: FlankSide): Place | null {
   // The DOCUMENT's own right border is a place even where the root's content
-  // edge IS that pixel (R5): a trailing script must not wall the caret in — a
+  // edge IS that pixel: a trailing script must not wall the caret in — a
   // lone `x²` would otherwise have no station to its right at all, and the walk
   // would dead-end at the exponent's end. Inside a row the same pixel belongs to
   // the row's gap, and a cell's own edge keeps the twin rule; the left border
@@ -926,7 +925,7 @@ class Builder {
           : null;
       // The document region ENDS at its border stations: Home/End reach the
       // frame, not the last content edge (a border flank is where the walk's
-      // right end rests, R5).
+      // right end rests).
       this.endsAt.set(pathKey([]), {
         ...ends,
         first: left ?? ends.first ?? only,
@@ -1067,7 +1066,7 @@ class Builder {
     // the content — a call's fences, a fraction's bar edge. The one-cell ROW a
     // key mints around the same content has both of its flanks (its junctions
     // are the cell's own edges), so the bare slot spelling must expose them too:
-    // R4's base-end stop between a fraction base and the exponent is this rule
+    // The base-end stop between a fraction base and the exponent is this rule
     // on the power's base, and the same station is what makes a call's `)`
     // reachable inside a numerator. `enclosureSide` keeps the power's base left
     // out of it (the sealed base owns no place of its own).
@@ -1208,7 +1207,7 @@ class Builder {
    *  content, diving through wrappers and never resting ON a structure — a
    *  power's exponent end, a fraction's denominator end. A slot that is not
    *  ACTIVE owns no station either: a plain square root's index is no
-   *  geography (R2), so ↑ inside it climbs to the container's continuation
+   *  geography, so ↑ inside it climbs to the container's continuation
    *  instead of standing on a phantom □ that is not there. */
   private arrival(owner: NodeJson, path: Path, slot: SlotName): number | null {
     if (!activeSlots(owner).includes(slot)) return null;
@@ -1352,7 +1351,7 @@ function resolvePlaces(env: Envelope, caret: Caret): readonly Place[] {
         // A SIDE is the cell's own face at that boundary: the structure's own
         // drawn edge first (beside a red seam it is the face that types into
         // the structure's side; between the base and the exponent it is the
-        // base-end station, R4), the boundary's owner when that edge is not a
+        // base-end station), the boundary's owner when that edge is not a
         // station of its own (one spot, one station).
         const own = edgePlace(env, node, caret.path, caret.side);
         const faces = wideFaces(env, ref.path, index);

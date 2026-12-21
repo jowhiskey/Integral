@@ -297,7 +297,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
     return gap;
   };
 
-  /** The open-edge ownership marker of an OPEN call (T5), appended directly
+  /** The open-edge ownership marker of an OPEN call, appended directly
    *  after its `(`. Where the call is a ROW CELL that pixel IS the row's
    *  after-call station, so the marker is that station's click target — the
    *  same slot the row's suppressed duplicate pair marker would have taken.
@@ -419,7 +419,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         registerFence(open, path, 'open');
         mrow.appendChild(open);
         // close = false: the call stands open and paints its own open-edge
-        // ownership marker at that edge (T5), directly after the `(`.
+        // ownership marker at that edge, directly after the `(`.
         if (isOpenCall(fn)) mrow.appendChild(openEdgeMarker(path));
         // An empty argument BEYOND the first renders BARE — no placeholder
         // (the trailing comma carries the state, the caret anchors at it
@@ -493,7 +493,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         const msub = el('msub');
         // An EMPTY label carries the standing □ affordance — the base exactly
         // like the power's base slot, the script like the exponent
-        // (OA-sub-placeholder; parity with the AST renderer).
+        // (parity with the AST renderer).
         const base = el('mi');
         base.textContent = sub.base === '' ? EMPTY_SLOT_TEXT : sub.base;
         const script = el('mi');

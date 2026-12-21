@@ -1019,8 +1019,8 @@ const legalTypedSym = (state: EditingState, name: string): boolean =>
 /** The paren-conversion of a known-function symbol head into the atomic fn
  *  (caret in the first □ argument); structural: its own undo unit. Content
  *  right of the caret: the head arrives BARE — an EMPTY argument row, no □ —
- *  with the caret at its single seam, the row's gap after the head (T5, the
- *  same shape the expr path mints for an authored head). */
+ *  with the caret at its single seam, the row's gap after the head (the same
+ *  shape the expr path mints for an authored head). */
 function convertHead(ctx: Ctx, node: NodeJson, path: Path, ref: Ref): EditingState {
   const bareAt = ref.at === 'cell' && contentRightOf(ctx.env, ref) ? ref : null;
   return place(
@@ -1058,7 +1058,7 @@ function nonExprOpen(ctx: Ctx, station: TypingStation): EditingState {
 function fenceCall(ctx: Ctx, rowPath: Path, headIndex: number, fenceIndex: number): EditingState {
   const cells = rowArgs(nodeAt(ctx.env, rowPath) as NodeJson);
   const head = cells[headIndex] as NodeJson & { name: string };
-  // An unclosed call holds NO arguments of its own (T5: the fence is what makes
+  // An unclosed call holds NO arguments of its own (the fence is what makes
   // an argument, and `fromJSON` refuses the combination), so the span IS the
   // argument list — split on its top-level comma glyphs, one argument each.
   const args = spanArgs(cells.slice(headIndex + 1, fenceIndex)).map(exprWrap);
@@ -1069,7 +1069,7 @@ function fenceCall(ctx: Ctx, rowPath: Path, headIndex: number, fenceIndex: numbe
 }
 
 /** Close the call at `fnPath` on ONE □ argument — the single closer for every
- *  call that is not a row cell of an expr: `sin()` is no state T5 admits (the
+ *  call that is not a row cell of an expr: `sin()` is no legal state (the
  *  projection gate would call it evaluable while the evaluator throws), so an
  *  empty args row closes on the placeholder, never on nothing. Two closers
  *  disagreeing about this is exactly how `sin()` appeared, so there is one.
@@ -1112,7 +1112,7 @@ function closeFence(ctx: Ctx): EditingState | null {
   // A bare head standing as a direct cell of the caret's own args row is the
   // innermost open fence there, and its single station is that row's gap after
   // it — the one the caret occupies. A `)` typed on it closes the call on an
-  // EMPTY first argument, the arguments right of it staying outside (T5: the
+  // EMPTY first argument, the arguments right of it staying outside (the
   // fence point is the caret; an args row holds no glyph to pair with).
   const authored = closeAuthoredHead(ctx);
   if (authored !== null) return authored;
@@ -1177,14 +1177,14 @@ function flatSeamAt(ctx: Ctx): { readonly exprPath: Path; readonly seam: number 
 
 /** The `)` typed on an authored head's single station: a `close:false` head
  *  sitting as a direct cell of the caret's own args row — the shape the `(`
- *  press mints outside expr rows (T10). Arguments right of the head stay
+ *  press mints outside expr rows. Arguments right of the head stay
  *  siblings of the call it closes; the caret does not move, since it already
  *  stands directly after the completed call. Null when no bare head stands
  *  left of the caret in its own row. */
 function closeAuthoredHead(ctx: Ctx): EditingState | null {
   // The boundary the caret is on, whatever spells it: a bare head owns no
   // station of its own, so its single seam is the boundary in front of the next
-  // cell as often as not (T5).
+  // cell as often as not.
   const bounds = ctx.bounds;
   if (bounds === null) return null;
   const owner = nodeAt(ctx.env, bounds.path);
@@ -1196,7 +1196,7 @@ function closeAuthoredHead(ctx: Ctx): EditingState | null {
   return closeCallAt(ctx, [...bounds.path, bounds.index - 1]);
 }
 
-/** Re-fence a call that is ALREADY closed at the caret (T5): the argument
+/** Re-fence a call that is ALREADY closed at the caret: the argument
  *  becomes the cells between the head and the caret, the tail spills out as
  *  the call's following cells, and the old close becomes a dangling `)` glyph
  *  after it — never a second close, never a glyph cell inside the argument,
@@ -1891,7 +1891,7 @@ export function callFoldAt(
 }
 
 /**
- * ADOPT (T5): a bare head with an unmatched `)` glyph in the same expr row is
+ * ADOPT: a bare head with an unmatched `)` glyph in the same expr row is
  *  NOT a stable state — the call takes that `)` as its close fence in the same
  *  keypress, fencing what stands between them (`sin(<seam>1+2)` IS `sin(1+2)`).
  *  Every producer of the shape obeys it: the `(` press with content right, the
@@ -1966,8 +1966,8 @@ function spanArgs(cells: readonly (NodeJson | null)[]): (NodeJson | null)[][] {
 
 /** The caret after a fold that turns cell `i` of the row at `path` into a call:
  *  the row's gap directly after it. A closed call lands after its close fence;
- *  a bare head has no interior station, so its single seam IS that same gap
- *  (T5) — one landing serves both shapes. */
+ *  a bare head has no interior station, so its single seam IS that same gap —
+ *  one landing serves both shapes. */
 export const foldedCaret = (path: Path, i: number): Caret => ({ kind: 'row', path, index: i + 1 });
 
 /** The flat cells an fn argument contributes when a fenced span continues it
@@ -1979,7 +1979,7 @@ const argCells = (arg: NodeJson | null): (NodeJson | null)[] =>
  *  every argument back to flat cells, a `,` glyph between them — exactly the
  *  span a `)` typed later fences again (the inverse of `spanArgs`). An unclosed
  *  call holds NO content of its own (`close:false` with an EMPTY args row, the
- *  one shape an open head has (T5)), so the content it fenced lands as
+ *  one shape an open head has), so the content it fenced lands as
  *  siblings: heredity never decides a call's argument span, the parens do. */
 export const unfencedCells = (call: NodeJson): (NodeJson | null)[] => {
   const cells: (NodeJson | null)[] = [];
@@ -2004,7 +2004,7 @@ function foldCallAfter(ctx: Ctx, ref: Ref, grown: string): EditingState | null {
   const fold = callFoldAt(cells, ref.index, (name) => fns.has(name));
   if (fold === null) return null;
   // A closed call lands directly after it; an open head has no interior station
-  // at all, so that same gap is its single seam (T5) — one landing serves both.
+  // at all, so that same gap is its single seam — one landing serves both.
   return replaceExprCells(ctx, ref.path, fold.cells, foldedCaret(ref.path, ref.index), { structural: true });
 }
 
@@ -2167,7 +2167,7 @@ function exprT5Convert(ctx: Ctx, exprPath: Path, station: TypingStation): Editin
   const fnCell = fnJson(tokenText(head), close ? [null] : [], close);
   const placed = [...cells.slice(0, headIndex), fnCell, ...cells.slice(headIndex + 1)];
   // A `)` already standing right of the layer is adopted in the SAME keypress
-  // (T5 adopt) — `sin(` typed before `1+2)` IS `sin(1+2)`, never a bare head
+  // adopt fold — `sin(` typed before `1+2)` IS `sin(1+2)`, never a bare head
   // left stranded beside a dangling glyph.
   const adopt = adoptFoldAt(placed);
   const to: Caret = adopt !== null
@@ -2714,7 +2714,7 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
     }
   }
   // A STRUCTURE base has no name to edit: its own right flank — the full-height
-  // station between the base and the exponent (R4) — is the base's END, so a key
+  // station between the base and the exponent — is the base's END, so a key
   // there obeys the same sealed rules. An operand becomes the base and expels
   // the old content; anything else is the row's key and leaves the base BROKEN,
   // the caret on the seam's left side: `(x/y)|²` + `+` → `(x/y)+⟨seam⟩²`, then

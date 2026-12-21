@@ -90,8 +90,8 @@ export interface MoveCaretOp {
   readonly to: Caret;
 }
 
-/** Relative caret movement in a direction, resolved through the nav-profile
- *  registry. No target (document edge, empty formula, direction into
+/** Relative caret movement in a direction, resolved through the station
+ *  inventory. No target (document edge, empty formula, direction into
  *  nothing) is a defined no-op: the state is returned unchanged. Pure caret
  *  movement never enters the undo log. */
 export interface MoveOp {
@@ -297,7 +297,7 @@ export function applyOps(state: EditingState, ops: readonly Op[], opts: ApplyOpt
 
 const NAV_DIRS: readonly NavDir[] = ['left', 'right', 'up', 'down'];
 
-/** Relative movement: resolved against the nav profiles; the tree is never
+/** Relative movement: resolved against the station inventory; the tree is never
  *  touched, the log is never appended. Unresolvable/uninteresting targets
  *  are no-ops — the exact state object comes back. */
 function applyMove(state: EditingState, op: MoveOp): EditingState {

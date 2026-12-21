@@ -297,7 +297,7 @@ function parseNode(value: unknown, path: string, allowedUnits: ReadonlySet<strin
       const args = parseArgs(node.args, `${path}.args`, allowedUnits, inExpr);
       // A `close:false` call is an OPEN call: its movable fence is absent, and so
       // is every argument that fence could hold — the fence IS what makes an
-      // argument (T5), and no engine path leaves content inside an unclosed
+      // argument, and no engine path leaves content inside an unclosed
       // call. The combination is therefore no state at all, and the boundary
       // refuses it rather than carrying a shape nothing can repair.
       if (!close && args.length > 0) {

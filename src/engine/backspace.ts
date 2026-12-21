@@ -268,7 +268,7 @@ function d5Gate(
   readonly target: Path;
 } {
   const targetNode = nodeAt(env, target);
-  // A standard powered unit is ONE atomic quantity (N10). Its exponent owns no
+  // A standard powered unit is ONE atomic quantity. Its exponent owns no
   // place, so there is no interior to step into: arming a highlight would ask
   // the user to confirm a structure the formula already reads as one glyph.
   // One press, one death — `mm²` goes, whole, immediately.
@@ -628,11 +628,11 @@ function unfence(env: Envelope, path: Path, node: NodeJson): { ops: readonly Op[
     const cells = rowArgs(owner);
     const unfenced = [...cells.slice(0, ref.index), open, ...spilled, ...cells.slice(ref.index + 1)];
     // A `)` still standing in the row closes the head again in the SAME keypress
-    // (T5 adopt): the unfence must not leave a bare head beside a dangling glyph.
+    // adopt fold: the unfence must not leave a bare head beside a dangling glyph.
     const adopt = adoptFoldAt(unfenced);
     const rebuilt = { type: 'expr', cells: adopt?.cells ?? unfenced } as NodeJson;
     // The adopted call takes the same landing as any other adopt: the argument
-    // start (T5), never the freed span's end.
+    // start, never the freed span's end.
     const to: Caret = adopt !== null
       ? argEdgeCaret(ref.path, adopt.head, adopt.args, 0, 'start')
       : { kind: 'row', path: ref.path, index: ref.index + 1 + spilled.length };
@@ -644,7 +644,7 @@ function unfence(env: Envelope, path: Path, node: NodeJson): { ops: readonly Op[
   const at = pathOfRef(ref);
   const rebuilt = spilled.length === 0 ? open : ({ type: 'expr', cells: [open, ...spilled] } as NodeJson);
   // A bare head's single station is the gap after it in its own row — or its
-  // right flank where no row holds it (T5). Never the void station inside the
+  // right flank where no row holds it. Never the void station inside the
   // empty args row: standing there is what lets a later `)` mint `sin()`.
   const to: Caret =
     spilled.length === 0
@@ -1182,8 +1182,8 @@ function nodeStation(env: Envelope, caret: Extract<Caret, { kind: 'node' }>, ctx
       return tail(env, caret.path, caret, ctx);
     case 'glyph': {
       // A side-less node caret on a glyph cell IS the seam in FRONT of it: the
-      // glyph's drawn edge paints on that seam (OA-glyph-stations — the twin
-      // OA-visual-trumps forbids), and a click or a seeded state may still
+      // glyph's drawn edge paints on that seam (the twin rule forbids a second
+      // carrier at the same pixel), and a click or a seeded state may still
       // carry the caret there. BS takes the seam's rules, never the glyph under
       // the caret: the cell left of the seam, which for a fenceless 2D
       // structure means the D5 highlight — the same key at the same pixel.

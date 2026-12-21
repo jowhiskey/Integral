@@ -120,15 +120,6 @@ export function wipeSideways(env: Envelope, from: Caret, to: Caret, mem: Vertica
   return next;
 }
 
-/** The region the caret sits in: the deepest slot-entry on the caret's path
- *  whose parent has a vertical edge from that slot. Slot carets address their
- *  region directly; row/node/token carets scan their path from the end.
- *  Null for the empty-formula caret and for positions outside any vertically
- *  aligned region (row seams, the root itself). */
-export function regionOf(env: Envelope, caret: Caret): MemoryRegion | null {
-  return verticalRegions(env, caret)[0] ?? null;
-}
-
 /**
  * A vertical DESCENT whose target region has no own remembered position
  * follows the chain into remembered NESTED positions — you can only walk

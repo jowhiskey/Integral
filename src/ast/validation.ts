@@ -113,12 +113,6 @@ export function exprSeamIndicesJson(cells: readonly unknown[]): number[] {
   return Array.isArray(cells) ? tokenSeams(exprUnitTokensJson(cells)) : [];
 }
 
-/** True iff the raw expr cells pass the pairwise gate (no illegal seam) —
- *  the raw-JSON mirror of nodes.ts exprGatePasses. */
-export function exprGatePassesJson(cells: readonly unknown[]): boolean {
-  return exprSeamIndicesJson(cells).length === 0;
-}
-
 /** Top-level operand-unit scan of a raw expr cells array: returns the unit
  *  count and whether the whole expr is one paren span (fully
  *  paren-wrapped). */

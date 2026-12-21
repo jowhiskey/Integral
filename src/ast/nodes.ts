@@ -300,7 +300,7 @@ export class FunctionNode extends MathNode {
     // one □); an argument BEYOND the first renders BARE when empty (the
     // trailing comma carries the state). close = false: the movable closing
     // fence is absent — the row stands open, and the call paints its own
-    // open-edge ownership marker at the open edge (T5).
+    // open-edge ownership marker at the open edge.
     const args = this.args
       .map((a, i) => (a === null && i > 0 ? '' : this.childMathml(a)))
       .join('<mo>,</mo>');
@@ -447,7 +447,7 @@ export class SubscriptNode extends MathNode {
   protected mathmlContent(): string {
     // Label mode: both parts are strings. An EMPTY label carries the standing
     // □ affordance, the base exactly like a power's base slot and the script
-    // like its exponent (OA-sub-placeholder; the editor renderer mirrors this).
+    // like its exponent (the editor renderer mirrors this).
     return `<msub><mi>${this.base === '' ? '□' : escapeMathml(this.base)}</mi><mi>${this.sub === '' ? '□' : escapeMathml(this.sub)}</mi></msub>`;
   }
 }
@@ -823,7 +823,7 @@ function gapPaintOf(left: ExprOperandKind, right: ExprOperandKind, rightCell: Ma
 
 /** The gaps an expr row MARKS, as rendered: every no-glyph adjacency, minus
  *  the one an OPEN call owns — that call paints its own open-edge ownership
- *  marker at the same pixel (T5), so the row must not paint a second carrier
+ *  marker at the same pixel, so the row must not paint a second carrier
  *  there. The gate decides the carrier each remaining gap gets: the product dot
  *  at a licensed juxtaposition, the value-unit space at a quantity's number,
  *  the wide red seam marker at a rejected pair.

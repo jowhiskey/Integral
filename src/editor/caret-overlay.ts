@@ -193,8 +193,7 @@ function pairLegal(l: NodeJson, r: NodeJson): boolean {
  *
  *  A sub's labels are stations of their own on their own line — each label
  *  anchors in its own element, base on the base line and script one line
- *  down — so neither label end is a pair seam's edge twin
- *  (OA-sub-label-stations). */
+ *  down — so neither label end is a pair seam's edge twin. */
 function pairSeamGap(env: Envelope, caret: Caret): { readonly rowPath: Path; readonly i: number } | null {
   if (caret.kind === 'token') {
     const ref = refOfPath(caret.path);

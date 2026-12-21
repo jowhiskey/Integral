@@ -189,11 +189,6 @@ function subLabelHit(rendered: RenderedMath, target: Element, clientX: number): 
   return null;
 }
 
-/** The click fraction within a function's whole `name(` head block (the name
- *  <mi> ∪ the open-paren <mo>): `sin(` is ONE block split in the MIDDLE for
- *  click handling: left half → `|sin(` (before the head), right half →
- *  `sin(|` (right after the open paren). Null when `path` is not an fn
- *  (groups keep per-glyph halves). */
 /** Which outer edge zone a hit fraction falls in (null = the middle zone). */
 function edgeSide(fraction: number): 'left' | 'right' | null {
   if (fraction >= 1 - EDGE_ZONE) return 'right';
