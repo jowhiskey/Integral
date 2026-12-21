@@ -1282,23 +1282,26 @@ function commaKey(ctx: Ctx): EditingState {
 function nonExprStructureKey(ctx: Ctx, station: TypingStation, kind: 'divide' | 'pow'): EditingState {
   const mk = (a: NodeJson | null, b: NodeJson | null): NodeJson => structJsonOf(kind, a, b);
   const { left: leftSlot, right: rightSlot, entry: entrySlot } = STRUCT_SLOTS[kind];
-  /** The caret the built structure leaves: the grabbed content's own start when
-   *  it owns a place (a token's offset 0), else the container's first place — the
-   *  pending operand this very key made. Asked of the tree the key PRODUCES,
-   *  never hand-built: an atomic neighbour (a bare unit label, a glyph) has no
-   *  row to stand in, so `f(|mm)` + `^` used to throw `caret normalization
-   *  failed` out of the engine with the caret naming a place that was not there. */
+  /** The caret the built structure leaves: the □ this key itself minted — the
+   *  slot the grab left EMPTY — never a slot the grab filled, because typing has
+   *  to continue into the slot that waits. Only when the grab filled BOTH slots
+   *  (a token split) is the right side's own start the landing. Asked of the tree
+   *  the key PRODUCES, never hand-built: an atomic neighbour (a bare unit label,
+   *  a glyph) has no row to stand in, so `f(|mm)` + `^` used to throw `caret
+   *  normalization failed` with the caret naming a place that was not there —
+   *  and once the grabbed side is spelled as a row (which the contract now
+   *  stores), preferring it would silently put the caret in front of the content
+   *  the key just moved. */
   const seat = (structPath: Path, node: NodeJson, slots: readonly SlotName[]): Caret => {
+    const empty = slots.find((slot) => slotValue(node, slot) === null);
+    if (empty !== undefined) return { kind: 'slot', path: structPath, slot: empty };
     const inv = stations({ v: 2, root: node });
     for (const slot of slots) {
       const at = inv.firstAt([slot]);
       if (at === null || at.caret.kind === 'empty') continue;
       return { ...at.caret, path: [...structPath, ...at.caret.path] } as Caret;
     }
-    // Nothing owned: the □ the key itself minted is the landing (the slot the
-    // grab left empty), never a slot the grab filled.
-    const empty = slots.find((slot) => slotValue(node, slot) === null) ?? slots[0];
-    return { kind: 'slot', path: structPath, slot: empty };
+    return { kind: 'slot', path: structPath, slot: slots[0] };
   };
   switch (station.kind) {
     case 'void':

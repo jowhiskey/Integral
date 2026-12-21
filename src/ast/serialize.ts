@@ -309,23 +309,23 @@ function parseNode(value: unknown, path: string, allowedUnits: ReadonlySet<strin
     }
     case 'frac':
       return new FractionNode(
-        parseNode(node.num, `${path}.num`, allowedUnits, inExpr),
-        parseNode(node.den, `${path}.den`, allowedUnits, inExpr),
+        parseSlot(node.num, `${path}.num`, allowedUnits, inExpr),
+        parseSlot(node.den, `${path}.den`, allowedUnits, inExpr),
       );
     case 'pow':
       return new PowerNode(
-        parseNode(node.base, `${path}.base`, allowedUnits, inExpr),
-        parseNode(node.exp, `${path}.exp`, allowedUnits, inExpr),
+        parseSlot(node.base, `${path}.base`, allowedUnits, inExpr),
+        parseSlot(node.exp, `${path}.exp`, allowedUnits, inExpr),
       );
     case 'root': {
       const mroot = optBoolean(node.mroot, `${path}.mroot`, false);
-      const index = parseNode(node.index, `${path}.index`, allowedUnits, inExpr);
+      const index = parseSlot(node.index, `${path}.index`, allowedUnits, inExpr);
       if (mroot && index !== null) {
         throw new ValidationError(
           `fromJSON: ${path}.mroot marks an EMPTY index slot — it cannot combine with a filled index (drop mroot)`,
         );
       }
-      return new RootNode(parseNode(node.radicand, `${path}.radicand`, allowedUnits, inExpr), index, mroot);
+      return new RootNode(parseSlot(node.radicand, `${path}.radicand`, allowedUnits, inExpr), index, mroot);
     }
     case 'sub': {
       const base = optString(node.base, `${path}.base`);
@@ -356,10 +356,34 @@ function parseNode(value: unknown, path: string, allowedUnits: ReadonlySet<strin
       // (missing = null, the empty-slot rule). Identifier validity is NOT
       // validated — assignment-ness lives in isEvaluable.
       return new AssignNode(
-        parseNode(node.lhs, `${path}.lhs`, allowedUnits, inExpr),
-        parseNode(node.rhs, `${path}.rhs`, allowedUnits, inExpr),
+        parseSlot(node.lhs, `${path}.lhs`, allowedUnits, inExpr),
+        parseSlot(node.rhs, `${path}.rhs`, allowedUnits, inExpr),
       );
   }
+}
+
+/**
+ * Parse a SLOT's content — the single operand a structure slot, an assignment
+ * slot or a call argument holds.
+ *
+ * An ATOMIC operand — a unit label, a cell with no interior place of its own —
+ * is stored as the one-cell row the keys mint (`expr([unit])`, what a structure
+ * key's grab and `exprWrap` write). Both spellings stay legal input, but they
+ * were not the same DOCUMENT: measured, a slot holding an atomic label exposed
+ * fewer stations bare than as a row (`x^mm` 3 against `x^[mm]` 5), because an
+ * atomic cell owns nothing inside and the row's own two junctions were the only
+ * stations around it. Storing the row makes the station set a property of the
+ * formula instead of a property of who wrote the JSON.
+ *
+ * Every other operand is stored as written: a token spells its own edges, so the
+ * row's junctions land on places the bare spelling has anyway (measured equal:
+ * `x^2` 7 against `x^[2]` 7, a nested numerator 10 against 10, a call argument
+ * 6 against 6), and wrapping the whole contract would churn every stored
+ * document for no behaviour.
+ */
+function parseSlot(value: unknown, path: string, allowedUnits: ReadonlySet<string>, inExpr = false): MathNode | null {
+  const node = parseNode(value, path, allowedUnits, inExpr);
+  return node === null || node.type !== 'unit' ? node : new ExprNode([node]);
 }
 
 /**
@@ -416,7 +440,7 @@ function parseArgs(value: unknown, path: string, allowedUnits: ReadonlySet<strin
   if (!Array.isArray(value)) {
     throw new ValidationError(`fromJSON: ${path} must be an array`);
   }
-  return value.map((arg, i) => parseNode(arg, `${path}[${i}]`, allowedUnits, inExpr));
+  return value.map((arg, i) => parseSlot(arg, `${path}[${i}]`, allowedUnits, inExpr));
 }
 
 function requireNumber(value: unknown, path: string): number {

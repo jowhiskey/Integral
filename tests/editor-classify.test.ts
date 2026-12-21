@@ -119,7 +119,9 @@ describe('buildClassifier + buildMathML: glyph classes (attributes only)', () =>
     // Any other exponent is an ordinary power: the label paints, the msup does not.
     for (const exp of [{ type: 'num', value: 4 }, { type: 'sym', name: 'x' }]) {
       expect(cls(pow(mm, exp), [])).toBeNull();
-      expect(cls(pow(mm, exp), ['base'])).toBe(UNIT_CLASS);
+      // A unit in a slot is stored as the canonical one-cell row (N11), so the
+      // element that paints the class is the label INSIDE the row's mrow.
+      expect(cls(pow(mm, exp), ['base', 0])).toBe(UNIT_CLASS);
       expect(cls(pow(mm, exp), ['exp'])).not.toBe(UNIT_CLASS);
     }
   });

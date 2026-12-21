@@ -184,14 +184,14 @@ describe('toMathML: incomplete trees render, never throw (display, not evaluatio
         M`<math><mfrac><mi>□</mi><mrow><mn>50</mn>${GAP}<mi mathvariant="normal">mm</mi></mrow></mfrac></math>`,
       ],
       [
-        'unit label in a pow exponent slot (bare label, no □)',
+        'unit label in a pow exponent slot (stored as the canonical one-cell row, no □)',
         env({ type: 'pow', base: sym('x'), exp: { type: 'unit', unit: 'mm' } }),
-        M`<math><msup><mi>x</mi><mi mathvariant="normal">mm</mi></msup></math>`,
+        M`<math><msup><mi>x</mi><mrow><mi mathvariant="normal">mm</mi></mrow></msup></math>`,
       ],
       [
-        'empty-string unit in a fraction numerator',
+        'empty-string unit in a fraction numerator (canonical row)',
         env({ type: 'frac', num: { type: 'unit', unit: '' }, den: sym('y') }),
-        M`<math><mfrac><mi mathvariant="normal"></mi><mi>y</mi></mfrac></math>`,
+        M`<math><mfrac><mrow><mi mathvariant="normal"></mi></mrow><mi>y</mi></mfrac></math>`,
       ],
       [
         'quantity row in a square root (msqrt slot)',

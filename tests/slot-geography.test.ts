@@ -27,6 +27,7 @@ import { asg, env, expr, fn, frac, glyph, nd, num, pow, root, sym, tk, unit } fr
 import { toJSON, type Envelope, type NodeJson } from '../src/ast/index.js';
 import {
   applyOp,
+  envelopeOf,
   initSession,
   resolveMove,
   stations,
@@ -105,16 +106,28 @@ describe('a slot whose content owns no place', () => {
     expect(seatOf(powered)).toBe('j:#1');
   });
 
-  it('ends a power on its base when the exponent is a unit label', () => {
-    // The mirror: `x^mm`. The atomic exponent owns no place, so the power's
-    // content ends on the base and its exit is the base's (crossed like a glyph).
-    const doc = env(pow(sym('x'), unit(null, 'mm')));
+  it('stores an atomic exponent as the canonical row, so its two places are the exponent’s own', () => {
+    // `x^mm` used to depend on who wrote the JSON: bare showed 3 stations and
+    // ended the power's content on the base, the one-cell row (the engine's own
+    // spelling — what `^` mints) showed 5, with the exponent's start and end as
+    // real places. The contract now stores the row (N11), so the walk is
+    // `base end → exp start → exp end → the power's flank`, one step each,
+    // whatever the document was written as.
+    const doc = envelopeOf(initSession(env(pow(sym('x'), unit(null, 'mm')))));
     const inv = stations(doc);
-    expect(inv.stations).toHaveLength(3);
+    expect(inv.stations).toHaveLength(5);
     expect(inv.firstAt([])?.caret).toEqual(tk(['base'], 0));
     const baseEnd = at(initSession(doc), tk(['base'], 1));
-    expect(step(baseEnd, 'right')).toEqual({ kind: 'node', path: [], side: 'right' });
-    expect(step(at(baseEnd, { kind: 'node', path: [], side: 'right' }), 'left')).toEqual(tk(['base'], 1));
+    expect(step(baseEnd, 'right')).toEqual({ kind: 'row', path: ['exp'], index: 0 });
+    const expStart = at(baseEnd, { kind: 'row', path: ['exp'], index: 0 });
+    expect(step(expStart, 'right')).toEqual({ kind: 'row', path: ['exp'], index: 1 });
+    const expEnd = at(expStart, { kind: 'row', path: ['exp'], index: 1 });
+    expect(step(expEnd, 'right')).toEqual({ kind: 'node', path: [], side: 'right' });
+    expect(step(at(expEnd, { kind: 'node', path: [], side: 'right' }), 'left')).toEqual({
+      kind: 'row',
+      path: ['exp'],
+      index: 1,
+    });
   });
 
   it('crosses a container that owns no place inside at all', () => {
@@ -137,9 +150,13 @@ describe('a slot whose content owns no place', () => {
     // spelling does not have. The landing is the empty base the key just made.
     const seeded = initSession(env(fn('f', unit(null, 'mm'))));
     const seam = at(seeded, { kind: 'row', path: [], index: 0 });
+    const row = (u: string): { type: 'expr'; cells: { type: 'unit'; unit: string }[] } => ({
+      type: 'expr',
+      cells: [{ type: 'unit', unit: u }],
+    });
     for (const [t, tree, caret] of [
-      ['pow', { type: 'pow', base: null, exp: { type: 'unit', unit: 'mm' } }, { kind: 'slot', path: [0], slot: 'base' }],
-      ['divide', { type: 'frac', num: null, den: { type: 'unit', unit: 'mm' } }, { kind: 'slot', path: [0], slot: 'num' }],
+      ['pow', { type: 'pow', base: null, exp: row('mm') }, { kind: 'slot', path: [0], slot: 'base' }],
+      ['divide', { type: 'frac', num: null, den: row('mm') }, { kind: 'slot', path: [0], slot: 'num' }],
     ] as const) {
       const out = typeToken(seam, { t } as never);
       expect(toJSON(out.root!)).toEqual({ v: 2, root: { type: 'fn', name: 'f', args: [tree] } });
