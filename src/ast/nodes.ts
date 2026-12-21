@@ -112,16 +112,38 @@ const SEAM_MARKER =
   '<mspace class="integral-seam" width="0.5em" height="0.75em" depth="0.2em" style="background:#c62828"/>';
 
 /**
- * The legal-gap carrier: rendered between two cells whose pairing the gate
- * ALLOWS (`5a`, `50 mm`, `(a+b)x`). It paints nothing — a legal adjacency is
- * not an error state — but it must still be a real BOX: it carries the height
- * of a digit (`0.65em`, no depth) so a pointer lands on the gap itself instead
- * of falling through to the row's coarse fraction, and matching a digit's own
- * box keeps a `5a` row's height/depth exactly as they were. No background, no
- * error paint. Styling-level only — never stored; byte-parallel with the
- * editor DOM builder's classed mspace.
+ * The legal-gap carrier: rendered at the ONE legal adjacency that is not a
+ * product — the SI value-unit bond (`50 mm`, `50x² mm`). It paints nothing (a
+ * quantity is not an error state) but it must still be a real BOX: it carries
+ * the height of a digit (`0.65em`, no depth) so a pointer lands on the gap
+ * itself instead of falling through to the row's coarse fraction, and matching
+ * a digit's own box keeps a `50 mm` row's height/depth exactly as they were.
+ * Styling-level only — never stored; byte-parallel with the editor DOM
+ * builder's classed mspace.
  */
 const GAP_MARKER = '<mspace class="integral-gap" width="0.1667em" height="0.65em"/>';
+
+/**
+ * The product dot: rendered at every LEGAL implicit multiplication (`5x`,
+ * `5(x+1)`, `(a+b)(c+d)`, `x√2`, `½ x`). ISO 80000-2 makes the multiplication
+ * sign omissible — juxtaposition is an ABBREVIATION of the sign, not a
+ * different operation — and the dot is that sign, painted: it is what tells
+ * `x·y` from one name and it is why a licensed pair needs no red. Purely
+ * visual, never stored (the row has no cell for it), so the caret may paint
+ * over it. U+22C5 DOT OPERATOR is a binary operator in the MathML Core
+ * dictionary, which supplies its own spacing — no inline style needed, and a
+ * host that styles nothing still renders a proper half-high dot.
+ * Byte-parallel with the editor DOM builder's classed mo.
+ */
+const DOT_MARKER = '<mo class="integral-dot">\u22C5</mo>';
+
+/** The carrier of each gap paint — the string renderer's one lookup, so a
+ *  painted boundary can only ever be one of these three. */
+const GAP_MARKERS: Readonly<Record<ExprGapPaint, string>> = {
+  dot: DOT_MARKER,
+  space: GAP_MARKER,
+  seam: SEAM_MARKER,
+};
 
 /** XML-escape text content — sym/fn names and unit strings are host-provided. */
 const escapeMathml = (text: string): string =>
@@ -187,6 +209,10 @@ export abstract class MathNode {
    */
   protected slotMathml(child: MathNode | null): string {
     if (child === null) return EMPTY_SLOT;
+    // A BROKEN slot (an empty row where content had to leave) is a pending
+    // operand, not a gap: it paints the seam where its content belongs. The □
+    // stays the mark of a slot still WAITING for its first key.
+    if (isEmptyExprRow(child)) return SEAM_MARKER;
     const fragment = child.mathmlContent();
     return isSingleMathmlElement(fragment) ? fragment : `<mrow>${fragment}</mrow>`;
   }
@@ -274,7 +300,7 @@ export class FunctionNode extends MathNode {
     // one □); an argument BEYOND the first renders BARE when empty (the
     // trailing comma carries the state). close = false: the movable closing
     // fence is absent — the row stands open, and the call paints its own
-    // open-edge ownership marker at the open edge (T5).
+    // open-edge ownership marker at the open edge.
     const args = this.args
       .map((a, i) => (a === null && i > 0 ? '' : this.childMathml(a)))
       .join('<mo>,</mo>');
@@ -289,6 +315,25 @@ export class FunctionNode extends MathNode {
  *  the enclosing row must not paint a second one at the same pixel. */
 export function isOpenCall(node: MathNode): boolean {
   return node.type === 'fn' && (node as FunctionNode).close === false;
+}
+
+/** True iff an expr row holds NO cells — the BROKEN spelling of a slot whose
+ *  content had to leave (a power's base whose content was expelled into the
+ *  row). A slot holding one is a PENDING OPERAND: it paints the seam where its
+ *  content belongs, never the □ (a □ is a slot waiting for a key; a broken base
+ *  is a slot whose content is standing beside it), it is ONE place, and
+ *  evaluation refuses it (`expr has no cells`). Takes the class or the JSON
+ *  node, because the engine reads shapes as JSON and must ask the same
+ *  question — this is the one reading of "broken". */
+export function isEmptyExprRow(node: MathNode | NodeJson | null): boolean {
+  return node !== null && node.type === 'expr' && (node as ExprNode).cells.length === 0;
+}
+
+/** True iff this cell is a power whose BASE is broken — the structure that
+ *  paints its own seam at its leading edge, so the enclosing row must not paint
+ *  a second carrier at that pixel (one carrier per pixel, like an open call). */
+function hasBrokenBase(cell: MathNode): boolean {
+  return cell.type === 'pow' && isEmptyExprRow((cell as PowerNode).base);
 }
 
 export class FractionNode extends MathNode {
@@ -402,7 +447,7 @@ export class SubscriptNode extends MathNode {
   protected mathmlContent(): string {
     // Label mode: both parts are strings. An EMPTY label carries the standing
     // □ affordance, the base exactly like a power's base slot and the script
-    // like its exponent (OA-sub-placeholder; the editor renderer mirrors this).
+    // like its exponent (the editor renderer mirrors this).
     return `<msub><mi>${this.base === '' ? '□' : escapeMathml(this.base)}</mi><mi>${this.sub === '' ? '□' : escapeMathml(this.sub)}</mi></msub>`;
   }
 }
@@ -561,19 +606,53 @@ export class GlyphNode extends MathNode {
 /** The operand-unit kinds of the pairwise seam gate: num; sym (sym + sub —
  *  both project to one flat symbol); unit (a value/label quantity token, which
  *  never juxtaposes from the left — `10 kohm 100 nF` is a wide red seam);
- *  structure (frac/pow/root/fn and any other non-leaf cell); span (a paren
- *  span, atomic). */
+ *  structure (frac/pow/root/fn and any other non-leaf cell, read by the factor
+ *  it BEGINS with); span (a paren span, atomic).
+ *
+ *  `num` therefore means "this factor is numeral-LED", not "this cell is a
+ *  num": a power on a numeral base (`5²`, `0.²`) and a fraction on a numeral
+ *  numerator (`½`) read as `num`, because the hardened convention refuses a
+ *  numeral-led factor on the RIGHT of any juxtaposition — a numeral is a
+ *  coefficient and goes in FRONT, and `a½` reads as a mixed number. Reading a
+ *  power by its BASE is why `a·x²` stays licensed while `a·5²` does not; and it
+ *  is why a power never reads as `sym`: `x²(a+b)` and `50x² mm` are products
+ *  and a quantity, not a call and not a seam. */
 export type ExprOperandKind = 'num' | 'sym' | 'unit' | 'structure' | 'span';
 
-/** The pairwise seam rule over operand units — what math allows, nothing more.
- *  NO pair takes a number on its right: `(a+b)2` and `½2` are not products. A
- *  UNIT on the left never juxtaposes either (a quantity does not multiply what
- *  follows it). A symbol on the left only precedes a structure or a paren span
- *  (`x√2`, `a(b+c)`) — never another symbol (`xy` cannot be told from one name),
- *  a number, or a unit (`x mm`). Every other pair is legal. Fences never seam. */
+/** True when the factor this slot/chain BEGINS with is a numeral. Follows the
+ *  one chain that can start a rendered factor — a power's base, a fraction's
+ *  numerator, a slot expr's first cell — so it costs one loop and no stack. */
+function numeralLed(cell: unknown): boolean {
+  let cur = cell;
+  while (cur !== null && typeof cur === 'object') {
+    const node = cur as { readonly type: string; readonly base?: unknown; readonly num?: unknown; readonly cells?: readonly unknown[] };
+    if (node.type === 'num') return true;
+    if (node.type === 'pow') cur = node.base ?? null;
+    else if (node.type === 'frac') cur = node.num ?? null;
+    else if (node.type === 'expr') cur = node.cells !== undefined && node.cells.length > 0 ? node.cells[0] : null;
+    else return false;
+  }
+  return false;
+}
+
+/** The pairwise seam rule over operand units — the hardened convention on
+ *  juxtaposition, nothing more. Juxtaposition abbreviates the multiplication
+ *  sign, so a pair is refused only where the missing sign is genuinely
+ *  ambiguous or where the reading would be WRONG:
+ *   - a NUMBER (or numeral-led factor) on the right: `x5`, `(a+b)2`, `5·5²`,
+ *     `a·½` — a numeral is a coefficient and goes in front, and a numeral after
+ *     a numeral is the mixed-number reading (addition, not a product);
+ *   - a SYMBOL immediately before a paren span: `a(b+c)` is a product or a
+ *     function application and nothing on screen says which;
+ *   - a UNIT on the left: `10 kohm 100 nF` is not a product, and the SI space
+ *     binds a value to its unit (`mm 5` is not `mm·5`);
+ *   - a SYMBOL before a unit label: `x mm` is either x millimetres or x·mm.
+ *  Every other pair is a licensed product — including `x·y`, which the painted
+ *  dot tells apart from one name `xy`. Fences never seam. */
 export function exprSeamLegal(left: ExprOperandKind, right: ExprOperandKind): boolean {
-  if (left === 'unit' || right === 'num') return false;
-  return left !== 'sym' || right === 'structure' || right === 'span';
+  if (right === 'num') return false;
+  if (left === 'unit') return false;
+  return left !== 'sym' || (right !== 'span' && right !== 'unit');
 }
 
 export function exprOperandKindOf(cell: { readonly type: string }): ExprOperandKind | null {
@@ -588,7 +667,7 @@ export function exprOperandKindOf(cell: { readonly type: string }): ExprOperandK
     case 'glyph':
       return null;
     default:
-      return 'structure';
+      return numeralLed(cell) ? 'num' : 'structure';
   }
 }
 
@@ -699,23 +778,61 @@ export function exprSeamIndicesOf(cells: readonly MathNode[]): number[] {
   return tokenSeams(exprCellTokens(cells));
 }
 
-/** One gap a row PAINTS: the boundary index (the right cell's) and whether the
- *  gate allows the juxtaposition there. */
+/** How a row paints the gap before a cell — the three painterly outcomes of the
+ *  pairwise gate:
+ *  - `dot`: a LEGAL product. Juxtaposition abbreviates the multiplication sign,
+ *    so the sign is painted: `5·x`. Purely visual, never stored.
+ *  - `space`: the ONE legal adjacency that is not a product — the SI value-unit
+ *    bond. A space, never a dot: `50 mm` is one quantity, not 50 times mm.
+ *  - `seam`: a REJECTED pair, or a broken structure. The wide red marker: a
+ *    required sign (or a structure) is missing here. */
+export type ExprGapPaint = 'dot' | 'space' | 'seam';
+
+/** One gap a row PAINTS: the boundary index (the right cell's) and the carrier
+ *  that boundary gets. */
 export interface ExprGap {
   readonly index: number;
-  readonly legal: boolean;
+  readonly paint: ExprGapPaint;
+}
+
+/** The single operand a slot-like value holds: the value itself, or the one cell
+ *  of a one-cell row (the spelling the keys mint for a structure's slot). */
+const soleOperand = (node: MathNode | null): MathNode | null => {
+  if (node === null) return null;
+  if (node.type !== 'expr') return node;
+  const cells = (node as ExprNode).cells;
+  return cells.length === 1 ? cells[0] : null;
+};
+
+/** True for an atomic UNIT EXPRESSION: a label, or a power over a label —
+ *  `mm`, `mm²`, `mm⁴`, `mm^x`. A unit is not a factor in a product, so the
+ *  value-unit bond applies to it whatever the exponent is (`5 mm²` is one
+ *  quantity, not 5 times an area), and the vocabulary's standard ²/³ squares
+ *  are only the special case whose exponent is sealed. */
+const isUnitExpression = (cell: MathNode): boolean =>
+  cell.type === 'unit' || (cell.type === 'pow' && soleOperand((cell as PowerNode).base)?.type === 'unit');
+
+/** The carrier of one no-glyph adjacency: the gate's verdict, minus the
+ *  quantity bond (a UNIT EXPRESSION on the right is always the value-unit
+ *  space, whatever the value is, and only ever legal when the gate says so).
+ *  A unit never takes the product dot: `5 mm²`, not `5 · mm²`. */
+function gapPaintOf(left: ExprOperandKind, right: ExprOperandKind, rightCell: MathNode): ExprGapPaint {
+  if (!exprSeamLegal(left, right)) return 'seam';
+  return isUnitExpression(rightCell) ? 'space' : 'dot';
 }
 
 /** The gaps an expr row MARKS, as rendered: every no-glyph adjacency, minus
  *  the one an OPEN call owns — that call paints its own open-edge ownership
- *  marker at the same pixel (T5), so the row must not paint a second carrier
- *  there. The gate decides the carrier each remaining gap gets: the thin legal
- *  carrier at an allowed pair, the wide red seam marker at a rejected one.
+ *  marker at the same pixel, so the row must not paint a second carrier
+ *  there. The gate decides the carrier each remaining gap gets: the product dot
+ *  at a licensed juxtaposition, the value-unit space at a quantity's number,
+ *  the wide red seam marker at a rejected pair.
  *  Marking only: legality for evaluation keeps reading exprSeamIndicesOf. */
 export function exprRenderedGaps(cells: readonly MathNode[]): ExprGap[] {
   return tokenPairs(exprCellTokens(cells))
     .filter((pair) => !isOpenCall(cells[pair.index - 1]))
-    .map((pair) => ({ index: pair.index, legal: exprSeamLegal(pair.left, pair.right) }));
+    .filter((pair) => !hasBrokenBase(cells[pair.index]))
+    .map((pair) => ({ index: pair.index, paint: gapPaintOf(pair.left, pair.right, cells[pair.index]) }));
 }
 
 /**
@@ -781,8 +898,21 @@ export class ExprNode extends MathNode {
     if (!exprGatePasses(this.cells)) {
       throw incomplete('expr has an illegal operand juxtaposition (seam)');
     }
+    // An adjacency the gate allows is implicit MULTIPLICATION, and the fold
+    // spells the sign out: space-joined, mathjs reads `a (_i0)` and `a ( b )`
+    // as a FUNCTION CALL (a SymbolNode followed by a paren span is an
+    // application, not a product), so `a·5²` would fold to `a(5^2)`. The gate
+    // has already accepted every pair spelled here, so the explicit `*` is the
+    // same product the row means — and no cell can stringify to a `/`, so no
+    // division precedence can shift.
     const structureCells: MathNode[] = [];
-    const text = this.cells.map((cell) => exprCellString(cell, structureCells)).join(' ');
+    const products = new Set(tokenPairs(exprCellTokens(this.cells)).map((pair) => pair.index));
+    const parts: string[] = [];
+    this.cells.forEach((cell, i) => {
+      if (products.has(i)) parts.push('*');
+      parts.push(exprCellString(cell, structureCells));
+    });
+    const text = parts.join(' ');
     let parsed: MathJsNode;
     try {
       parsed = mathParse(text);
@@ -803,14 +933,14 @@ export class ExprNode extends MathNode {
   }
   protected mathmlContent(): string {
     // A no-glyph adjacency renders its carrier (rendered from the gate at
-    // exprRenderedGaps): the thin unpainted gap when the pair is legal, the
-    // wide red seam marker when it is not — byte-parallel with the editor DOM
-    // builder's classed mspace.
-    const gaps = new Map(exprRenderedGaps(this.cells).map((gap) => [gap.index, gap.legal]));
+    // exprRenderedGaps): the product dot at a licensed juxtaposition, the
+    // unpainted space at a quantity's value-unit bond, the wide red seam marker
+    // at a rejected pair — byte-parallel with the editor DOM builder's elements.
+    const gaps = new Map(exprRenderedGaps(this.cells).map((gap) => [gap.index, gap.paint]));
     const parts: string[] = [];
     this.cells.forEach((cell, i) => {
-      const legal = gaps.get(i);
-      if (legal !== undefined) parts.push(legal ? GAP_MARKER : SEAM_MARKER);
+      const paint = gaps.get(i);
+      if (paint !== undefined) parts.push(GAP_MARKERS[paint]);
       parts.push(this.childMathml(cell));
     });
     return `<mrow>${parts.join('')}</mrow>`;

@@ -1,0 +1,190 @@
+{
+  "name": "a call — a second argument",
+  "keys": [
+    "m",
+    "a",
+    "x",
+    "(",
+    "x",
+    ",",
+    "5"
+  ],
+  "states": [
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "sym",
+            "name": "m"
+          }
+        ]
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          0
+        ],
+        "index": 1
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "sym",
+            "name": "ma"
+          }
+        ]
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          0
+        ],
+        "index": 2
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "sym",
+            "name": "max"
+          }
+        ]
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          0
+        ],
+        "index": 3
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "fn",
+            "name": "max",
+            "args": [
+              null
+            ]
+          }
+        ]
+      },
+      "caret": {
+        "kind": "row",
+        "path": [
+          0
+        ],
+        "index": 0
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "fn",
+            "name": "max",
+            "args": [
+              {
+                "type": "expr",
+                "cells": [
+                  {
+                    "type": "sym",
+                    "name": "x"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          0,
+          0,
+          0
+        ],
+        "index": 1
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "fn",
+            "name": "max",
+            "args": [
+              {
+                "type": "expr",
+                "cells": [
+                  {
+                    "type": "sym",
+                    "name": "x"
+                  }
+                ]
+              },
+              null
+            ]
+          }
+        ]
+      },
+      "caret": {
+        "kind": "row",
+        "path": [
+          0
+        ],
+        "index": 1
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "fn",
+            "name": "max",
+            "args": [
+              {
+                "type": "expr",
+                "cells": [
+                  {
+                    "type": "sym",
+                    "name": "x"
+                  }
+                ]
+              },
+              {
+                "type": "expr",
+                "cells": [
+                  {
+                    "type": "num",
+                    "value": 5
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          0,
+          1,
+          0
+        ],
+        "index": 1
+      }
+    }
+  ]
+}

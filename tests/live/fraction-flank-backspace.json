@@ -1,0 +1,352 @@
+{
+  "name": "the fraction flank — the owner’s backspace report",
+  "keys": [
+    "1",
+    "+",
+    "4",
+    "/",
+    "5",
+    "ArrowLeft",
+    "ArrowLeft",
+    "Backspace",
+    "Backspace",
+    "Backspace"
+  ],
+  "states": [
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "num",
+            "value": 1
+          }
+        ]
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          0
+        ],
+        "index": 1
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "num",
+            "value": 1
+          },
+          {
+            "type": "glyph",
+            "glyph": "+"
+          }
+        ]
+      },
+      "caret": {
+        "kind": "row",
+        "path": [],
+        "index": 2
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "num",
+            "value": 1
+          },
+          {
+            "type": "glyph",
+            "glyph": "+"
+          },
+          {
+            "type": "num",
+            "value": 4
+          }
+        ]
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          2
+        ],
+        "index": 1
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "num",
+            "value": 1
+          },
+          {
+            "type": "glyph",
+            "glyph": "+"
+          },
+          {
+            "type": "frac",
+            "num": {
+              "type": "expr",
+              "cells": [
+                {
+                  "type": "num",
+                  "value": 4
+                }
+              ]
+            },
+            "den": null
+          }
+        ]
+      },
+      "caret": {
+        "kind": "slot",
+        "path": [
+          2
+        ],
+        "slot": "den"
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "num",
+            "value": 1
+          },
+          {
+            "type": "glyph",
+            "glyph": "+"
+          },
+          {
+            "type": "frac",
+            "num": {
+              "type": "expr",
+              "cells": [
+                {
+                  "type": "num",
+                  "value": 4
+                }
+              ]
+            },
+            "den": {
+              "type": "expr",
+              "cells": [
+                {
+                  "type": "num",
+                  "value": 5
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          2,
+          "den",
+          0
+        ],
+        "index": 1
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "num",
+            "value": 1
+          },
+          {
+            "type": "glyph",
+            "glyph": "+"
+          },
+          {
+            "type": "frac",
+            "num": {
+              "type": "expr",
+              "cells": [
+                {
+                  "type": "num",
+                  "value": 4
+                }
+              ]
+            },
+            "den": {
+              "type": "expr",
+              "cells": [
+                {
+                  "type": "num",
+                  "value": 5
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          2,
+          "den",
+          0
+        ],
+        "index": 0
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "num",
+            "value": 1
+          },
+          {
+            "type": "glyph",
+            "glyph": "+"
+          },
+          {
+            "type": "frac",
+            "num": {
+              "type": "expr",
+              "cells": [
+                {
+                  "type": "num",
+                  "value": 4
+                }
+              ]
+            },
+            "den": {
+              "type": "expr",
+              "cells": [
+                {
+                  "type": "num",
+                  "value": 5
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "caret": {
+        "kind": "node",
+        "path": [
+          2
+        ],
+        "side": "left"
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "num",
+            "value": 1
+          },
+          {
+            "type": "frac",
+            "num": {
+              "type": "expr",
+              "cells": [
+                {
+                  "type": "num",
+                  "value": 4
+                }
+              ]
+            },
+            "den": {
+              "type": "expr",
+              "cells": [
+                {
+                  "type": "num",
+                  "value": 5
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "caret": {
+        "kind": "row",
+        "path": [],
+        "index": 1
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "frac",
+            "num": {
+              "type": "expr",
+              "cells": [
+                {
+                  "type": "num",
+                  "value": 4
+                }
+              ]
+            },
+            "den": {
+              "type": "expr",
+              "cells": [
+                {
+                  "type": "num",
+                  "value": 5
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "caret": {
+        "kind": "row",
+        "path": [],
+        "index": 0
+      }
+    },
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "frac",
+            "num": {
+              "type": "expr",
+              "cells": [
+                {
+                  "type": "num",
+                  "value": 4
+                }
+              ]
+            },
+            "den": {
+              "type": "expr",
+              "cells": [
+                {
+                  "type": "num",
+                  "value": 5
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "caret": {
+        "kind": "row",
+        "path": [],
+        "index": 0
+      }
+    }
+  ]
+}

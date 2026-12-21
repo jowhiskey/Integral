@@ -1,0 +1,320 @@
+{
+  "name": "the assign rhs — leaving the denominator",
+  "keys": [
+    "x",
+    "=",
+    "1",
+    "/",
+    "2",
+    "ArrowLeft",
+    "ArrowLeft",
+    "ArrowLeft"
+  ],
+  "states": [
+    {
+      "root": {
+        "type": "expr",
+        "cells": [
+          {
+            "type": "sym",
+            "name": "x"
+          }
+        ]
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          0
+        ],
+        "index": 1
+      }
+    },
+    {
+      "root": {
+        "type": "assign",
+        "lhs": {
+          "type": "expr",
+          "cells": [
+            {
+              "type": "sym",
+              "name": "x"
+            }
+          ]
+        },
+        "rhs": null
+      },
+      "caret": {
+        "kind": "slot",
+        "path": [],
+        "slot": "rhs"
+      }
+    },
+    {
+      "root": {
+        "type": "assign",
+        "lhs": {
+          "type": "expr",
+          "cells": [
+            {
+              "type": "sym",
+              "name": "x"
+            }
+          ]
+        },
+        "rhs": {
+          "type": "expr",
+          "cells": [
+            {
+              "type": "num",
+              "value": 1
+            }
+          ]
+        }
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          "rhs",
+          0
+        ],
+        "index": 1
+      }
+    },
+    {
+      "root": {
+        "type": "assign",
+        "lhs": {
+          "type": "expr",
+          "cells": [
+            {
+              "type": "sym",
+              "name": "x"
+            }
+          ]
+        },
+        "rhs": {
+          "type": "expr",
+          "cells": [
+            {
+              "type": "frac",
+              "num": {
+                "type": "expr",
+                "cells": [
+                  {
+                    "type": "num",
+                    "value": 1
+                  }
+                ]
+              },
+              "den": null
+            }
+          ]
+        }
+      },
+      "caret": {
+        "kind": "slot",
+        "path": [
+          "rhs",
+          0
+        ],
+        "slot": "den"
+      }
+    },
+    {
+      "root": {
+        "type": "assign",
+        "lhs": {
+          "type": "expr",
+          "cells": [
+            {
+              "type": "sym",
+              "name": "x"
+            }
+          ]
+        },
+        "rhs": {
+          "type": "expr",
+          "cells": [
+            {
+              "type": "frac",
+              "num": {
+                "type": "expr",
+                "cells": [
+                  {
+                    "type": "num",
+                    "value": 1
+                  }
+                ]
+              },
+              "den": {
+                "type": "expr",
+                "cells": [
+                  {
+                    "type": "num",
+                    "value": 2
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          "rhs",
+          0,
+          "den",
+          0
+        ],
+        "index": 1
+      }
+    },
+    {
+      "root": {
+        "type": "assign",
+        "lhs": {
+          "type": "expr",
+          "cells": [
+            {
+              "type": "sym",
+              "name": "x"
+            }
+          ]
+        },
+        "rhs": {
+          "type": "expr",
+          "cells": [
+            {
+              "type": "frac",
+              "num": {
+                "type": "expr",
+                "cells": [
+                  {
+                    "type": "num",
+                    "value": 1
+                  }
+                ]
+              },
+              "den": {
+                "type": "expr",
+                "cells": [
+                  {
+                    "type": "num",
+                    "value": 2
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          "rhs",
+          0,
+          "den",
+          0
+        ],
+        "index": 0
+      }
+    },
+    {
+      "root": {
+        "type": "assign",
+        "lhs": {
+          "type": "expr",
+          "cells": [
+            {
+              "type": "sym",
+              "name": "x"
+            }
+          ]
+        },
+        "rhs": {
+          "type": "expr",
+          "cells": [
+            {
+              "type": "frac",
+              "num": {
+                "type": "expr",
+                "cells": [
+                  {
+                    "type": "num",
+                    "value": 1
+                  }
+                ]
+              },
+              "den": {
+                "type": "expr",
+                "cells": [
+                  {
+                    "type": "num",
+                    "value": 2
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "caret": {
+        "kind": "node",
+        "path": [
+          "rhs",
+          0
+        ],
+        "side": "left"
+      }
+    },
+    {
+      "root": {
+        "type": "assign",
+        "lhs": {
+          "type": "expr",
+          "cells": [
+            {
+              "type": "sym",
+              "name": "x"
+            }
+          ]
+        },
+        "rhs": {
+          "type": "expr",
+          "cells": [
+            {
+              "type": "frac",
+              "num": {
+                "type": "expr",
+                "cells": [
+                  {
+                    "type": "num",
+                    "value": 1
+                  }
+                ]
+              },
+              "den": {
+                "type": "expr",
+                "cells": [
+                  {
+                    "type": "num",
+                    "value": 2
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "caret": {
+        "kind": "token",
+        "path": [
+          "lhs",
+          0
+        ],
+        "index": 1
+      }
+    }
+  ]
+}

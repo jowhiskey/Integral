@@ -5,11 +5,15 @@
 // JSON." A path is a list of steps from the root — a numeric step indexes an
 // args row (fn args, or an expr's cells), a string step names a fixed-arity
 // slot by its JSON field name. Everything here works on the JSON envelope
-// (NodeJson), not on node class instances: the reducer transforms envelopes
-// and validates here, so no second tree-walking implementation ever
+// (NodeJson), not on node class instances: the reducer transforms envelopes and
+// this module is the one tree walk over them, so no second implementation ever
 // duplicates fromJSON's parse.
+//
+// Where the caret may STAND is not answered here: the station inventory owns the
+// places (`stations(env).stationOf`) and `caretResolvesIn` is its answer.
 
 import { numText, type Envelope, type NodeJson } from '../ast/json.js';
+import { isEmptyExprRow } from '../ast/nodes.js';
 
 /** Fixed-arity child slots by their JSON field name. */
 export type SlotName = 'num' | 'den' | 'base' | 'exp' | 'radicand' | 'index' | 'lhs' | 'rhs';
@@ -44,9 +48,10 @@ const SLOTS: Readonly<Record<NodeJson['type'], readonly SlotName[]>> = {
  * The caret, as engine-owned data:
  * - `empty`   — the whole formula is empty (root null); the one defined
  *               empty-formula caret state.
- * - `node`    — on the node at `path` (leaf or container, `[]` = root). For a
- *               num/sym leaf it reads as the token's right edge (the station
- *               a token's continued typing continues from).
+ * - `node`    — on the node at `path` (leaf or container, `[]` = root). A
+ *               side-less node caret on a num/sym reads as the token's START
+ *               (its cell's left face); the token's own offsets are the `token`
+ *               kind.
  *               Additive `side`: `side: 'left'` = the station directly
  *               against the structure's left edge (the glyph zone between
  *               the preceding separator and the structure), `side: 'right'`
@@ -171,7 +176,10 @@ export function pathOfRef(ref: Ref): Path {
 
 type JsonRecord = Record<string, unknown> & { type: NodeJson['type'] };
 
-/** The fixed slots a node type owns, in declaration order. */
+/** The fixed slots a node type owns. The ORDER here is the declaration order of
+ *  the JSON fields and nothing more: the traversal order (what the caret walks,
+ *  what pends first) is the inventory's slot layout, one table in
+ *  `stations.ts`. */
 export function slotsOf(node: NodeJson): readonly SlotName[] {
   return SLOTS[node.type];
 }
@@ -179,6 +187,14 @@ export function slotsOf(node: NodeJson): readonly SlotName[] {
 /** True iff `node` owns the given slot. */
 export function hasSlot(node: NodeJson, slot: SlotName): boolean {
   return slotsOf(node).includes(slot);
+}
+
+/** True iff the slot holds the BROKEN spelling — an empty row. A broken slot
+ *  is a PENDING OPERAND: its content left, it is ONE place (the slot itself),
+ *  and evaluation refuses it. The void spelling (null) is the other half of the
+ *  same place: it paints a □ and fills the same way. */
+export function slotIsBroken(node: NodeJson, slot: SlotName): boolean {
+  return node.type === 'pow' && slot === 'base' && isEmptyExprRow(slotValue(node, slot));
 }
 
 /** Slot content: undefined and null are the same empty slot (the spec's
@@ -231,59 +247,25 @@ export function nodeAt(env: Envelope, path: Path): NodeJson | null {
   return current;
 }
 
-/** True iff the caret resolves to a real position in this tree (or the
- *  defined empty-formula state when the tree is empty). `empty` is valid iff
- *  the root is null; no other caret kind is valid then. */
-export function caretResolvesIn(env: Envelope, caret: Caret): boolean {
-  switch (caret.kind) {
-    case 'empty':
-      return env.root === null;
-    case 'node': {
-      const node = nodeAt(env, caret.path);
-      if (node === null) return false;
-      // The additive border side: guarded to whole containers — fn (fenced)
-      // + frac/pow/root (fenceless 2D) + `sub` (a mid-row subscript's edges
-      // are flank stations; a lone sub never PRODUCES one, so a lone root
-      // keeps its border behavior). Tokens and rows are addressed in-token /
-      // by their own seams.
-      if (caret.side !== undefined) {
-        const t = node.type;
-        return t === 'fn' || t === 'frac' || t === 'pow' || t === 'root' || t === 'sub';
-      }
-      return true;
-    }
-    case 'slot': {
-      const parent = nodeAt(env, caret.path);
-      return parent !== null && hasSlot(parent, caret.slot) && slotValue(parent, caret.slot) === null;
-    }
-    case 'row': {
-      const parent = nodeAt(env, caret.path);
-      if (parent === null || !isRowNode(parent)) return false;
-      // A bare head owns no interior station (T5): its single station is the
-      // parent row's gap AFTER the head, so its own empty args row is no caret
-      // target at all. Parking there is what let a single keystroke splice
-      // content into an open call — refused here, never silently repaired.
-      if (parent.type === 'fn' && (parent as { close?: boolean }).close === false && rowArgs(parent).length === 0) {
-        return false;
-      }
-      const args = rowArgs(parent);
-      return caret.index >= 0 && caret.index <= args.length;
-    }
-    case 'token': {
-      const node = nodeAt(env, caret.path);
-      if (node === null) return false;
-      if (node.type === 'sub') {
-        // Sub labels are addressed one at a time: the `label` field is
-        // required here and forbidden everywhere else.
-        if (caret.label !== 'base' && caret.label !== 'sub') return false;
-        const len = subLabelText(node, caret.label).length;
-        return Number.isInteger(caret.index) && caret.index >= 0 && caret.index <= len;
-      }
-      if (caret.label !== undefined) return false;
-      if (!isTokenNode(node)) return false;
-      return Number.isInteger(caret.index) && caret.index >= 0 && caret.index <= tokenText(node).length;
-    }
-  }
+/** The ONE cell of a row that is a power's BARE base spelled as a one-cell
+ *  row — `base: expr([cell])`, the shape the `^` key mints — as opposed to the
+ *  bare spelling `base: cell`. The two are ONE place: a base holds one operand
+ *  and takes no second cell, so such a row is TRANSPARENT — it owns no place
+ *  of its own, the inventory builds through it to the cell, and its boundaries
+ *  are the power's (the enclosing row's boundary in front of the POWER, and no
+ *  boundary behind it). Null for every other row. Live here, not in the
+ *  inventory: the typing surface asks the same question, and one reading is
+ *  what keeps the two from disagreeing about which spelling it is. */
+export function soloBaseRowOf(env: Envelope, rowPath: Path): NodeJson | null {
+  const row = nodeAt(env, rowPath);
+  if (row === null || row.type !== 'expr') return null;
+  const args = rowArgs(row);
+  if (args.length !== 1) return null;
+  const cell = args[0];
+  if (cell === null || cell === undefined) return null;
+  const owner = refOfPath(rowPath);
+  if (owner.at !== 'slot' || owner.slot !== 'base') return null;
+  return nodeAt(env, owner.path)?.type === 'pow' ? cell : null;
 }
 
 // ——— Splice adjustment ———

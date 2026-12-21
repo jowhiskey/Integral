@@ -18,9 +18,9 @@ import type { MathNode } from '../ast/nodes.js';
 import { fromJSON, toJSON } from '../ast/serialize.js';
 import { powBaseViolation } from '../ast/validation.js';
 import type { StaticVocabulary } from '../ast/vocabulary.js';
+import { settleBaseSlots } from './base-slot.js';
 import {
   adjustRowCaret,
-  caretResolvesIn,
   entryPath,
   type Step,
   hasSlot,
@@ -31,7 +31,6 @@ import {
   sameCaret,
   setSlot,
   slotValue,
-  slotsOf,
   tokenText,
   type Caret,
   type Path,
@@ -39,7 +38,8 @@ import {
 } from './caret.js';
 import { EngineError } from './errors.js';
 import { cloneEnvelope, samePath } from './internal.js';
-import { NAV_PROFILES, entryStation, resolveMove, type NavDir } from './nav.js';
+import { resolveMove, type NavDir } from './nav.js';
+import { activeSlots, caretResolvesIn, stations } from './stations.js';
 
 /** Where an op acts — always an explicit path, never a policy decision.
  *
@@ -90,8 +90,8 @@ export interface MoveCaretOp {
   readonly to: Caret;
 }
 
-/** Relative caret movement in a direction, resolved through the nav-profile
- *  registry. No target (document edge, empty formula, direction into
+/** Relative caret movement in a direction, resolved through the station
+ *  inventory. No target (document edge, empty formula, direction into
  *  nothing) is a defined no-op: the state is returned unchanged. Pure caret
  *  movement never enters the undo log. */
 export interface MoveOp {
@@ -166,11 +166,11 @@ const EMPTY_ENVELOPE: Envelope = { v: 2, root: null };
  * actually paint there):
  * - an INCOMPLETE tree pends in its first empty station — the □ slot or the
  *   pending null cell (the natural continue);
- * - a lone text token / sub / unit rests at its in-token END (the node
- *   caret's "right edge" reading);
- * - a complete op row rests at its collapsed row end;
- * - a complete fenced/fenceless container (group/fn/frac/pow/root) rests at
- *   its whole-structure after-station (the additive node `side: 'right'`).
+ * - anything else rests on the inventory's LAST station: a lone text token or
+ *   sub at its in-token end, a complete op row at its collapsed row end, a
+ *   complete fenced/fenceless container at its whole-structure after-station
+ *   (the additive node `side: 'right'`). One reading — the model's — so a host
+ *   load seats the caret exactly where the arrow walk already stands.
  */
 export function initSession(envelope?: unknown, vocabulary?: StaticVocabulary): EditingState {
   const root = fromJSON(envelope ?? EMPTY_ENVELOPE, vocabulary);
@@ -186,11 +186,7 @@ export function initSession(envelope?: unknown, vocabulary?: StaticVocabulary): 
       vocabulary,
     };
   }
-  const t = (env.root as NodeJson).type;
-  const caret: Caret =
-    t === 'fn' || t === 'frac' || t === 'pow' || t === 'root'
-      ? { kind: 'node', path: [], side: 'right' }
-      : (entryStation(env, [], 'right', NAV_PROFILES) ?? { kind: 'node', path: [] });
+  const caret: Caret = stations(env).lastAt([])?.caret ?? { kind: 'node', path: [] };
   return { root, caret, log: [], redo: [], vocabulary };
 }
 
@@ -199,9 +195,10 @@ export function envelopeOf(state: EditingState): Envelope {
   return toJSON(state.root);
 }
 
-/** True iff the caret resolves to a real position in this tree (or the defined
- *  empty-formula state). Exported for hosts, navigation and the insertion
- *  policy — the engine itself guarantees it after every op. */
+/** True iff the caret names a place in this tree (or the defined empty-formula
+ *  state) — the public form of `caretResolvesIn`. Exported for host
+ *  applications and the editor controller; the engine itself guarantees it
+ *  after every op and every move. */
 export function caretResolves(root: MathNode | null, caret: Caret): boolean {
   return caretResolvesIn(toJSON(root), caret);
 }
@@ -300,7 +297,7 @@ export function applyOps(state: EditingState, ops: readonly Op[], opts: ApplyOpt
 
 const NAV_DIRS: readonly NavDir[] = ['left', 'right', 'up', 'down'];
 
-/** Relative movement: resolved against the nav profiles; the tree is never
+/** Relative movement: resolved against the station inventory; the tree is never
  *  touched, the log is never appended. Unresolvable/uninteresting targets
  *  are no-ops — the exact state object comes back. */
 function applyMove(state: EditingState, op: MoveOp): EditingState {
@@ -367,18 +364,25 @@ function applyMutatingRaw<T extends InsertOp | DeleteAtOp | PlaceOp>(
   const before = toJSON(state.root);
   const env = cloneEnvelope(before);
   transform(env, op);
+  // The base slot's settlement, before the boundary gate: a base that is not a
+  // legal operand lets go of its content into the row in front of the power, and
+  // a pending base takes back the closed span that is one (engine/base-slot.ts).
+  // Both move whole cells, so the caret is settled with them — after the op's
+  // own relocation, which still reads the pre-settlement envelope.
+  const caret = settleBaseSlots(env, relocateCaret(state.caret, op, before));
   // Pow-base backstop: no op may produce an unfenced multi-unit expr as a
-  // pow base or a valued unit as a base — the same predicate the fromJSON
-  // boundary enforces on untrusted input. A
-  // violation is a typed rejection: the state is unchanged and nothing is
-  // logged (the controller treats it as a defined no-op), so no caret path can
-  // ever sneak the unfenced shape in.
+  // pow base — the same predicate the fromJSON boundary enforces on untrusted
+  // input. The settlement above answers every base that stands as a row cell;
+  // this is the last guard for one that cannot be repaired (a power that is a
+  // whole slot's content has no row in front of it) and for a seeded shape the
+  // settlement leaves alone. A violation is a typed rejection: the state is
+  // unchanged and nothing is logged (the controller treats it as a defined
+  // no-op), so no caret path can ever sneak the unfenced shape in.
   const baseViolation = powBaseViolation(env.root, 'root');
   if (baseViolation !== null) {
     throw new EngineError('contract-rejected', `applyOps: the op would produce ${baseViolation}`);
   }
   const root = fromJSON(env, state.vocabulary);
-  const caret = relocateCaret(state.caret, op, before);
   if (!caretResolvesIn(env, caret)) {
     // unreachable: the relocation rules cover every removal/shift case
     throw new Error('engine invariant: caret normalization failed');
@@ -564,18 +568,20 @@ function enteredVia(caret: Caret, path: Path, step: Step): boolean {
   );
 }
 
-/** The first empty child of a node, shallow: args cells in reading order
- *  first, then fixed slots in flow order (nav-profile flow, declaration
- *  order where a type declares none). The natural-continue position — the
- *  operand a freshly attached structure is waiting for. */
+/** The first empty child of a node, shallow: args cells in reading order first,
+ *  then the container's own slot FLOW — the order the caret walks, not the order
+ *  the type declares its fields. Only a slot the inventory calls ACTIVE counts,
+ *  because a place that is not drawn is not a place to pend in (a square root's
+ *  omitted index owns no box, so `√2` rests after the root instead of in a slot
+ *  that does not exist). The natural-continue position — the operand a freshly
+ *  attached structure is waiting for. */
 export function firstEmpty(node: NodeJson): { index: number } | { slot: SlotName } | null {
   if (isRowNode(node)) {
     const args = rowArgs(node);
     const index = args.findIndex((cell) => cell === null);
     return index === -1 ? null : { index };
   }
-  const flow = NAV_PROFILES[node.type]?.flow ?? slotsOf(node);
-  for (const slot of flow) {
+  for (const slot of activeSlots(node)) {
     if (slotValue(node, slot) === null) return { slot };
   }
   return null;

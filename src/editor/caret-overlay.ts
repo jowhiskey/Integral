@@ -36,8 +36,8 @@
 import type { Envelope, NodeJson } from '../ast/json.js';
 import { exprSeamIndicesJson } from '../ast/validation.js';
 
-import { isRowNode, nodeAt, rowArgs, tokenText, type Caret, type Path } from '../engine/caret.js';
-import { atomicCellSeatOf } from '../engine/nav.js';
+import { isRowNode, nodeAt, rowArgs, sameCaret, tokenText, type Caret, type Path } from '../engine/caret.js';
+import { seated, stations } from '../engine/stations.js';
 
 import { fenceRefKey, caretKey, pathKey, type RenderedMath } from './mathml-dom.js';
 
@@ -122,10 +122,26 @@ export function seamAnchorSpec(env: Envelope, caret: Caret): SeamAnchorSpec | nu
   return null;
 }
 
+/** The NEUTRAL row gap an ARMED boundary opened — a space press at a cell
+ *  edge, which changes no tree and so has no carrier of its own. It is the
+ *  row gap the next key will fill, painted as a plain separation: no dot (the
+ *  pair is not licensed yet) and no red seam (nothing is illegal yet). Null
+ *  when the caret is not armed, and for the places whose arm breaks a
+ *  structure instead of opening a row gap (a sealed slot's edge, a sub label). */
+export function armedGapOf(env: Envelope, caret: Caret): { readonly path: Path; readonly index: number } | null {
+  if (caret.boundary !== true) return null;
+  const seat = stations(env).stationOf(caret);
+  if (seat === null) return null;
+  // A seam spells itself; a TOKEN edge paints only where it IS a row boundary
+  // (the inventory's `bounds`) — a sealed base's edge is no boundary at all, so
+  // no gap is painted inside the power's box, in either spelling.
+  if (seat.spot.kind === 'seam') return { path: seat.spot.path, index: seat.spot.index };
+  return seat.bounds ?? null;
+}
+
 /** Resolve the spec against the rendered maps (the anchor element only —
  *  the caller projects its rect onto the caret's own x). */
-function seamAnchorElement(caret: Caret, spec: SeamAnchorSpec | null, rendered: RenderedMath): Element | null {
-  if (spec === null) return null;
+function seamAnchorElement(caret: Caret, spec: SeamAnchorSpec | null, rendered: RenderedMath): Element | null {  if (spec === null) return null;
   if (spec.kind === 'separator') {
     return rendered.separatorBySeam.get(`${pathKey(spec.rowPath)}/${spec.index}`) ?? null;
   }
@@ -177,8 +193,7 @@ function pairLegal(l: NodeJson, r: NodeJson): boolean {
  *
  *  A sub's labels are stations of their own on their own line — each label
  *  anchors in its own element, base on the base line and script one line
- *  down — so neither label end is a pair seam's edge twin
- *  (OA-sub-label-stations). */
+ *  down — so neither label end is a pair seam's edge twin. */
 function pairSeamGap(env: Envelope, caret: Caret): { readonly rowPath: Path; readonly i: number } | null {
   if (caret.kind === 'token') {
     const ref = refOfPath(caret.path);
@@ -348,11 +363,23 @@ function glyphBoundaryX(
  * carets — the caller then hides the caret div).
  */
 export function caretAnchor(env: Envelope, caret: Caret, rendered: RenderedMath): CaretAnchor | null {
-  // One inventory with the engine: an in-label offset inside an ATOMIC cell (a
-  // unit) paints where it actually seats — the row edge it belongs to — never
-  // inside a label the caret cannot edit.
-  const seated = atomicCellSeatOf(env, caret);
-  if (seated !== null) return caretAnchor(env, seated, rendered);
+  // ONE PLACE, ONE PAINT. A caret can be an ALIAS spelling of the place it
+  // rests at: an op may leave `row[0,'num']#1` where the inventory says the
+  // `1`'s own end, and the two are one place (the boundary the token's exit
+  // owns). Painting the spelling would draw the caret beside the place the
+  // next key acts on — the caret must never sit where typing does not happen.
+  // So paint asks the same inventory every other reader asks, and draws the
+  // station's own spelling. This is also the atomic unit rule it replaces: an
+  // in-label offset inside a unit seats on the row edge it belongs to, never
+  // inside a label the caret cannot edit. The rules below stay exact because
+  // they see one spelling per place.
+  const seat = seated(env, caret);
+  return anchorAt(env, seat !== null && !sameCaret(seat, caret) ? seat : caret, rendered);
+}
+
+/** The paint rules, one per caret shape. `caret` is a place's own spelling
+ *  (see `caretAnchor`). */
+function anchorAt(env: Envelope, caret: Caret, rendered: RenderedMath): CaretAnchor | null {
   switch (caret.kind) {
     case 'empty': {
       const r = rectOf(rendered.math);

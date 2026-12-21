@@ -211,3 +211,57 @@ describe('EditorController: full rebuild per tree change', () => {
   });
 });
 
+
+describe('space at a cell edge opens the neutral gap (the premature separation)', () => {
+  it('`x|` + space paints the unpainted gap — no dot, no red — and the next letter starts the fresh cell', () => {
+    const { controller, container } = make({ v: 2, root: expr(sym('x')) });
+    container.focus();
+    controller.placeCaret({ kind: 'token', path: [0], index: 1 });
+    press(container, ' ');
+    // the tree does not change on the press — the gap is a PAINT …
+    expect(controller.getEnvelope().root).toEqual(expr(sym('x')));
+    expect(controller.getState().log.length).toBe(0);
+    // … the caret is armed at the same place …
+    expect(controller.getState().caret).toEqual({ kind: 'token', path: [0], index: 1, boundary: true });
+    // … and the separation shows, neutral: no product dot, no red seam
+    const math = controller.getRendered()!.math;
+    expect(math.querySelector('.integral-gap')).not.toBeNull();
+    expect(math.querySelector('.integral-dot')).toBeNull();
+    expect(math.querySelector('.integral-seam')).toBeNull();
+    // the next key is the fresh cell the space opened, never a grown name
+    press(container, 'y');
+    expect(controller.getEnvelope().root).toEqual(expr(sym('x'), sym('y')));
+    // a licensed pair now paints the product dot; the neutral gap is gone
+    expect(controller.getRendered()!.math.querySelector('.integral-gap')).toBeNull();
+    expect(controller.getRendered()!.math.querySelector('.integral-dot')).not.toBeNull();
+  });
+});
+
+describe('the armed gap never paints inside a sealed base (both spellings)', () => {
+  it('`5+|5²` + space arms the ROW in front of the power — nothing inside the msup', () => {
+    // A bare base has two spellings and ONE place. Space at the base's START is
+    // the row's key there (the base's start is the boundary in front of the
+    // POWER), so the neutral gap belongs OUTSIDE the `msup` — a gap painted
+    // inside the base box would mark a seam the inventory says does not exist.
+    const pow = (base: unknown) => ({ type: 'pow', base, exp: num(2) }) as const;
+    for (const base of [num(5), expr(num(5))]) {
+      const { controller, container } = make({ v: 2, root: expr(num(5), glyph('+'), pow(base)) });
+      container.focus();
+      // the same place, spelled for each base spelling
+      controller.placeCaret({ kind: 'token', path: (base as { type?: string }).type === 'expr' ? [2, 'base', 0] : [2, 'base'], index: 0 } as never);
+      press(container, ' ');
+      // the tree does not change on the press and the caret is armed …
+      expect(controller.getEnvelope().root).toEqual(expr(num(5), glyph('+'), pow(base)));
+      expect(controller.getState().caret).toEqual({
+        kind: 'token',
+        path: (base as { type?: string }).type === 'expr' ? [2, 'base', 0] : [2, 'base'],
+        index: 0,
+        boundary: true,
+      });
+      // … and the neutral gap paints in the ROW, never inside the power
+      const math = controller.getRendered()!.math;
+      expect(math.querySelector('.integral-gap'), JSON.stringify(base)).not.toBeNull();
+      expect(math.querySelector('msup .integral-gap'), JSON.stringify(base)).toBeNull();
+    }
+  });
+});

@@ -54,7 +54,7 @@ import {
   type TypedToken,
 } from '../engine/index.js';
 
-import { caretAnchor, updateCaretOverlay } from './caret-overlay.js';
+import { armedGapOf, caretAnchor, updateCaretOverlay } from './caret-overlay.js';
 import { buildClassifier, buildJsonClassifier, CLASSIFY_CSS, variableNameOfJson, type ClassifyContext } from './classify.js';
 import { caretFromHit, hitFromMouseEvent } from './click.js';
 import { charFromCode, classifyKey, deadComposedBase, deadCompositionBase, isTypingToken, KEYMAP } from './keys.js';
@@ -1193,8 +1193,13 @@ export class EditorController {
    * (no child-level reuse), then the caret overlay is re-anchored.
    */
   render(): void {
+    // The armed gap a space press opened is a PAINT, not a tree change: the
+    // renderer is told where it stands, and the next key decides what it
+    // becomes (a dot, a red seam, or nothing).
+    const armedGap = armedGapOf(toJSON(this.state.root), this.state.caret);
     const rendered = buildMathML(this.state.root, this.container.ownerDocument, {
       classify: buildClassifier(this.classifyContext()),
+      ...(armedGap === null ? {} : { armedGap }),
     });
     if (this.mathEl !== null && this.mathEl.parentNode === this.container) {
       this.container.replaceChild(rendered.math, this.mathEl);

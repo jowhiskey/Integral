@@ -67,15 +67,31 @@ function isGlyphJson(value: unknown, glyph?: string): boolean {
  *  untrusted JSON. Exported for the engine's span-aware structure-key grab. */
 export type ExprUnitTokenJson = ExprUnitToken;
 
+/** True when the factor a raw slot/chain BEGINS with is a numeral — the
+ *  byte-parallel mirror of nodes.ts numeralLed (a power's base, a fraction's
+ *  numerator, a slot expr's first cell). */
+function numeralLedJson(cell: unknown): boolean {
+  let cur = cell;
+  while (cur !== null && typeof cur === 'object') {
+    const node = cur as { readonly type?: unknown; readonly base?: unknown; readonly num?: unknown; readonly cells?: unknown };
+    if (node.type === 'num') return true;
+    if (node.type === 'pow') cur = node.base ?? null;
+    else if (node.type === 'frac') cur = node.num ?? null;
+    else if (node.type === 'expr') cur = Array.isArray(node.cells) && node.cells.length > 0 ? node.cells[0] : null;
+    else return false;
+  }
+  return false;
+}
+
 /** The operand-unit kind of a non-glyph raw cell (mirrors nodes.ts
  *  exprOperandKindOf: num; sym + sub; unit; every other node is a structure
- *  cell). */
+ *  cell — read as `num` when the factor it begins with is numeral-led). */
 function exprCellKindJson(cell: unknown): ExprOperandKind {
   const t = (cell as { type?: unknown }).type;
   if (t === 'num') return 'num';
   if (t === 'sym' || t === 'sub') return 'sym';
   if (t === 'unit') return 'unit';
-  return 'structure';
+  return numeralLedJson(cell) ? 'num' : 'structure';
 }
 
 /** The operand-unit scan of a raw expr cells array (a span reports its opening
@@ -95,12 +111,6 @@ export function exprUnitTokensJson(cells: readonly unknown[]): ExprUnitTokenJson
  *  paint) consume the same predicate the projection gate runs. */
 export function exprSeamIndicesJson(cells: readonly unknown[]): number[] {
   return Array.isArray(cells) ? tokenSeams(exprUnitTokensJson(cells)) : [];
-}
-
-/** True iff the raw expr cells pass the pairwise gate (no illegal seam) —
- *  the raw-JSON mirror of nodes.ts exprGatePasses. */
-export function exprGatePassesJson(cells: readonly unknown[]): boolean {
-  return exprSeamIndicesJson(cells).length === 0;
 }
 
 /** Top-level operand-unit scan of a raw expr cells array: returns the unit
@@ -127,6 +137,36 @@ function powBaseViolationOf(base: unknown, at: string): string | null {
     }
   }
   return null;
+}
+
+/** True iff a pow base's raw value is what a base may HOLD: ONE operand — a
+ *  number, a symbol (a sub included), a unit, or a structure — or the row
+ *  spelling of exactly one closed paren span with something between the
+ *  parens. The two readings that are not content answer true as well: `null`
+ *  (a □ waiting for its first key) and the EMPTY ROW (the pending operand — the
+ *  seam, nodes.ts isEmptyExprRow).
+ *
+ *  This is the TIGHT reading of the rule below, and the engine keeps this one,
+ *  not the boundary: `powBaseViolation` may never be tightened (the JSON
+ *  contract is additive — a document that loads today must load tomorrow), so
+ *  a dangling fence inside a base is storable while being no base at all. The
+ *  engine repairs that shape into the pending operand instead — one place, one
+ *  answer (engine/base-slot.ts) — which is what makes the seam mean "this base
+ *  is not a legal operand" and not merely "this base is empty". */
+export function baseAcceptsValue(base: unknown): boolean {
+  if (base === null || base === undefined) return true;
+  if (typeof base !== 'object' || Array.isArray(base)) return false;
+  const node = base as Record<string, unknown>;
+  if (node.type !== 'expr') return node.type !== 'glyph';
+  const cells = node.cells;
+  if (!Array.isArray(cells)) return false;
+  if (cells.length === 0) return true;
+  if (cells.some((cell) => cell === null)) return false;
+  const tokens = exprUnitTokensJson(cells);
+  if (tokens.length !== 1) return false;
+  const [token] = tokens;
+  // `()` is a fence, not an operand: an empty span holds nothing to be a base.
+  return token.kind === 'span' ? token.end - token.start > 2 : token.kind !== 'sep' && token.kind !== 'fence';
 }
 
 /**

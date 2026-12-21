@@ -16,6 +16,10 @@ import type { Position } from './ops.js';
 export const containerClosed = (node: NodeJson): boolean =>
   (node as { close?: boolean }).close !== false;
 
+/** The glyph a flat cell carries, null for anything that is not a glyph cell. */
+export const glyphOf = (cell: NodeJson | null): string | null =>
+  cell !== null && cell.type === 'glyph' ? (cell as { glyph: string }).glyph : null;
+
 // ——— paths ———
 
 /** Byte-level path equality. */

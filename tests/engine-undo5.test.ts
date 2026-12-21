@@ -133,14 +133,14 @@ describe('session 5 — U1 typing-run coalescing via typeToken’s coalesce flag
     expect(j(envelopeOf(s).root)).toBe(j(expr(sym('a'), glyph('+'), sym('b'))));
     expect(JSON.stringify(envelopeOf(s))).not.toContain('fence'); // no fence token survives v2
     const logLenAfterBs = s.log.length;
-    // emulate the controller: a boundary arms at the row start, the first
+    // emulate the controller at the row END: a boundary arms there, the first
     // typing key starts a new run (no coalesce), the rest extend it — incl. a
     // plain `(` glyph cell ('co' is no function name, so no T5 conversion)
-    s = typeToken({ ...s, caret: rowc([], 0) }, { t: 'space' });
+    s = typeToken({ ...s, caret: rowc([], 3) }, { t: 'space' });
     const afterSpace = s; // the run's first op snapshots this armed caret
     s = typeToken(s, K('c'));
     for (const ch of ['o', '(']) s = typeToken(s, K(ch), { coalesce: true });
-    expect(j(envelopeOf(s).root)).toBe(j(expr(sym('co'), glyph('('), sym('a'), glyph('+'), sym('b'))));
+    expect(j(envelopeOf(s).root)).toBe(j(expr(sym('a'), glyph('+'), sym('b'), sym('co'), glyph('('))));
     expect(s.log.length).toBe(logLenAfterBs + 1); // the whole `co(` retype is ONE unit
     expect(s.log[s.log.length - 1].ops.length).toBe(3);
     // undo removes the typed run in one step (landing on the armed caret); the

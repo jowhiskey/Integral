@@ -13,7 +13,7 @@
 // repaint after surgical MathML DOM changes): buildMathML produces a fresh <math>
 // tree every call; the controller replaceChild's it.
 
-import type { MathNode } from '../ast/nodes.js';
+import type { ExprGapPaint, MathNode } from '../ast/nodes.js';
 import {
   AssignNode,
   ExprNode,
@@ -22,6 +22,7 @@ import {
   isOpenCall,
   FunctionNode,
   GlyphNode,
+  isEmptyExprRow,
   NumberNode,
   PowerNode,
   RootNode,
@@ -62,16 +63,28 @@ const SEAM_HEIGHT = '0.75em';
 const SEAM_DEPTH = '0.2em';
 const SEAM_STYLE = 'background:#c62828';
 
-/** The legal-gap carrier (styling-level): the classed mspace at an ALLOWED
- *  adjacency of an expr row (mirrors the string renderer's GAP_MARKER bytes;
- *  the parity pin catches drift). It paints nothing — a legal adjacency is not
- *  an error state — but it carries the height of a digit so the gap itself is
- *  what the pointer hits (a box-less carrier lets a click in the hairline fall
- *  through to the row's coarse fraction and land two stations away). Matching
- *  a digit's own box and taking no depth keeps the row's metrics unchanged. */
+/** The legal-gap carrier (styling-level): the classed mspace at the ONE legal
+ *  adjacency that is not a product — the SI value-unit bond (mirrors the string
+ *  renderer's GAP_MARKER bytes; the parity pin catches drift). It paints
+ *  nothing — a quantity is not an error state — but it carries the height of a
+ *  digit so the gap itself is what the pointer hits (a box-less carrier lets a
+ *  click in the hairline fall through to the row's coarse fraction and land two
+ *  stations away). Matching a digit's own box and taking no depth keeps the
+ *  row's metrics unchanged. */
 const GAP_CLASS = 'integral-gap';
 const GAP_WIDTH = '0.1667em';
 const GAP_HEIGHT = '0.65em';
+
+/** The product dot (styling-level): the classed mo at every LEGAL implicit
+ *  multiplication — juxtaposition abbreviates the multiplication sign, so the
+ *  sign is painted (mirrors the string renderer's DOT_MARKER bytes; the parity
+ *  pin catches drift). U+22C5 DOT OPERATOR is a binary operator in the MathML
+ *  Core dictionary, so the layout supplies its spacing: no attributes needed,
+ *  and the element is its own click box (the pointer that used to hit the
+ *  invisible gap now hits the sign). Purely visual — the row stores no cell for
+ *  it, so the caret may paint over it. */
+const DOT_CLASS = 'integral-dot';
+const DOT_TEXT = '\u22C5';
 
 /** How the carrier at a boundary seats a click.
  *  - `pair`: a LEGAL juxtaposition's one seam station — the left cell's own
@@ -104,6 +117,12 @@ export const fenceRefKey = (ref: { readonly path: Path; readonly side: string })
 
 /** buildMathML options (additive). */
 export interface BuildMathOptions {
+  /** The row gap an ARMED boundary opened (a space press at a cell edge): a
+   *  plain `.integral-gap` separation painted at that seam — no dot (the pair
+   *  is not licensed yet), no red seam (nothing is illegal yet) — until the
+   *  next key decides. A paint only: the tree does not change on the space
+   *  press, so the gap cannot come from the AST's own carriers. */
+  readonly armedGap?: { readonly path: Path; readonly index: number };
   /** Optional styling-seam classifier: returns the CSS class(es) to stamp on the
    *  node's glyph element — sym <mi>, unit label <mi>, a sub's WHOLE <msub>
    *  element, a pow's WHOLE <msup> element (the class of a
@@ -228,6 +247,12 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
     fenceByRef.set(fenceRefKey({ path, side }), glyph);
   };
 
+  /** True iff the ARMED boundary the caret opened stands at `index` of the row
+   *  at `path` — the neutral separation a space press paints until the next key
+   *  decides (a paint only; the tree has no carrier there yet). */
+  const armedAt = (path: Path, index: number): boolean =>
+    opts.armedGap !== undefined && opts.armedGap.index === index && pathKey(opts.armedGap.path) === pathKey(path);
+
   /** The bare seam-marker mspace: the wide red carrier, byte-parallel with the
    *  string renderer's SEAM_MARKER bytes (the parity pin catches drift). */
   const seamMspace = (): Element => {
@@ -240,8 +265,9 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
     return seam;
   };
 
-  /** The bare legal-gap mspace: the thin unpainted carrier, byte-parallel with
-   *  the string renderer's GAP_MARKER bytes (the parity pin catches drift). */
+  /** The bare legal-gap mspace: the thin unpainted value-unit carrier,
+   *  byte-parallel with the string renderer's GAP_MARKER bytes (the parity pin
+   *  catches drift). */
   const legalMspace = (): Element => {
     const gap = el('mspace');
     gap.setAttribute('class', GAP_CLASS);
@@ -250,18 +276,28 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
     return gap;
   };
 
-  /** The gap carrier at boundary `index` of the expr row at `path` — the thin
-   *  legal gap at an allowed pair, the wide red seam marker at an illegal one.
-   *  Registered as the gap's own click target (seamGaps + gapBySeam); `seat`
-   *  tells the click resolver which station(s) the carrier stands for. */
-  const gapMarker = (path: Path, index: number, seat: GapSeat): Element => {
-    const gap = seat === 'pair' ? legalMspace() : seamMspace();
+  /** The product dot: the classed mo at a licensed juxtaposition,
+   *  byte-parallel with the string renderer's DOT_MARKER bytes. */
+  const dotMo = (): Element => {
+    const dot = el('mo');
+    dot.setAttribute('class', DOT_CLASS);
+    dot.textContent = DOT_TEXT;
+    return dot;
+  };
+
+  /** The gap carrier at boundary `index` of the expr row at `path` — the
+   *  product dot at a licensed juxtaposition, the thin value-unit space, the
+   *  wide red seam marker at a rejected pair. Registered as the gap's own click
+   *  target (seamGaps + gapBySeam); `seat` tells the click resolver which
+   *  station(s) the carrier stands for. */
+  const gapMarker = (path: Path, index: number, seat: GapSeat, paint: ExprGapPaint): Element => {
+    const gap = paint === 'dot' ? dotMo() : paint === 'space' ? legalMspace() : seamMspace();
     seamGaps.set(gap, { path, index, seat });
     gapBySeam.set(`${pathKey(path)}/${index}`, gap);
     return gap;
   };
 
-  /** The open-edge ownership marker of an OPEN call (T5), appended directly
+  /** The open-edge ownership marker of an OPEN call, appended directly
    *  after its `(`. Where the call is a ROW CELL that pixel IS the row's
    *  after-call station, so the marker is that station's click target — the
    *  same slot the row's suppressed duplicate pair marker would have taken.
@@ -320,7 +356,22 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
   /** slotMathml: a fixed-arity slot child as ONE element (multi-element fragments
    *  wrapped in a single mrow). null → placeholder with a SLOT caret. */
   const slotChild = (path: Path, slot: SlotName, child: MathNode | null): Element =>
-    child === null ? placeholder({ kind: 'slot', path, slot }) : wrapSlot(fragment(child, [...path, slot]));
+    child === null
+      ? placeholder({ kind: 'slot', path, slot })
+      : isEmptyExprRow(child)
+        ? brokenSlot({ kind: 'slot', path, slot })
+        : wrapSlot(fragment(child, [...path, slot]));
+
+  /** A BROKEN slot (an empty row where content had to leave): the seam marker
+   *  takes the □'s place — the pending operand renders as the error it is, not
+   *  as a slot waiting for a key — and it carries the □'s role as the slot's own
+   *  click/caret target, so the place is unchanged and only the paint moved. */
+  const brokenSlot = (caret: Caret): Element => {
+    const seam = seamMspace();
+    placeholders.set(seam, caret);
+    placeholderByCaret.set(caretKey(caret), seam);
+    return seam;
+  };
 
   /** Anchor a bare null arg cell after the row is fully built: the comma
    *  before the cell wins (caret right after it), then the comma after it
@@ -368,7 +419,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         registerFence(open, path, 'open');
         mrow.appendChild(open);
         // close = false: the call stands open and paints its own open-edge
-        // ownership marker at that edge (T5), directly after the `(`.
+        // ownership marker at that edge, directly after the `(`.
         if (isOpenCall(fn)) mrow.appendChild(openEdgeMarker(path));
         // An empty argument BEYOND the first renders BARE — no placeholder
         // (the trailing comma carries the state, the caret anchors at it
@@ -376,6 +427,11 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         const sepEls: (Element | undefined)[] = [];
         const bareCells: number[] = [];
         fn.args.forEach((arg, i) => {
+          // The armed gap is the row's, call argument rows included: the press
+          // opens a cell at this boundary and the next key fills it.
+          if (armedAt(path, i) && !(i === 0 && isOpenCall(fn))) {
+            mrow.appendChild(gapMarker(path, i, 'pair', 'space'));
+          }
           if (i > 0) {
             const comma = mo(',', false);
             registerSeparator(comma, path, i);
@@ -387,6 +443,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
             for (const f of rowChild(path, i, arg)) mrow.appendChild(f);
           }
         });
+        if (armedAt(path, fn.args.length)) mrow.appendChild(gapMarker(path, fn.args.length, 'pair', 'space'));
         anchorBareCells(path, mrow, bareCells, sepEls);
         // close = false: the closing fence is absent — the row stands
         // open (the missing-close state stays addressable through the map).
@@ -436,7 +493,7 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
         const msub = el('msub');
         // An EMPTY label carries the standing □ affordance — the base exactly
         // like the power's base slot, the script like the exponent
-        // (OA-sub-placeholder; parity with the AST renderer).
+        // (parity with the AST renderer).
         const base = el('mi');
         base.textContent = sub.base === '' ? EMPTY_SLOT_TEXT : sub.base;
         const script = el('mi');
@@ -479,18 +536,24 @@ export function buildMathML(root: MathNode | null, doc: Document, opts: BuildMat
       case 'expr': {
         // The expr node: the plain mrow of its cell fragments, each cell
         // addressed by its index step; a no-glyph adjacency renders its carrier
-        // (the gate's own exprRenderedGaps) — the thin legal gap at an allowed
-        // pair, the wide red seam marker at an illegal one, byte-parallel with
-        // the string renderer. A boundary an open call owns is not marked here:
-        // that call paints the marker itself.
+        // (the gate's own exprRenderedGaps) — the product dot at a licensed
+        // juxtaposition, the unpainted value-unit space, the wide red seam
+        // marker at a rejected pair, byte-parallel with the string renderer. A
+        // boundary an open call owns is not marked here: that call paints the
+        // marker itself.
         const expr = node as ExprNode;
-        const gapByIndex = new Map(exprRenderedGaps(expr.cells).map((gap) => [gap.index, gap.legal]));
+        const gapByIndex = new Map(exprRenderedGaps(expr.cells).map((gap) => [gap.index, gap.paint]));
         const mrow = el('mrow');
         expr.cells.forEach((cell, i) => {
-          const legal = gapByIndex.get(i);
-          if (legal !== undefined) mrow.appendChild(gapMarker(path, i, legal ? 'pair' : 'flanks'));
+          const paint = gapByIndex.get(i);
+          if (paint !== undefined) mrow.appendChild(gapMarker(path, i, paint === 'seam' ? 'flanks' : 'pair', paint));
+          // An ARMED seam paints the neutral separation the space press opened:
+          // the tree has no carrier there yet (the next key decides whether the
+          // pair is licensed — dot — rejected — red — or joined away).
+          else if (armedAt(path, i)) mrow.appendChild(gapMarker(path, i, 'pair', 'space'));
           for (const f of fragment(cell, [...path, i])) mrow.appendChild(f);
         });
+        if (armedAt(path, expr.cells.length)) mrow.appendChild(gapMarker(path, expr.cells.length, 'pair', 'space'));
         return own(path, [mrow], mrow);
       }
       case 'glyph': {

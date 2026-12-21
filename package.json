@@ -23,6 +23,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.editor.json && cp src/editor/*.svelte dist/editor/",
     "test": "vitest run",
+    "live-smoke": "vitest run tests/live-smoke.test.ts",
     "dev": "vite demo",
     "triage": "node scripts/triage.mjs",
     "promote": "node scripts/promote.mjs",

@@ -31,39 +31,39 @@
 //                                       half → the content start; close paren
 //                                       mirrored
 //       - other containers/sub      → the outer-edge zones resolve to the
-//                                       structure's OWN edge station (edgeStation:
-//                                       the mid-row flank, the slot-boundary
-//                                       station, the lone-root border, the
-//                                       row-border seam), falling back to the exit
-//                                       (exitStation); the middle dives into the
-//                                       nearest flow end by click side
+//                                       structure's OWN edge station (the
+//                                       inventory's `{node, path, side}`: the
+//                                       mid-row flank, the slot-boundary station,
+//                                       the document border, the row-border
+//                                       seam); the middle dives into the nearest
+//                                       flow end by click side
 //       - background (no hit)       → empty formula → the empty caret; an op/row
 //                                       root's edge zones park at its border
 //                                       seams; otherwise enter the root from the
 //                                       clicked side
-// The result is validated with caretResolvesIn; placement is pure state and never
-// enters the undo log, and never reads or writes the vertical-position memory
-// (the controller sets the caret directly, not via moveCaret).
+// EVERY result is resolved through the station inventory (`stations(env)`): a
+// candidate may be any shape that means a spot — a token offset, a row
+// junction, a node side — and the click returns the ONE station that spot
+// belongs to. So the answer is always a place the arrow walk can rest on and
+// typing can act on, and a candidate that addresses no place (a flank on a
+// token, a row caret inside a bare head) is skipped instead of seated. The
+// placement is pure state: it never enters the undo log and never reads or
+// writes the vertical-position memory (the controller sets the caret directly,
+// not via moveCaret).
 
-import type { Envelope, NodeJson } from '../ast/json.js';
+import type { Envelope } from '../ast/json.js';
 
 import {
-  NAV_PROFILES,
-  caretResolvesIn,
-  edgeStation,
-  entryStation,
-  exitStation,
   isRowNode,
+  isStandardPoweredUnit,
   isTokenNode,
   nodeAt,
-  resolveMove,
   rowArgs,
-  seatOf,
-  rowEndStation,
+  stations,
   subLabelText,
   tokenText,
   type Caret,
-  type NavRegistry,
+  type Inventory,
   type Path,
   type SubLabel,
 } from '../engine/index.js';
@@ -189,11 +189,6 @@ function subLabelHit(rendered: RenderedMath, target: Element, clientX: number): 
   return null;
 }
 
-/** The click fraction within a function's whole `name(` head block (the name
- *  <mi> ∪ the open-paren <mo>): `sin(` is ONE block split in the MIDDLE for
- *  click handling: left half → `|sin(` (before the head), right half →
- *  `sin(|` (right after the open paren). Null when `path` is not an fn
- *  (groups keep per-glyph halves). */
 /** Which outer edge zone a hit fraction falls in (null = the middle zone). */
 function edgeSide(fraction: number): 'left' | 'right' | null {
   if (fraction >= 1 - EDGE_ZONE) return 'right';
@@ -201,23 +196,43 @@ function edgeSide(fraction: number): 'left' | 'right' | null {
   return null;
 }
 
-/** The two cells flanking a row gap plus the station a click on the gap
- *  resolves to: the right cell's own offset 0 when it is a token (the seam's
- *  twin), else the raw row seam. */
-function gapStation(
+/** The inventory's own spelling of the first candidate that IS a place in this
+ *  formula, else null. This is the click's whole contract: a candidate may be
+ *  any shape that means a spot, and the answer is the one station that spot
+ *  belongs to. */
+const firstStation = (inv: Inventory, candidates: readonly (Caret | null)[]): Caret | null => {
+  for (const candidate of candidates) {
+    if (candidate === null) continue;
+    const station = inv.stationOf(candidate);
+    if (station !== null) return station.caret;
+  }
+  return null;
+};
+
+/** The two stations a row boundary offers a click: the BOUNDARY itself (its
+ *  owner decides the spelling — the left cell's own in-token exit, a
+ *  structure's flank, or the row's own gap) and the RIGHT cell's own start (a
+ *  token's offset 0 — a station of its own exactly where the boundary is not a
+ *  one-station seam, which is the illegal split's right flank). Both are asked
+ *  of the inventory, so nothing here re-derives which cell owns the spot. */
+function gapSeats(
+  inv: Inventory,
   env: Envelope,
   rowPath: Path,
   index: number,
-): { readonly left: NodeJson | null; readonly right: NodeJson | null; readonly station: Caret } {
+): { readonly boundary: Caret | null; readonly inbound: Caret | null } {
   const row = nodeAt(env, rowPath);
   const args = row !== null && isRowNode(row) ? rowArgs(row) : [];
-  const left = index > 0 ? args[index - 1] : null;
   const right = index < args.length ? args[index] : null;
-  const station: Caret =
-    right !== null && isTokenNode(right)
-      ? { kind: 'token', path: [...rowPath, index], index: 0 }
-      : { kind: 'row', path: rowPath, index };
-  return { left: left ?? null, right: right ?? null, station };
+  return {
+    boundary: firstStation(inv, [{ kind: 'row', path: rowPath, index }]),
+    inbound: firstStation(inv, [
+      right !== null && isTokenNode(right) ? { kind: 'token', path: [...rowPath, index], index: 0 } : null,
+      // A structure's own left face is its flank — the red gap's right side.
+      right !== null ? { kind: 'node', path: [...rowPath, index], side: 'left' } : null,
+      { kind: 'row', path: rowPath, index },
+    ]),
+  };
 }
 
 function fnHeadBlockFraction(clientX: number, path: Path, rendered: RenderedMath): number | null {
@@ -304,18 +319,69 @@ function nearestBackgroundHit(clientX: number, rendered: RenderedMath): ClickHit
   return best.make(fractionOf(clientX, best.fractionEl));
 }
 
-/** Entering a container from `side` = its flow-end station on that side. Reuses the
- *  engine's own movement: a node caret on the container + move toward the opposite
- *  side dives to the entry station (resolveMove's self-on-container rule). */
-const enterSide = (env: Envelope, path: Path, side: 'left' | 'right', registry: NavRegistry): Caret | null =>
-  resolveMove(env, { kind: 'node', path }, side === 'left' ? 'right' : 'left', registry);
+/** Entering a container from `side` = the first/last station of its own region:
+ *  the leftmost rest position of the content when entering from the left, the
+ *  right-hand interface of the structure when entering from the right (a
+ *  fraction's numerator, a radical's radicand). The inventory owns both — the
+ *  click offers them as candidates, and never re-derives them. */
+const enterSide = (inv: Inventory, path: Path, side: 'left' | 'right'): Caret | null =>
+  (side === 'left' ? inv.firstAt(path) : inv.lastAt(path))?.caret ?? null;
 
-/** The first candidate that resolves in the tree, else null. */
-const firstResolving = (env: Envelope, candidates: readonly (Caret | null)[]): Caret | null => {
-  for (const c of candidates) {
-    if (c !== null && caretResolvesIn(env, c)) return c;
+/** The station at the node's own drawn edge on `side` — its flank, its content
+ *  edge, or the boundary its row spells there (one spot, one station). */
+const edgeOf = (inv: Inventory, path: Path, side: 'left' | 'right'): Caret | null =>
+  inv.stationOf({ kind: 'node', path, side })?.caret ?? null;
+
+/** The FLANK station at the node's own edge, when its box extends past the
+ *  content there (a fraction's bar, a call's fence). A flush content end (a
+ *  power's exponent column, a subscript's script) is NOT one: the click past it
+ *  means "past the structure". */
+const flankOf = (inv: Inventory, path: Path, side: 'left' | 'right'): Caret | null => {
+  const station = inv.stationOf({ kind: 'node', path, side });
+  return station !== null && station.paint === 'flank' ? station.caret : null;
+};
+
+/** The station immediately OUTSIDE the node on `side` — the flow neighbour of
+ *  its own edge station. A click in the far edge zone of a trailing structure
+ *  means "just past this", which is the row gap or the neighbour beyond, never
+ *  the structure's own content end. Null at the document border. */
+const outsideOf = (inv: Inventory, path: Path, side: 'left' | 'right'): Caret | null => {
+  const edge = inv.stationOf({ kind: 'node', path, side });
+  if (edge === null) return null;
+  // A structure whose own face IS the boundary beside it (a standard powered
+  // unit: its right face is the row's junction) has nothing standing between
+  // the two — stepping one station further would cross a whole neighbouring
+  // cell, which is the measured click on `mm²` in `mm² + y` landing after the
+  // `+` instead of behind the unit.
+  if (edge.caret.kind === 'row' && edge.caret.path.length === path.length - 1) return edge.caret;
+  const id = side === 'left' ? edge.prev : edge.next;
+  return id === null ? null : inv.stations[id].caret;
+};
+
+/** The nearest place AROUND a candidate that names none: climbing outward from
+ *  the candidate's own path, the first ancestor whose own face on the click's
+ *  side is a station answers. This keeps a click into an interior that owns no
+ *  place (a sealed exponent, an atomic label) on the structure's flank instead
+ *  of dropping it to the document's last place. */
+const aroundSeat = (inv: Inventory, path: Path, fraction: number): Caret | null => {
+  const side: 'left' | 'right' = fraction < 0.5 ? 'left' : 'right';
+  for (let len = path.length; len > 0; len -= 1) {
+    const seat = inv.stationOf({ kind: 'node', path: path.slice(0, len), side });
+    if (seat !== null) return seat.caret;
   }
   return null;
+};
+
+/** The path a caret addresses (the climb's starting point). */
+const caretPathOf = (caret: Caret): Path => {
+  switch (caret.kind) {
+    case 'slot':
+      return [...caret.path, caret.slot];
+    case 'empty':
+      return [];
+    default:
+      return caret.path;
+  }
 };
 
 /**
@@ -323,9 +389,13 @@ const firstResolving = (env: Envelope, candidates: readonly (Caret | null)[]): C
  * click rules against the final position inventory. Always returns a
  * resolvable caret (falls back to the empty-formula caret / the root's end station).
  */
-export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry = NAV_PROFILES): Caret {
+export function caretFromHit(env: Envelope, hit: ClickHit): Caret {
+  const inv = stations(env);
+  const first = (candidates: readonly (Caret | null)[]): Caret | null => firstStation(inv, candidates);
   const fallback: Caret =
-    env.root === null ? { kind: 'empty' } : (entryStation(env, [], 'right', registry) ?? { kind: 'node', path: [] });
+    env.root === null
+      ? { kind: 'empty' }
+      : (first([enterSide(inv, [], 'right'), { kind: 'node', path: [] }]) ?? { kind: 'node', path: [] });
   let caret: Caret;
   switch (hit.kind) {
     case 'placeholder':
@@ -334,55 +404,26 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
       caret = hit.caret;
       break;
     case 'separator': {
-      // An operator glyph/comma element maps to the ONE shared gap
-      // station it sits on. The glyph's LEFT half resolves to the position
-      // BEFORE the glyph — the left-adjacent cell's own right-edge station
-      // (the in-token end for tokens, the right flank for mid-row
-      // structures — all existing restable/insertable states, no new caret
-      // kind); the right half keeps the behind-the-glyph shared gap.
-      if (hit.index > 0 && hit.fraction < 0.5) {
-        const leftPath = [...hit.path, hit.index - 1] as Path;
-        const before = edgeStation(env, leftPath, 'right') ?? entryStation(env, leftPath, 'right', registry);
-        caret = firstResolving(env, [before, { kind: 'row', path: hit.path, index: hit.index }]) ?? fallback;
-      } else {
-        // The behind-the-glyph gap paints at the separator's right edge —
-        // the right cell's own left-entry spot when that cell is a token
-        // (the seam's twin), so the click resolves straight to the token's
-        // offset 0 (as the seamGap branch already does); other right cells
-        // keep the raw row seam.
-        caret = gapStation(env, hit.path, hit.index).station;
-      }
+      // An operator glyph/comma owns no station: the glyph's LEFT half resolves
+      // to the boundary in front of it (whose owner decides the spelling — the
+      // left-adjacent cell's own right edge, a structure's flank, the row's
+      // gap) and the right half to the boundary behind it.
+      caret =
+        (hit.fraction < 0.5
+          ? gapSeats(inv, env, hit.path, hit.index).boundary
+          : gapSeats(inv, env, hit.path, hit.index + 1).inbound) ?? fallback;
       break;
     }
     case 'seamGap': {
-      // A click on a gap carrier (OA-seam-family (1) + the Clicks bullet). At a
-      // LEGAL pair the carrier stands for the pair's ONE station, so the
-      // clicked half is irrelevant: when the left cell is a token that station
-      // is its own exit (the state the walk rests in), and when the left cell
-      // is a structure — whose content end is a station of its own interior —
-      // it is the gap after it (the right cell's entry, or the row gap). An
-      // open call's carrier seats its own after-call station. An ILLEGAL split
-      // keeps the two edge stations, by half.
-      const row = nodeAt(env, hit.path);
-      const gap = gapStation(env, hit.path, hit.index);
-      const left = hit.index > 0 ? gap.left : null;
-      const right = gap.right;
-      if (row !== null && row.type === 'expr' && left !== null && right !== null) {
-        const rightEdge: Caret = isTokenNode(right)
-          ? { kind: 'token', path: [...hit.path, hit.index], index: 0 }
-          : { kind: 'row', path: hit.path, index: hit.index };
-        const leftEdge = entryStation(env, [...hit.path, hit.index - 1], 'right', registry) ?? rightEdge;
-        if (hit.seat === 'pair') {
-          const seat = isTokenNode(left) ? leftEdge : gap.station;
-          caret = firstResolving(env, [seat, leftEdge]) ?? fallback;
-        } else if (hit.seat === 'open-edge') {
-          caret = firstResolving(env, [leftEdge]) ?? fallback;
-        } else {
-          caret = firstResolving(env, clickHalves(hit.fraction, leftEdge, rightEdge)) ?? fallback;
-        }
-        break;
-      }
-      caret = { kind: 'row', path: hit.path, index: hit.index };
+      // A click on a gap carrier. At a LEGAL pair the carrier stands for the
+      // pair's ONE station, so the clicked half is irrelevant — the boundary's
+      // owner spells it (the left cell's own exit, or the flank/gap after a
+      // structure). An ILLEGAL split keeps the two flanks: the right half is
+      // the right cell's own start, which the boundary station is NOT (that one
+      // belongs to the left cell's exit). An open call's carrier seats its own
+      // after-call station.
+      const seats = gapSeats(inv, env, hit.path, hit.index);
+      caret = (hit.seat === 'flanks' && hit.fraction >= 0.5 ? seats.inbound : seats.boundary) ?? fallback;
       break;
     }
     case 'assignGlyph': {
@@ -394,11 +435,11 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
       const rhsNode = nodeAt(env, [...hit.path, 'rhs']);
       const lhsEnd: Caret | null = lhsNode === null
         ? { kind: 'slot', path: hit.path, slot: 'lhs' }
-        : edgeStation(env, [...hit.path, 'lhs'], 'right') ?? entryStation(env, [...hit.path, 'lhs'], 'right', registry);
+        : edgeOf(inv, [...hit.path, 'lhs'], 'right') ?? enterSide(inv, [...hit.path, 'lhs'], 'right');
       const rhsStart: Caret | null = rhsNode === null
         ? { kind: 'slot', path: hit.path, slot: 'rhs' }
-        : edgeStation(env, [...hit.path, 'rhs'], 'left') ?? entryStation(env, [...hit.path, 'rhs'], 'left', registry);
-      caret = firstResolving(env, clickHalves(hit.fraction, lhsEnd, rhsStart)) ?? fallback;
+        : edgeOf(inv, [...hit.path, 'rhs'], 'left') ?? enterSide(inv, [...hit.path, 'rhs'], 'left');
+      caret = first(clickHalves(hit.fraction, lhsEnd, rhsStart)) ?? fallback;
       break;
     }
     case 'fnHead': {
@@ -406,9 +447,9 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
       // `|sin(` (before the head, the left flank), the RIGHT half → `sin(|`
       // (right after the open paren = the first argument's start). The
       // fraction is measured within the whole block.
-      const before = edgeStation(env, hit.path, 'left');
-      const after = entryStation(env, hit.path, 'left', registry) ?? { kind: 'node', path: hit.path };
-      caret = firstResolving(env, clickHalves(hit.fraction, before, after)) ?? fallback;
+      const before = edgeOf(inv, hit.path, 'left');
+      const after = enterSide(inv, hit.path, 'left') ?? { kind: 'node', path: hit.path };
+      caret = first(clickHalves(hit.fraction, before, after)) ?? fallback;
       break;
     }
     case 'subLabel': {
@@ -423,20 +464,19 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
       // left half → the left-of-`(` station, right half → the content start
       // (after the paren); close paren mirrored (before `)` vs after `)`)
       const open = hit.side === 'open';
-      const outside = edgeStation(env, hit.path, open ? 'left' : 'right');
-      const inside = entryStation(env, hit.path, open ? 'left' : 'right', registry);
+      const outside = edgeOf(inv, hit.path, open ? 'left' : 'right');
+      const inside = enterSide(inv, hit.path, open ? 'left' : 'right');
       const [near, far] = clickHalves(hit.fraction, open ? outside : inside, open ? inside : outside);
-      caret = firstResolving(env, [near, far, { kind: 'node', path: hit.path }]) ?? fallback;
+      caret = first([near, far, { kind: 'node', path: hit.path }]) ?? fallback;
       break;
     }
     case 'none': {
       // Background snap. In the outer edge zones around a root row the caret
-      // parks at the row's CANONICAL border station (rowEndStation — the
-      // visual-collapse rule: a text/pair border cell's in-token edge, a
-      // structure cell's seam — the raw `row [] #0` twin is gone; an fn root
-      // parks at its fence-past border station) instead of diving into the far
-      // flow end; the middle zones keep the enter-from-side dive. Non-row
-      // roots keep the dive unchanged.
+      // parks at the row's own border station — the inventory's spelling, so a
+      // text-like border cell's in-token edge or a structure cell's flank, never
+      // a second state beside it — instead of diving into the far flow end; the
+      // middle zones keep the enter-from-side dive. Non-row roots keep the dive
+      // unchanged.
       const root = env.root;
       if (root !== null && edgeSide(hit.fraction) !== null) {
         const side = edgeSide(hit.fraction) as 'left' | 'right';
@@ -445,16 +485,14 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
           break;
         }
         if (isRowNode(root)) {
-          caret =
-            rowEndStation(env, [], side, registry) ??
-            { kind: 'row', path: [], index: side === 'right' ? rowArgs(root).length : 0 };
+          caret = { kind: 'row', path: [], index: side === 'right' ? rowArgs(root).length : 0 };
           break;
         }
       }
       caret =
         env.root === null
           ? { kind: 'empty' }
-          : (enterSide(env, [], hit.fraction < 0.5 ? 'left' : 'right', registry) ?? { kind: 'node', path: [] });
+          : (enterSide(inv, [], hit.fraction < 0.5 ? 'left' : 'right') ?? { kind: 'node', path: [] });
       break;
     }
     case 'node': {
@@ -485,55 +523,76 @@ export function caretFromHit(env: Envelope, hit: ClickHit, registry: NavRegistry
             : { kind: 'node', path: hit.path };
         break;
       }
-      const profile = registry[node.type] ?? { children: 'leaf' as const };
-      if (profile.children === 'leaf' && node.type !== 'sub') {
-        caret = { kind: 'node', path: hit.path };
-        break;
-      }
       if (node.type === 'frac') {
         // The bar maps to the flanking gaps of the WHOLE fraction, 50/50
         // across the bar's own width — never inside num/den
         const side = hit.fraction < 0.5 ? 'left' : 'right';
         caret =
-          firstResolving(env, [
-            edgeStation(env, hit.path, side),
-            enterSide(env, hit.path, side, registry),
+          first([
+            edgeOf(inv, hit.path, side),
+            enterSide(inv, hit.path, side),
             { kind: 'node', path: hit.path },
           ]) ?? fallback;
         break;
       }
-      // containers (args rows, group, pow, root) and the subscript: the
+      // A standard powered unit is ONE atomic quantity (a sealed exponent): its
+      // two places are its faces, split by halves across its own box — the rule
+      // the fraction bar and the fence glyphs already use. Its interior is not a
+      // place, so no zone may dive into it.
+      if (isStandardPoweredUnit(node)) {
+        const [near, far] = clickHalves(hit.fraction, edgeOf(inv, hit.path, 'left'), edgeOf(inv, hit.path, 'right'));
+        caret = first([near, far]) ?? fallback;
+        break;
+      }
+      // containers (args rows, pow, root, assign) and the subscript: the
       // outer-edge zones resolve to the structure's OWN edge station (the
       // mid-row flank / slot-boundary station / lone-root border / row-border
       // seam), then the outside exit; the middle dives into the nearest flow
       // end by click side
       if (edgeSide(hit.fraction) !== null) {
         const side = edgeSide(hit.fraction) as 'left' | 'right';
+        const border: Caret[] = isRowNode(node) && hit.path.length === 0
+          ? [{ kind: 'row', path: hit.path, index: side === 'right' ? rowArgs(node).length : 0 }]
+          : [];
         caret =
-          firstResolving(env, [
-            // a row's own edge zone parks at its canonical border seam
-            // (rowEndStation — the border-collapse rule) before the
-            // exit/dive fallbacks
-            ...(isRowNode(node) && hit.path.length === 0 ? [rowEndStation(env, hit.path, side, registry)] : []),
-            edgeStation(env, hit.path, side),
-            exitStation(env, hit.path, side, registry),
-            enterSide(env, hit.path, hit.fraction < 0.5 ? 'left' : 'right', registry),
+          first([
+            // a row's own edge zone parks at its border station (the
+            // border-collapse rule: a text/pair border cell's in-token edge, a
+            // structure cell's flank) before the exit/dive fallbacks
+            ...border,
+            // The RIGHT zone lies past the extent: the flank first (a bar or a
+            // fence is a pixel of its own just outside the content), then the
+            // station outside the structure, and only then a flush content end —
+            // otherwise the far right of a trailing `x²` would type into the
+            // exponent instead of after the structure. The LEFT zone lies on the
+            // structure's ENTRY, where its own edge IS the content start (a
+            // letter there grows the base's name), so that edge goes first.
+            ...(side === 'right'
+              ? [flankOf(inv, hit.path, side), outsideOf(inv, hit.path, side), edgeOf(inv, hit.path, side)]
+              : [edgeOf(inv, hit.path, side), outsideOf(inv, hit.path, side)]),
+            enterSide(inv, hit.path, hit.fraction < 0.5 ? 'left' : 'right'),
             { kind: 'node', path: hit.path },
           ]) ?? fallback;
       } else {
         caret =
-          firstResolving(env, [
-            enterSide(env, hit.path, hit.fraction < 0.5 ? 'left' : 'right', registry),
+          first([
+            enterSide(inv, hit.path, hit.fraction < 0.5 ? 'left' : 'right'),
             { kind: 'node', path: hit.path },
           ]) ?? fallback;
       }
       break;
     }
   }
-  // One inventory with the walk: a state the walk skips is never a seat. A
-  // flush structure's retired content start (a power's base) maps to the row
-  // boundary that owns its spot, so a click there lands where the arrow keys
-  // rest and types the same way.
-  const resolved = caretResolvesIn(env, caret) ? caret : fallback;
-  return seatOf(env, resolved, registry);
+  // ONE inventory with the walk: a candidate that addresses no place is never a
+  // seat, and a place's own spelling is what the editor hands on — so a click
+  // cannot leave the caret on a state the arrow keys cannot reach, nor on a
+  // second spelling of a spot the walk spells differently. A candidate that
+  // addresses nothing at all (a click into a sealed interior) leans to the
+  // nearest place of the block around it; the document's own end is the last
+  // resort, never the answer for a click that told us where it was.
+  return (
+    first([caret]) ??
+    (caret.kind === 'empty' || hit.kind === 'placeholder' ? null : aroundSeat(inv, caretPathOf(caret), hit.fraction)) ??
+    fallback
+  );
 }

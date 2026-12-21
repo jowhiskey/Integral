@@ -69,6 +69,7 @@ const CORPUS: Record<string, unknown> = {
   unitLabel: { v: 2, root: unit(null, 'mm') },
   unitInExpr: { v: 2, root: expr(num(50), unit(null, 'mm'), glyph('+'), sym('a')) },
   juxtLegal: { v: 2, root: expr(num(5), sym('x')) },
+  quantity: { v: 2, root: unit(num(50), 'mm') },
   juxtSeam: { v: 2, root: expr(num(5), num(3)) },
   danglingOpen: { v: 2, root: expr(glyph('('), sym('a'), glyph('+'), sym('b')) },
   fnNoClose: { v: 2, root: expr({ type: 'fn', name: 'sin', args: [], close: false }, sym('x')) },
@@ -129,20 +130,32 @@ describe('editor renderer: per-type pinned structure', () => {
 
 
 
-  it('contract state shapes (v2): a legal juxtaposition renders the thin gap carrier, an illegal pair the classed marker, dangling parens are glyph cells', () => {
-    // A legal juxtaposition (num-sym implicit product): the thin, unpainted gap
-    // carrier — and it is registered as the ONE station's click target.
+  it('contract state shapes (v2): a licensed juxtaposition renders the product dot, the quantity bond the unpainted space, an illegal pair the classed marker, dangling parens are glyph cells', () => {
+    // A licensed juxtaposition (num-sym implicit product): the product dot —
+    // the multiplication sign juxtaposition abbreviates, painted — and it is
+    // registered as the ONE station's click target. It is its own click box, so
+    // it needs no mspace attributes.
     const legal = built('juxtLegal');
-    expect(shape(legal.math)).toBe('<math><mrow><mn>#5</mn><mspace></mspace><mi>#x</mi></mrow></math>');
+    expect(shape(legal.math)).toBe(`<math><mrow><mn>#5</mn><mo>#${'\u22C5'}</mo><mi>#x</mi></mrow></math>`);
     expect(legal.math.querySelector('.integral-seam')).toBeNull();
-    const legalGap = legal.math.querySelector('.integral-gap')!;
-    expect(legalGap.getAttribute('width')).toBe('0.1667em');
-    expect(legalGap.getAttribute('style')).toBeNull();
-    // a digit's own box: the pointer hits the gap itself, the row does not grow
-    expect(legalGap.getAttribute('height')).toBe('0.65em');
-    expect(legalGap.getAttribute('depth')).toBeNull();
-    expect(legal.seamGaps.get(legalGap)).toEqual({ path: [], index: 1, seat: 'pair' });
-    expect(legal.gapBySeam.get(`${pathKey([])}/1`)).toBe(legalGap);
+    const legalDot = legal.math.querySelector('.integral-dot')!;
+    expect(legalDot.getAttribute('class')).toBe('integral-dot');
+    expect(legalDot.textContent).toBe('\u22C5');
+    expect(legalDot.getAttribute('style')).toBeNull();
+    expect(legal.seamGaps.get(legalDot)).toEqual({ path: [], index: 1, seat: 'pair' });
+    expect(legal.gapBySeam.get(`${pathKey([])}/1`)).toBe(legalDot);
+    // The ONE legal adjacency that is not a product: the SI value-unit bond.
+    // `50 mm` is one quantity, so the gap paints nothing — but it keeps the
+    // digit-height box that is the pointer's target and the row's metric.
+    const quantity = built('quantity');
+    expect(shape(quantity.math)).toBe('<math><mrow><mn>#50</mn><mspace></mspace><mi>#mm</mi></mrow></math>');
+    const space = quantity.math.querySelector('.integral-gap')!;
+    expect(space.getAttribute('width')).toBe('0.1667em');
+    expect(space.getAttribute('height')).toBe('0.65em');
+    expect(space.getAttribute('depth')).toBeNull();
+    expect(space.getAttribute('style')).toBeNull();
+    expect(quantity.seamGaps.get(space)).toEqual({ path: [], index: 1, seat: 'pair' });
+    expect(quantity.gapBySeam.get(`${pathKey([])}/1`)).toBe(space);
     // OA-seam-family (2) seam: the classed mspace renders between the two
     // numbers — VISIBLY WIDE + RED (inline style), mirroring the string
     // renderer's SEAM_MARKER bytes; explicit height/depth (mspace defaults to
@@ -186,6 +199,32 @@ describe('editor renderer: per-type pinned structure', () => {
     expect(shape(built('mrootNullIndex').math)).toBe('<math><mroot><mn>#2</mn><mi>#□</mi></mroot></math>');
     // ... while a null index WITHOUT the flag stays the v1 square root.
     expect(shape(built('plainRootNullIndex').math)).toBe('<math><msqrt><mn>#2</mn></msqrt></math>');
+  });
+
+  it('the ARMED gap paints a neutral separation — no dot, no red — and never double-paints a carrier', () => {
+    // A space press at a cell edge arms the force-a-fresh-cell boundary and
+    // changes no tree, so the gap has no carrier of its own: the renderer is
+    // told where the armed boundary stands and paints the plain `.integral-gap`
+    // space there — the separation, decided by the NEXT key.
+    const built = (root: NodeJson, armedGap?: { path: (string | number)[]; index: number }) =>
+      buildMathML(fromJSON({ v: 2, root }), document, armedGap === undefined ? {} : { armedGap: armedGap as never });
+    // `5+|x` armed after the glyph: the thin space sits BETWEEN the cells
+    expect(shape(built(expr(num(5), glyph('+'), sym('x')), { path: [], index: 2 }).math)).toBe(
+      '<math><mrow><mn>#5</mn><mo>#+</mo><mspace></mspace><mi>#x</mi></mrow></math>',
+    );
+    const opened = built(expr(num(5), glyph('+'), sym('x')), { path: [], index: 2 });
+    const gapEl = opened.math.querySelector('.integral-gap')!;
+    expect(gapEl.getAttribute('width')).toBe('0.1667em');
+    expect(opened.math.querySelector('.integral-dot')).toBeNull();
+    expect(opened.math.querySelector('.integral-seam')).toBeNull();
+    // … at a ROW END, after the last cell
+    expect(shape(built(expr(num(12)), { path: [], index: 1 }).math)).toBe(
+      '<math><mrow><mn>#12</mn><mspace></mspace></mrow></math>',
+    );
+    // … and never where a carrier already stands: one per pixel
+    const occupied = built(expr(num(5), num(3)), { path: [], index: 1 });
+    expect(occupied.math.querySelectorAll('mspace').length).toBe(1);
+    expect(occupied.math.querySelector('.integral-gap')).toBeNull();
   });
 });
 
