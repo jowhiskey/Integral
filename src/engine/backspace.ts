@@ -460,6 +460,30 @@ function tokenDeath(env: Envelope, path: Path, functions: ReadonlySet<string> = 
   return { kind: 'token-death', ops: [{ op: 'place', node: rowClone(row, cells), at: replacePosOfRef(refOfPath(ref.path)), to: freed }], caret: freed };
 }
 
+/** The replacement a shrunk token writes, or the CALL it re-folds into: a run
+ *  that now reads as a served function name directly before a `(` glyph hands
+ *  the span to the call, and the caret lands where the fold put it. Null when
+ *  the cell is not that case, and the replacement places in situ. One reading
+ *  for both keys — the shrink is the same event whichever side the character
+ *  left, and the forward mirror must not grow a second copy of it. */
+function foldIntoCall(
+  env: Envelope,
+  ref: Ref,
+  replacement: NodeJson,
+  functions: ReadonlySet<string>,
+): { readonly ops: readonly Op[]; readonly to: Caret } | null {
+  if (ref.at !== 'cell') return null;
+  const rowPath = ref.path;
+  const row = nodeAt(env, rowPath);
+  if (row === null || row.type !== 'expr') return null;
+  const cells = [...rowArgs(row)];
+  cells[ref.index] = replacement;
+  const fold = callFoldAt(cells, ref.index, (name) => functions.has(name));
+  if (fold === null) return null;
+  const to = foldedCaret(rowPath, ref.index);
+  return { ops: [{ op: 'place', node: { type: 'expr', cells: fold.cells } as NodeJson, at: replacePosOfRef(refOfPath(rowPath)), to }], to };
+}
+
 /** One character leaves a num/sym/unit token at `drop`; the shortened
  *  replacement places in situ — the dot flag regenerates from the text
  *  (deleting the trailing dot clears it), the unit label re-validates: a
@@ -474,24 +498,8 @@ function charDrop(env: Envelope, node: NodeJson, path: Path, drop: number, to: C
     if (next === '') return tokenDeath(env, path, ctx.functions);
     const replacement = node.type === 'sym' ? symOf(next) : numFromText(next);
     if (replacement === null) return tokenDeath(env, path, ctx.functions); // a bare `.` is unrepresentable
-    // A run that shrinks INTO a served function name directly before a `(`
-    // glyph hands the span to the call (the same adjacency fold as a death).
-    if (ref.at === 'cell') {
-      const row = nodeAt(env, ref.path);
-      if (row !== null && row.type === 'expr') {
-        const cells = [...rowArgs(row)];
-        cells[ref.index] = replacement;
-        const fold = callFoldAt(cells, ref.index, (name) => ctx.functions.has(name));
-        if (fold !== null) {
-          const foldTo = foldedCaret(ref.path, ref.index);
-          return {
-            kind: 'char',
-            ops: [{ op: 'place', node: { type: 'expr', cells: fold.cells } as NodeJson, at: replacePosOfRef(refOfPath(ref.path)), to: foldTo }],
-            caret: foldTo,
-          };
-        }
-      }
-    }
+    const fold = foldIntoCall(env, ref, replacement, ctx.functions);
+    if (fold !== null) return { kind: 'char', ops: fold.ops, caret: fold.to };
     return { kind: 'char', ops: [{ op: 'place', node: replacement, at: replacePosOfRef(ref), to }], caret: to };
   }
   return noopDecision(to);
@@ -516,19 +524,24 @@ function ctrlLeftRun(env: Envelope, node: NodeJson, path: Path, index: number, c
 
 // ——— sub labels ———
 
-function subLabelChar(node: NodeJson, path: Path, label: SubLabel, index: number): BackspaceDecision {
+/** One character leaves a label at `drop`: the shortened subscript, or null when
+ *  a NON-empty remainder breaks the label's shape (both keys refuse that
+ *  silently). Shrinking to the EMPTY string is legal — the incomplete state,
+ *  which renders □. Backspace and Delete drop on opposite sides of the caret, so
+ *  the drop index is the only thing that differs between the two readers. */
+function shrinkSubLabel(node: NodeJson, label: SubLabel, drop: number): NodeJson | null {
   const text = subLabelText(node, label);
-  const drop = index - 1;
   const next = text.slice(0, drop) + text.slice(drop + 1);
-  const ref = refOfPath(path);
-  // Shrinking a label to the EMPTY string is legal (the incomplete state —
-  // the script renders □); only a shape-breaking NON-empty remainder no-ops.
-  if (next !== '' && !subLabelShapeOk(label, next)) {
-    return noopDecision({ kind: 'token', path, index, label }); // a shape-breaking shrink: silent no-op
-  }
+  if (next !== '' && !subLabelShapeOk(label, next)) return null;
+  return subWithLabel(node, label, next);
+}
+
+function subLabelChar(node: NodeJson, path: Path, label: SubLabel, index: number): BackspaceDecision {
+  const drop = index - 1;
+  const grown = shrinkSubLabel(node, label, drop);
+  if (grown === null) return noopDecision({ kind: 'token', path, index, label }); // a shape-breaking shrink: silent no-op
   const to: Caret = { kind: 'token', path, index: drop, label };
-  const grown = subWithLabel(node, label, next);
-  return { kind: 'char', ops: [{ op: 'place', node: grown, at: replacePosOfRef(ref), to }], caret: to };
+  return { kind: 'char', ops: [{ op: 'place', node: grown, at: replacePosOfRef(refOfPath(path)), to }], caret: to };
 }
 
 /** The sub's empty-script death: the sub goes, the base survives as
@@ -1440,24 +1453,8 @@ function forwardText(
   if (node.type === 'sym') {
     if (keep === '') return delTokenDeath(env, path, ctx.functions);
     const replacement = symOf(keep);
-    // A run that shrinks INTO a served function name directly before a `(`
-    // glyph hands the span to the call (the forward mirror of the BS fold).
-    if (ref.at === 'cell') {
-      const row = nodeAt(env, ref.path);
-      if (row !== null && row.type === 'expr') {
-        const cells = [...rowArgs(row)];
-        cells[ref.index] = replacement;
-        const fold = callFoldAt(cells, ref.index, (name) => ctx.functions.has(name));
-        if (fold !== null) {
-          const foldTo = foldedCaret(ref.path, ref.index);
-          return {
-            kind: 'char',
-            ops: [{ op: 'place', node: { type: 'expr', cells: fold.cells } as NodeJson, at: replacePosOfRef(refOfPath(ref.path)), to: foldTo }],
-            caret: foldTo,
-          };
-        }
-      }
-    }
+    const fold = foldIntoCall(env, ref, replacement, ctx.functions);
+    if (fold !== null) return { kind: 'char', ops: fold.ops, caret: fold.to };
     return { kind: 'char', ops: [{ op: 'place', node: replacement, at: replacePosOfRef(ref), to }], caret: to };
   }
   if (node.type === 'num') {
@@ -1525,10 +1522,9 @@ function delSubSpot(
     // faces the `=` — the glyph zone, exactly like every other lhs end
     return ctx.lhsEnd !== null ? assignGlyphDeleteFwd(env, ctx.lhsEnd, ctx.functions) : delNoop(caret);
   }
-  const next = text.slice(0, caret.index) + text.slice(caret.index + 1);
-  if (next !== '' && !subLabelShapeOk(caret.label, next)) return delNoop(caret);
-  const grown = subWithLabel(node, caret.label, next);
-  return { kind: 'char', ops: [{ op: 'place', node: grown, at: replacePosOfRef(refOfPath(caret.path)), to: caret }], caret };
+  const next = shrinkSubLabel(node, caret.label, caret.index);
+  if (next === null) return delNoop(caret);
+  return { kind: 'char', ops: [{ op: 'place', node: next, at: replacePosOfRef(refOfPath(caret.path)), to: caret }], caret };
 }
 
 /** Del at a row's own SEAM: the cell in front of the place (the shared
