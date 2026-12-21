@@ -70,10 +70,12 @@ const keysOf = (doc: Envelope): string[] => stations(doc).stations.map((s) => s.
 
 describe('a slot whose content owns no place', () => {
   it('enters a power at its exponent when the base is a unit label', () => {
-    // The live repro: `sin(mm)` with `mm` a unit label, the caret behind the
-    // argument, `^` then `2`. With a symbol base the same keys always worked.
+    // The live repro, on a NON-STANDARD exponent: `sin(mm)` with `mm` a unit
+    // label, the caret behind the argument, `^` then `4`. With a symbol base the
+    // same keys always worked. (`^2`/`^3` complete a STANDARD POWERED UNIT, which
+    // is one atomic quantity and lands BESIDE it — the test below, and RULES N10.)
     const seeded = at(initSession(env(fn('sin', unit(null, 'mm')))), { kind: 'row', path: [], index: 1 });
-    const powered = typeText('^2', seeded);
+    const powered = typeText('^4', seeded);
     expect(powered.root).not.toBeNull();
     // The caret rests at the end of the `2`, inside the exponent.
     expect(seatOf(powered)).toBe('t:0/exp/0#1');
@@ -89,6 +91,18 @@ describe('a slot whose content owns no place', () => {
       path: [],
       side: 'left',
     });
+  });
+
+  it('lands BESIDE the unit when the exponent completes a standard powered unit', () => {
+    // `sin(mm)` + `^` + `2` is `sin(mm²)` — one atomic quantity (N10). The fill
+    // seals the exponent it just wrote, so the caret cannot stay in it: it lands
+    // behind the unit, inside the call, exactly where the band's unit entry puts it.
+    const seeded = at(initSession(env(fn('sin', unit(null, 'mm')))), { kind: 'row', path: [], index: 1 });
+    const powered = typeText('^2', seeded);
+    expect(keysOf(envOf(powered)).filter((k) => k.includes('exp'))).toEqual([]);
+    // The station is the call row's gap behind the argument — the place that
+    // pixels the unit's right flank inside a call; the unit itself owns no interior.
+    expect(seatOf(powered)).toBe('j:#1');
   });
 
   it('ends a power on its base when the exponent is a unit label', () => {

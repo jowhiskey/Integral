@@ -57,6 +57,7 @@ import { EngineError } from './errors.js';
 import { reportNoop } from './noop.js';
 import {
   enclosingRowCell,
+  isStandardPoweredUnit,
   nearestAt,
   seatOrNearest,
   stations,
@@ -733,7 +734,24 @@ function pairCaret(base: Path, cell: number, newTok: NodeJson): Caret {
  *  fresh token's end. (The void intercept wraps leaves in an expr first,
  *  so this is the bare-fill backstop.) */
 const voidPlace = (ctx: Ctx, station: VoidStation, payload: NodeJson): EditingState =>
-  place(ctx, payload, posOf(station.ref), tokenEndCaret(pathOfRef(station.ref), payload));
+  place(
+    ctx,
+    payload,
+    posOf(station.ref),
+    unitCompletionCaret(ctx.env, station.ref, payload) ?? tokenEndCaret(pathOfRef(station.ref), payload),
+  );
+
+/** The landing a void fill leaves when it COMPLETES a standard powered unit. The
+ *  unit is one quantity, so the caret lands BESIDE it — never inside the exponent
+ *  the very fill just sealed (`sin(mm)` + `^` + `2` → the caret behind `mm²`,
+ *  the same landing the band's unit entry takes). Null for every other fill. */
+function unitCompletionCaret(env: Envelope, ref: Ref, payload: NodeJson): Caret | null {
+  if (ref.at !== 'slot' || ref.slot !== 'exp') return null;
+  const owner = nodeAt(env, ref.path);
+  if (owner === null || owner.type !== 'pow') return null;
+  const filled = { ...owner, exp: payload } as NodeJson;
+  return isStandardPoweredUnit(filled) ? { kind: 'node', path: ref.path, side: 'right' } : null;
+}
 
 /** Pair the station's node with a freshly typed token, wrapped in ONE expr
  *  (v2): the ordinary after-station pairs node→token (caret on the fresh
@@ -1700,7 +1718,23 @@ const spliceExprCell = (
   index: number,
   cell: NodeJson,
   to: Caret,
-): EditingState => place(ctx, cell, { at: 'row', path: exprPath, index }, to);
+): EditingState => place(ctx, cell, { at: 'row', path: exprPath, index }, unitSpliceCaret(ctx.env, exprPath, index, cell) ?? to);
+
+/** The landing a freshly spliced cell leaves when the splice COMPLETES a standard
+ *  powered unit: beside the unit, never inside the exponent it just sealed
+ *  (`sin(mm)` + `^` + `2`). Null for every other splice. */
+function unitSpliceCaret(env: Envelope, exprPath: Path, index: number, cell: NodeJson): Caret | null {
+  if (index !== 0) return null;
+  const ref = refOfPath(exprPath);
+  if (ref.at !== 'slot' || ref.slot !== 'exp') return null;
+  const row = nodeAt(env, exprPath);
+  if (row === null || row.type !== 'expr' || rowArgs(row).length !== 0) return null;
+  const owner = nodeAt(env, ref.path);
+  if (owner === null || owner.type !== 'pow') return null;
+  return isStandardPoweredUnit({ ...owner, exp: cell } as NodeJson)
+    ? { kind: 'node', path: ref.path, side: 'right' }
+    : null;
+}
 
 /** The token caret at the fresh cell's in-token end. */
 const freshCellCaret = (exprPath: Path, index: number, cell: NodeJson): Caret =>
@@ -2711,7 +2745,7 @@ export function typeToken(state: EditingState, token: TypedToken, opts: { readon
       const hostPath = pathOfRef(spot.ref);
       const to: Caret = wrapped.cell.type === 'glyph'
         ? { kind: 'row', path: hostPath, index: 1 }
-        : tokenEndCaret([...hostPath, 0], wrapped.cell);
+        : (unitCompletionCaret(ctx.env, spot.ref, wrapped.cell) ?? tokenEndCaret([...hostPath, 0], wrapped.cell));
       // A BROKEN slot still holds a row (the empty one), so it is REPLACED —
       // filling a pending operand, not inserting into an empty slot. It fills
       // with the BARE token, the spelling a sealed base keeps, so every

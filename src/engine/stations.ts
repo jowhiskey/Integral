@@ -99,6 +99,7 @@ import {
 } from './caret.js';
 import { containerClosed } from './internal.js';
 import { exprAdjacencyLegal } from '../ast/nodes.js';
+import { isLengthUnit } from '../ast/vocabulary.js';
 
 // ——— What a place is ———
 
@@ -215,6 +216,51 @@ function soloBaseRowOf(env: Envelope, rowPath: Path): NodeJson | null {
   const owner = refOfPath(rowPath);
   if (owner.at !== 'slot' || owner.slot !== 'base') return null;
   return nodeAt(env, owner.path)?.type === 'pow' ? cell : null;
+}
+
+/** The ONE node a slot content is: the content itself, or the single cell of the
+ *  one-cell row the keys mint (`exp: expr([num])`, `base: expr([cell])`). Null
+ *  for a row holding anything but one cell. A slot's content reads the same in
+ *  both spellings, so every rule asks through this. */
+function soleCellOf(node: NodeJson): NodeJson | null {
+  if (node.type !== 'expr') return node;
+  const args = rowArgs(node);
+  const cell = args.length === 1 ? args[0] : null;
+  return cell === null || cell === undefined ? null : cell;
+}
+
+/** The unit label a slot content is, in either spelling. Null when the content is
+ *  not one bare unit (a quantity row, a token, a structure). */
+function unitLabelOf(node: NodeJson): string | null {
+  const cell = soleCellOf(node);
+  return cell !== null && cell.type === 'unit' ? cell.unit : null;
+}
+
+/**
+ * A STANDARD POWERED UNIT — `mm²`, `m³`, `in²`: a length unit raised to a literal
+ * 2 or 3.
+ *
+ * The exponent of such a power is part of the unit's IDENTITY (an area or a
+ * volume), not an operand. The SI binds a prefix to the unit before the exponent,
+ * so `mm²` is (mm)² and every length unit has a standard square and cube; a caret
+ * standing in the `2` would make one written quantity read as two things, and the
+ * whole `mm²` deletes as one. Its exponent therefore owns NO place — the
+ * structure is entered, typed beside and deleted from its flanks, and the unit
+ * itself is entered through the unit entry (the band), never by standing inside
+ * it. The exponent of every OTHER power stays an ordinary editable token: an
+ * exponent of 1, 4, 5, a non-literal exponent, a non-length base (`kg²`), a base
+ * that is still a symbol rather than a unit, and a power over a quantity row.
+ */
+export function isStandardPoweredUnit(node: NodeJson): boolean {
+  if (node.type !== 'pow') return false;
+  const exp = slotValue(node, 'exp');
+  const power = exp === null ? null : soleCellOf(exp);
+  if (power === null || power.type !== 'num') return false;
+  const value = Number((power as { value: number }).value);
+  if (value !== 2 && value !== 3) return false;
+  const base = slotValue(node, 'base');
+  const label = base === null ? null : unitLabelOf(base);
+  return label !== null && isLengthUnit(label);
 }
 
 /** The nearest row CELL holding the node at `path` — the cell a slot path
@@ -1123,6 +1169,10 @@ class Builder {
       this.endsAt.set(pathKey([...path, slot]), ends);
       return ends;
     }
+    // A standard powered unit's exponent is part of the unit, not an operand:
+    // it owns no place, so the column is crossed like a glyph and the structure
+    // is entered, typed beside and deleted from its flanks.
+    if (owner.type === 'pow' && slot === 'exp' && isStandardPoweredUnit(owner)) return NO_ENDS;
     return this.buildNode(content, [...path, slot], v);
   }
 
@@ -1145,6 +1195,8 @@ class Builder {
    *  instead of standing on a phantom □ that is not there. */
   private arrival(owner: NodeJson, path: Path, slot: SlotName): number | null {
     if (!activeSlots(owner).includes(slot)) return null;
+    // A sealed exponent is not a line: nothing arrives inside a powered unit.
+    if (owner.type === 'pow' && slot === 'exp' && isStandardPoweredUnit(owner)) return null;
     const place = contentEndPlace(this.env, owner, path, slot);
     return place === null ? null : this.place(place, NO_VERTICAL);
   }
@@ -1347,7 +1399,9 @@ function contentEndOf(env: Envelope, node: NodeJson, path: Path): Place | null {
     case 'pow':
     case 'root': {
       const slots = activeSlots(node);
-      const slot = slotContentEnd[node.type] ?? slots[slots.length - 1];
+      // A standard powered unit ends on its BASE: the exponent owns no place, so
+      // a vertical arrival lands beside the unit, never inside it.
+      const slot = isStandardPoweredUnit(node) ? 'base' : (slotContentEnd[node.type] ?? slots[slots.length - 1]);
       return slot === undefined ? null : contentEndPlace(env, node, path, slot);
     }
     case 'assign': {

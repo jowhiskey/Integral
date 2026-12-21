@@ -105,6 +105,38 @@ function deriveDefaultUnits(): string[] {
   return [...units].sort();
 }
 
+/** Length-unit classification, cached per symbol: the answer is a pure function
+ *  of a frozen unit table, and the station builder asks it on every keypress
+ *  that stands beside a powered unit. */
+const LENGTH_UNITS = new Map<string, boolean>();
+
+/**
+ * True iff `symbol` is a unit of dimension LENGTH (L¹) — the units whose square
+ * is an area and whose cube a volume.
+ *
+ * This is the SI convention, not a whitelist: a prefix binds to the unit BEFORE
+ * an exponent (`mm²` is (mm)², not 10⁻³ m²), so every length unit has a standard
+ * square and cube. Derived from the same mathjs instance the AST evaluates with,
+ * so a host unit registered through `defineUnits` is classified by the same rule
+ * (`Nmm` is force/length, never a length), and `in`/`ft` are length exactly as
+ * `mm`/`m` are. Units that are ALREADY an area or a volume (`l`, `L`, `sqft`,
+ * `acre`) are not length units and can never be squared into something standard.
+ */
+export function isLengthUnit(symbol: string): boolean {
+  const cached = LENGTH_UNITS.get(symbol);
+  if (cached !== undefined) return cached;
+  let length = false;
+  try {
+    const unit = (math as unknown as { unit: (name: string) => { dimensions: readonly number[] } }).unit(symbol);
+    const dims = unit.dimensions;
+    length = dims.length > 1 && dims.every((power, i) => power === (i === 1 ? 1 : 0));
+  } catch {
+    length = false; // not a resolvable unit: never a length
+  }
+  LENGTH_UNITS.set(symbol, length);
+  return length;
+}
+
 /** Default static vocabulary — standard mathjs constant/unit set; hosts override once. */
 export const defaultStaticVocabulary: StaticVocabulary = {
   constants: [...MATHJS_CONSTANTS],
