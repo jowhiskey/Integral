@@ -39,6 +39,7 @@ import {
   initSession,
   resolveBoundary,
   resolveMove,
+  seatOrNearest,
   stations,
   typeToken,
   type Caret,
@@ -372,6 +373,23 @@ describe('the model’s floor', () => {
         expect(typedRowed.root, `${name}: ${side} flank`).toEqual(typedBare.root);
       }
     }
+  });
+
+  it('seats a landing that names no place, and leaves a resolving caret alone', () => {
+    // An insertion builds its landing by hand around whatever it grabbed; when
+    // the neighbour owns no row to stand in, that caret names nothing and the
+    // reducer throws it out. The landing asks for the nearest place instead.
+    const e = env(expr(num(5), sym('x')));
+    const bogus: Caret = { kind: 'slot', path: [1], slot: 'exp' }; // no such slot
+    expect(stations(e).stationOf(bogus)).toBeNull();
+    const seat = seatOrNearest(e, bogus);
+    expect(seat).not.toBeNull();
+    expect(stations(e).stationOf(seat as Caret)).not.toBeNull();
+    // A caret that RESOLVES keeps its own spelling: a landing is seated, never
+    // normalized into a different spelling of the same place.
+    const resolving: Caret = { kind: 'row', path: [], index: 0 };
+    expect(stations(e).stationOf(resolving)).not.toBeNull();
+    expect(seatOrNearest(e, resolving)).toEqual(resolving);
   });
 
   it('has no places at all for an envelope the contract would refuse', () => {

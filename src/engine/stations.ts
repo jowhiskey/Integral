@@ -1437,6 +1437,27 @@ export function nearestAt(inv: Inventory, path: Path): Station | null {
 }
 
 /**
+ * A LANDING, seated: the caret as given when it names a place, else the nearest
+ * place at or around its path. A key that builds a structure around content it
+ * grabbed can name a place the result does not have: an atomic neighbour (a bare
+ * unit label, a glyph) owns no row to stand in, so the caret the key wrote names
+ * nothing. The reducer throws such a caret out; an insertion asks this first and
+ * rests on the nearest real place.
+ *
+ * A caret that DOES resolve comes back unchanged — an alias keeps its spelling.
+ * Only `seated` normalises to the station's own spelling. And only LANDINGS come
+ * through here: a typed key must name the place it acts on, which is what the
+ * corpus property pin asserts.
+ */
+export function seatOrNearest(env: Envelope, caret: Caret): Caret | null {
+  const inv = stations(env);
+  if (inv.stationOf(caret) !== null) return caret;
+  if (caret.kind === 'empty') return null;
+  const path = caret.kind === 'slot' ? [...caret.path, caret.slot] : caret.path;
+  return nearestAt(inv, path)?.caret ?? null;
+}
+
+/**
  * True iff the caret names a PLACE in this envelope (the defined empty-formula
  * caret included). This is the validity question every reader asks — the
  * reducer guards every op with it, typing and deletion refuse an unresolvable

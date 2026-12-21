@@ -6,7 +6,7 @@
 // never here. One typed token = exactly one mechanical op = one log entry;
 // typing-run coalescing folds consecutive typed tokens into the open unit.
 //
-// Station model: every key reads the STATION the caret addresses
+// TypingStation model: every key reads the STATION the caret addresses
 // (`stations(env)`), never the caret's shape. Each place is one of four spots
 // — a VOID (operand-expected: empty root, empty fixed slot, null args cell),
 // a TOKEN (a num/sym/label at a text offset), a SEAM (a row's junction), or an
@@ -42,6 +42,7 @@ import {
   pathOfRef,
   refOfPath,
   rowArgs,
+  sameCaret,
   slotIsBroken,
   slotValue,
   subLabelText,
@@ -54,7 +55,14 @@ import {
 } from './caret.js';
 import { EngineError } from './errors.js';
 import { reportNoop } from './noop.js';
-import { enclosingRowCell, nearestAt, stations, type Spot, type Station as Place } from './stations.js';
+import {
+  enclosingRowCell,
+  nearestAt,
+  seatOrNearest,
+  stations,
+  type Spot,
+  type Station as Place,
+} from './stations.js';
 
 import {
   refPosition,
@@ -228,7 +236,7 @@ interface VoidStation {
   readonly path: Path;
 }
 
-type Station = TokenStation | SeamStation | AfterStation | VoidStation;
+type TypingStation = TokenStation | SeamStation | AfterStation | VoidStation;
 
 /** The text a token station addresses: the caret's sub label when the node
  *  is a sub, else the node's own token text. */
@@ -243,7 +251,7 @@ const juxtaposeSide = (offset: number, len: number): 'before' | 'after' | 'split
  *  This is the whole of the policy's station reading: the inventory says which
  *  kind the place is, the tree supplies the node the key edits. Nothing here
  *  re-derives a station from the caret's shape. */
-function stationFromSpot(env: Envelope, spot: Spot): Station {
+function stationFromSpot(env: Envelope, spot: Spot): TypingStation {
   switch (spot.kind) {
     case 'void':
       return { kind: 'void', ref: spot.ref, path: pathOfRef(spot.ref) };
@@ -854,7 +862,7 @@ function fnSeamSplice(ctx: Ctx, station: SeamStation, cell: NodeJson): EditingSt
 // ——— The non-expr typing surface (v2: stations outside expr rows are voids,
 //      fn-row seams, bare seeded tokens, and whole-structure flanks) ———
 
-function nonExprLeaf(ctx: Ctx, station: Station, tok: NodeJson, text: string): EditingState {
+function nonExprLeaf(ctx: Ctx, station: TypingStation, tok: NodeJson, text: string): EditingState {
   switch (station.kind) {
     case 'void':
       return voidPlace(ctx, station, tok);
@@ -902,7 +910,7 @@ function nonExprLeaf(ctx: Ctx, station: Station, tok: NodeJson, text: string): E
 }
 
 /** The dot key outside exprs (`0.` birth / decimal join). */
-function nonExprDot(ctx: Ctx, station: Station): EditingState {
+function nonExprDot(ctx: Ctx, station: TypingStation): EditingState {
   const dotted = numFromText('0.');
   if (dotted === null) return ctx.state;
   if (station.kind === 'tok') {
@@ -922,7 +930,7 @@ function nonExprDot(ctx: Ctx, station: Station): EditingState {
 /** A glyph token (operator / paren) outside exprs: splices into the wrapping
  *  expr at the station's edge; an interior token offset splits the token
  *  around the glyph cell. */
-function nonExprGlyph(ctx: Ctx, station: Station, glyph: ExprGlyph): EditingState {
+function nonExprGlyph(ctx: Ctx, station: TypingStation, glyph: ExprGlyph): EditingState {
   const cell = glyphJson(glyph);
   if (station.kind === 'tok') {
     const { node, ref, offset } = station;
@@ -998,7 +1006,7 @@ function contentRightOf(env: Envelope, ref: Ref): boolean {
 /** `(` outside an expr: head conversion for a known-function symbol, else
  *  the ordinary `(` glyph cell (v2: no group is created — parens are flat
  *  glyph cells). */
-function nonExprOpen(ctx: Ctx, station: Station): EditingState {
+function nonExprOpen(ctx: Ctx, station: TypingStation): EditingState {
   if (station.kind === 'tok' && station.node.type === 'sym' && functionSetOf(ctx.state).has(tokenText(station.node))) {
     return convertHead(ctx, station.node, station.path, station.ref);
   }
@@ -1253,7 +1261,7 @@ function commaKey(ctx: Ctx): EditingState {
 
 // ——— Structure keys outside exprs (re-expressed for v2: slots hold exprs) ———
 
-function nonExprStructureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow'): EditingState {
+function nonExprStructureKey(ctx: Ctx, station: TypingStation, kind: 'divide' | 'pow'): EditingState {
   const mk = (a: NodeJson | null, b: NodeJson | null): NodeJson => structJsonOf(kind, a, b);
   const { left: leftSlot, right: rightSlot, entry: entrySlot } = STRUCT_SLOTS[kind];
   /** The caret the built structure leaves: the grabbed content's own start when
@@ -1324,7 +1332,7 @@ function nonExprStructureKey(ctx: Ctx, station: Station, kind: 'divide' | 'pow')
 // ——— The `=` key outside exprs (root void / bare seeded token / root
 //      structure flank; inside a root expr the exprAssignKey path fires) ———
 
-function nonExprAssign(ctx: Ctx, station: Station): EditingState {
+function nonExprAssign(ctx: Ctx, station: TypingStation): EditingState {
   const root = ctx.env.root;
   if (root !== null && root.type === 'assign') return ctx.state; // nesting impossible by construction
   let lhs: NodeJson | null = null;
@@ -1407,7 +1415,7 @@ function typingCtx(
 
 /** The station a programmatic insertion starts from: the same context every
  *  typed key reads (`typingCtx`), with the caret's own station attached. */
-function resolvableStationOf(state: EditingState): { ctx: Ctx; station: Station } {
+function resolvableStationOf(state: EditingState): { ctx: Ctx; station: TypingStation } {
   const { ctx, spot } = typingCtx(state);
   return { ctx, station: stationFromSpot(ctx.env, spot) };
 }
@@ -1415,7 +1423,7 @@ function resolvableStationOf(state: EditingState): { ctx: Ctx; station: Station 
 /** The same, for an insertion that acts on the ROW: a structure key or `_` at
  *  a boundary splices/grasp around the boundary, exactly like a typed key, so
  *  the station is the boundary rather than the token edge that spells it. */
-function resolvableRowStationOf(state: EditingState): { ctx: Ctx; station: Station } {
+function resolvableRowStationOf(state: EditingState): { ctx: Ctx; station: TypingStation } {
   const { ctx, spot } = typingCtx(state);
   const bounds = ctx.bounds;
   if (bounds !== null) {
@@ -1456,8 +1464,24 @@ function forwardCellOf(
   return { path: ref.path, index: i, drop: i >= args.length || args[i] === null };
 }
 
+/** A LANDING, seated: a caret an insertion built by hand rests on the nearest
+ *  place when the shape it names is not one (an atomic neighbour — a bare unit
+ *  label, a glyph — owns no row to stand in). The reducer's invariant then holds
+ *  by construction for every insertion surface. Typing is deliberately NOT
+ *  wrapped: a typed key must name the place it acts on, and the corpus property
+ *  pin asserts exactly that, so a seating there would hide the bug it looks for. */
+const seatedLanding = (state: EditingState): EditingState => {
+  const caret = seatOrNearest(envelopeOf(state), state.caret);
+  if (caret === null || sameCaret(caret, state.caret)) return state;
+  return { ...state, caret };
+};
+
 /** Root insertion outside an expr. */
 export function insertRoot(state: EditingState, opts: { readonly mroot?: boolean } = {}): EditingState {
+  return seatedLanding(insertRootAt(state, opts));
+}
+
+function insertRootAt(state: EditingState, opts: { readonly mroot?: boolean }): EditingState {
   const rootOf = (radicand: NodeJson | null): NodeJson =>
     (opts.mroot === true
       ? { type: 'root', radicand, index: null, mroot: true }
@@ -1522,6 +1546,10 @@ export function insertRoot(state: EditingState, opts: { readonly mroot?: boolean
  *  into the base (the shape the `(` key's known-function conversion uses);
  *  anywhere else the empty template juxtaposes as an expr-wrapped cell. */
 export function insertSubscript(state: EditingState): EditingState {
+  return seatedLanding(insertSubscriptAt(state));
+}
+
+function insertSubscriptAt(state: EditingState): EditingState {
   const empty = subJson('', '');
   const { ctx, station } = resolvableRowStationOf(state);
   const exprPath = exprRowAt(ctx.env, state.caret);
@@ -1576,6 +1604,10 @@ export type SuggestionCaret =
  *  after → the forward cell or an expr-wrapped juxtaposition.
  */
 export function insertSuggestion(state: EditingState, node: NodeJson, caret: SuggestionCaret): EditingState {
+  return seatedLanding(insertSuggestionAt(state, node, caret));
+}
+
+function insertSuggestionAt(state: EditingState, node: NodeJson, caret: SuggestionCaret): EditingState {
   const { ctx, station } = resolvableStationOf(state);
   const env = ctx.env;
   const caretAt = (base: Path): Caret => {
@@ -1718,7 +1750,7 @@ function spliceExprSym(ctx: Ctx, exprPath: Path, at: number, letters: string): E
  *  own index; a token edge is the adjacent seam (offset 0 → before the cell,
  *  end → after it); a node caret on a glyph cell is the seam after the glyph.
  *  Null for interior token offsets (the caller splits the token there). */
-function exprSeamOfStation(station: Station, exprPath: Path, cellCount: number): number | null {
+function exprSeamOfStation(station: TypingStation, exprPath: Path, cellCount: number): number | null {
   switch (station.kind) {
     case 'seam':
       return samePath(station.path, exprPath) ? station.index : null;
@@ -1953,7 +1985,7 @@ const STRUCT_SLOTS: Readonly<Record<'divide' | 'pow', { left: SlotName; right: S
  *  ending at the seam (row start, a glyph cell left of it) splices the empty
  *  template and moves nothing.
  *  Slots hold exprs (exprWrap). One place op = one undo unit. */
-function exprStructureKey(ctx: Ctx, exprPath: Path, station: Station, kind: 'divide' | 'pow'): EditingState {
+function exprStructureKey(ctx: Ctx, exprPath: Path, station: TypingStation, kind: 'divide' | 'pow'): EditingState {
   const slots = STRUCT_SLOTS[kind];
   const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
   let i: number | null = null;
@@ -2012,7 +2044,7 @@ function exprStructureKey(ctx: Ctx, exprPath: Path, station: Station, kind: 'div
  *  Caret at the rhs start. A token interior splits the token into the two
  *  sides. In a NON-root expr the key is a silent no-op (assign only at the
  *  root). One place op = one undo unit. */
-function exprAssignKey(ctx: Ctx, exprPath: Path, station: Station): EditingState {
+function exprAssignKey(ctx: Ctx, exprPath: Path, station: TypingStation): EditingState {
   if (exprPath.length !== 0) return ctx.state; // not the root
   const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
   let i: number;
@@ -2044,7 +2076,7 @@ function exprAssignKey(ctx: Ctx, exprPath: Path, station: Station): EditingState
  *  added only when no content stands right of the caret in the expr).
  *  Returns the converted state, or null to take the ordinary `(` glyph path.
  *  Structural: the conversion is its own undo unit. */
-function exprT5Convert(ctx: Ctx, exprPath: Path, station: Station): EditingState | null {
+function exprT5Convert(ctx: Ctx, exprPath: Path, station: TypingStation): EditingState | null {
   const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
   let headIndex: number | null = null;
   if (station.kind === 'tok') {
@@ -2090,7 +2122,7 @@ function exprT5Convert(ctx: Ctx, exprPath: Path, station: Station): EditingState
  *  exprs — the comma SPLITS the arg at the caret, the left run stays in the
  *  arg, the right run becomes a fresh following arg (null when empty — the
  *  bare-render rule); the caret lands at the new arg's start. */
-function exprCommaKey(ctx: Ctx, exprPath: Path, station: Station): EditingState {
+function exprCommaKey(ctx: Ctx, exprPath: Path, station: TypingStation): EditingState {
   const ref = refOfPath(exprPath);
   if (ref.at !== 'cell') return ctx.state;
   const fn = nodeAt(ctx.env, ref.path);
@@ -2119,7 +2151,7 @@ function exprCommaKey(ctx: Ctx, exprPath: Path, station: Station): EditingState 
 function insertRootInExpr(
   ctx: Ctx,
   exprPath: Path,
-  station: Station,
+  station: TypingStation,
   rootOf: (radicand: NodeJson | null) => NodeJson,
 ): EditingState {
   const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
@@ -2161,7 +2193,7 @@ function insertRootInExpr(
 /** Subscript insertion inside an expr: the left-adjacent sym cell converts
  *  into the sub cell (the `(`-key conversion shape); anywhere else the empty
  *  sub template splices in as a fresh cell at the seam. */
-function insertSubscriptInExpr(ctx: Ctx, exprPath: Path, station: Station): EditingState {
+function insertSubscriptInExpr(ctx: Ctx, exprPath: Path, station: TypingStation): EditingState {
   const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
   const baseCaret = (p: Path): Caret => ({ kind: 'token', path: p, index: 0, label: 'base' });
   const scriptCaret = (p: Path): Caret => ({ kind: 'token', path: p, index: 0, label: 'sub' });
@@ -2224,7 +2256,7 @@ function voidExprCell(token: TypedToken): { readonly expr: NodeJson; readonly ce
 }
 
 /** Digits inside an expr (leaf num token). */
-function exprDigitKey(ctx: Ctx, exprPath: Path, station: Station, digits: string): EditingState {
+function exprDigitKey(ctx: Ctx, exprPath: Path, station: TypingStation, digits: string): EditingState {
   const num = numFromText(digits);
   if (num === null) return ctx.state;
   const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
@@ -2285,7 +2317,7 @@ function exprDigitKey(ctx: Ctx, exprPath: Path, station: Station, digits: string
 }
 
 /** Letters inside an expr (leaf sym token). */
-function exprLetterKey(ctx: Ctx, exprPath: Path, station: Station, letters: string): EditingState {
+function exprLetterKey(ctx: Ctx, exprPath: Path, station: TypingStation, letters: string): EditingState {
   const sym = symFromText(letters);
   const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
   if (station.kind === 'tok') {
@@ -2340,7 +2372,7 @@ function exprLetterKey(ctx: Ctx, exprPath: Path, station: Station, letters: stri
 }
 
 /** The dot key inside an expr (`0.` birth / decimal join). */
-function exprDotKey(ctx: Ctx, exprPath: Path, station: Station): EditingState {
+function exprDotKey(ctx: Ctx, exprPath: Path, station: TypingStation): EditingState {
   const dotted = numFromText('0.');
   if (dotted === null) return ctx.state;
   const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
@@ -2373,7 +2405,7 @@ function exprDotKey(ctx: Ctx, exprPath: Path, station: Station): EditingState {
 
 /** Splice one glyph cell into the expr at the caret's seam (operators, parens);
  *  an interior token offset splits the token around the glyph cell. */
-function exprGlyphKey(ctx: Ctx, exprPath: Path, station: Station, glyph: ExprGlyph): EditingState {
+function exprGlyphKey(ctx: Ctx, exprPath: Path, station: TypingStation, glyph: ExprGlyph): EditingState {
   const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
   const i = exprSeamOfStation(station, exprPath, cells.length);
   if (i !== null) return spliceExprCell(ctx, exprPath, i, glyphJson(glyph), afterGlyphCaret(exprPath, i));
@@ -2397,7 +2429,7 @@ function exprGlyphKey(ctx: Ctx, exprPath: Path, station: Station, glyph: ExprGly
  *  key either joins, or starts the new cell the space opened. The paint is the
  *  overlay's job (a NEUTRAL gap — no dot, no red — until the key decides).
  *  Units and subs are atomic cells, never cut. */
-function exprSpaceKey(ctx: Ctx, exprPath: Path, station: Station): EditingState {
+function exprSpaceKey(ctx: Ctx, exprPath: Path, station: TypingStation): EditingState {
   const cells = rowArgs(nodeAt(ctx.env, exprPath) as NodeJson);
   // A row with no cell has nothing to separate from: the defined no-op.
   if (cells.length === 0) return ctx.state;
@@ -2418,7 +2450,7 @@ function exprSpaceKey(ctx: Ctx, exprPath: Path, station: Station): EditingState 
 }
 
 /** One typed token inside an expr row (the flat surface). */
-function exprTypeToken(ctx: Ctx, exprPath: Path, station: Station, token: TypedToken): EditingState {
+function exprTypeToken(ctx: Ctx, exprPath: Path, station: TypingStation, token: TypedToken): EditingState {
   switch (token.t) {
     case 'space':
       return exprSpaceKey(ctx, exprPath, station);

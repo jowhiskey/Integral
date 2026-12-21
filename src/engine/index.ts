@@ -1,6 +1,6 @@
 // Editing engine entry point: ops as values, the reducer, undo, the caret
-// type, nav profiles, and the literal typing surface — runtime-agnostic
-// (no DOM, no framework), like the AST subpath.
+// type, the station inventory every reader asks, and the literal typing
+// surface — runtime-agnostic (no DOM, no framework), like the AST subpath.
 export * from './backspace.js';
 
 export * from './caret.js';
