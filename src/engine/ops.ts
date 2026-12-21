@@ -18,6 +18,7 @@ import type { MathNode } from '../ast/nodes.js';
 import { fromJSON, toJSON } from '../ast/serialize.js';
 import { powBaseViolation } from '../ast/validation.js';
 import type { StaticVocabulary } from '../ast/vocabulary.js';
+import { settleBaseSlots } from './base-slot.js';
 import {
   adjustRowCaret,
   entryPath,
@@ -368,18 +369,25 @@ function applyMutatingRaw<T extends InsertOp | DeleteAtOp | PlaceOp>(
   const before = toJSON(state.root);
   const env = cloneEnvelope(before);
   transform(env, op);
+  // The base slot's settlement, before the boundary gate: a base that is not a
+  // legal operand lets go of its content into the row in front of the power, and
+  // a pending base takes back the closed span that is one (engine/base-slot.ts).
+  // Both move whole cells, so the caret is settled with them — after the op's
+  // own relocation, which still reads the pre-settlement envelope.
+  const caret = settleBaseSlots(env, relocateCaret(state.caret, op, before));
   // Pow-base backstop: no op may produce an unfenced multi-unit expr as a
-  // pow base or a valued unit as a base — the same predicate the fromJSON
-  // boundary enforces on untrusted input. A
-  // violation is a typed rejection: the state is unchanged and nothing is
-  // logged (the controller treats it as a defined no-op), so no caret path can
-  // ever sneak the unfenced shape in.
+  // pow base — the same predicate the fromJSON boundary enforces on untrusted
+  // input. The settlement above answers every base that stands as a row cell;
+  // this is the last guard for one that cannot be repaired (a power that is a
+  // whole slot's content has no row in front of it) and for a seeded shape the
+  // settlement leaves alone. A violation is a typed rejection: the state is
+  // unchanged and nothing is logged (the controller treats it as a defined
+  // no-op), so no caret path can ever sneak the unfenced shape in.
   const baseViolation = powBaseViolation(env.root, 'root');
   if (baseViolation !== null) {
     throw new EngineError('contract-rejected', `applyOps: the op would produce ${baseViolation}`);
   }
   const root = fromJSON(env, state.vocabulary);
-  const caret = relocateCaret(state.caret, op, before);
   if (!caretResolvesIn(env, caret)) {
     // unreachable: the relocation rules cover every removal/shift case
     throw new Error('engine invariant: caret normalization failed');

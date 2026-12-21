@@ -145,6 +145,36 @@ function powBaseViolationOf(base: unknown, at: string): string | null {
   return null;
 }
 
+/** True iff a pow base's raw value is what a base may HOLD: ONE operand — a
+ *  number, a symbol (a sub included), a unit, or a structure — or the row
+ *  spelling of exactly one closed paren span with something between the
+ *  parens. The two readings that are not content answer true as well: `null`
+ *  (a □ waiting for its first key) and the EMPTY ROW (the pending operand — the
+ *  seam, nodes.ts isEmptyExprRow).
+ *
+ *  This is the TIGHT reading of the rule below, and the engine keeps this one,
+ *  not the boundary: `powBaseViolation` may never be tightened (the JSON
+ *  contract is additive — a document that loads today must load tomorrow), so
+ *  a dangling fence inside a base is storable while being no base at all. The
+ *  engine repairs that shape into the pending operand instead — one place, one
+ *  answer (engine/base-slot.ts) — which is what makes the seam mean "this base
+ *  is not a legal operand" and not merely "this base is empty". */
+export function baseAcceptsValue(base: unknown): boolean {
+  if (base === null || base === undefined) return true;
+  if (typeof base !== 'object' || Array.isArray(base)) return false;
+  const node = base as Record<string, unknown>;
+  if (node.type !== 'expr') return node.type !== 'glyph';
+  const cells = node.cells;
+  if (!Array.isArray(cells)) return false;
+  if (cells.length === 0) return true;
+  if (cells.some((cell) => cell === null)) return false;
+  const tokens = exprUnitTokensJson(cells);
+  if (tokens.length !== 1) return false;
+  const [token] = tokens;
+  // `()` is a fence, not an operand: an empty span holds nothing to be a base.
+  return token.kind === 'span' ? token.end - token.start > 2 : token.kind !== 'sep' && token.kind !== 'fence';
+}
+
 /**
  * Find the first pow-base violation in a JSON tree (re-expressed on expr
  * cells): a pow whose base is a multi-unit unfenced expr. Returns a

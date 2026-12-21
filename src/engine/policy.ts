@@ -69,6 +69,7 @@ import {
   refPosition,
   replacePosOfRef,
   containerClosed,
+  glyphOf,
   samePath,
   subLabelShapeOk,
   subOf as subJson,
@@ -1843,10 +1844,6 @@ const exprWrap = (cells: readonly (NodeJson | null)[]): NodeJson | null => {
   return nonNull.length === 0 ? null : ({ type: 'expr', cells: [...nonNull] } as NodeJson);
 };
 
-/** The glyph a flat cell carries, null for anything that is not a glyph cell. */
-const glyphOf = (cell: NodeJson | null): string | null =>
-  cell !== null && cell.type === 'glyph' ? (cell as { glyph: string }).glyph : null;
-
 /** The fn cell a symbol cell FORMS with a `(` glyph standing directly right of
  *  it — the same call the `(`-press builds, reached retroactively (a name
  *  completed by typing, a `)` typed at a seam later). The span between the
@@ -2073,8 +2070,15 @@ function exprStructureKey(ctx: Ctx, exprPath: Path, station: TypingStation, kind
   const seam = i as number;
   const unit = leftUnitAt(cells, seam);
   if (unit === null) {
-    // Empty template spliced as a fresh cell at the seam; caret in the entry slot.
-    const struct = structJsonOf(kind, null, null);
+    // Nothing grabbed: a fresh cell at the seam, caret in the entry slot. When a
+    // FENCE stands at the seam, the pow's base arrives PENDING instead of □ —
+    // the `)` of `)` `^` `2` is the right half of the base's own paren, so the
+    // seam paints where the operand belongs and the fence stays in the row until
+    // it closes (engine/base-slot.ts adopts the span). The □ is for the slot
+    // that nothing beside it promises to fill (an operator, an empty row).
+    const leftGlyph = seam > 0 ? glyphOf(cells[seam - 1] ?? null) : null;
+    const pending = kind === 'pow' && (leftGlyph === '(' || leftGlyph === ')');
+    const struct = structJsonOf(kind, pending ? ({ type: 'expr', cells: [] } as NodeJson) : null, null);
     const newCells = [...cells.slice(0, seam), struct, ...cells.slice(seam)];
     return replaceExprCells(ctx, exprPath, newCells, {
       kind: 'slot', path: [...exprPath, seam], slot: slots.entry,

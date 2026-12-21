@@ -467,13 +467,16 @@ describe('criterion 7 — a flush structure has ONE left station: the content st
     );
     expect(climbed.caret).toEqual({ kind: 'row', path: [], index: 4 });
     expect(climbed.log.length).toBe(1);
-    // an INNER paren is not the base's own pair: the base keeps its fence and no
-    // spill happens (the row is still one wrapped unit)
+    // an INNER paren is not the base's own pair, so THAT deletion spills nothing
+    // itself — but what survives is `( a + b ) )`: one wrapped unit and a
+    // DANGLING `)`, and a base holds one legal operand or nothing. The stray
+    // fence is why the whole row lets go here (the same rule, read off the
+    // surviving content instead of the key).
     const nested = expr(pow(expr(glyph('('), sym('a'), glyph('+'), glyph('('), sym('b'), glyph(')'), glyph(')')), num(2)));
     const inner = backspace(at(nested, tk([0, 'base', 4], 0)));
-    expect(cellsOf(inner)[0]).toEqual(
-      pow(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'), glyph(')')), num(2)),
-    );
+    expect(cellsOf(inner)).toEqual([
+      glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')'), glyph(')'), broken(),
+    ]);
   });
 
   it('a SUBSCRIPT base is sealed too: a label key acts OUTSIDE the power, never back inside it', () => {
