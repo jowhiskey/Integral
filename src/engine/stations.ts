@@ -405,13 +405,17 @@ function rowEndsFlush(row: NodeJson): boolean {
 
 /** True iff the structure's LEFT edge IS its own content's start — a
  *  subscript's base label, a power whose base is a bare token or a row
- *  opening with one. A container or an EMPTY base keeps its distinct pixel,
- *  left of the fence. */
+ *  opening with one. A container keeps its distinct pixel, left of the fence —
+ *  and the `□` counts as content: its box is drawn flush with the power's own
+ *  left edge, so a flank beside it would be a second state on one pixel (the
+ *  slot's own station is that pixel). An EMPTY base is the other half: it has
+ *  no box at all, so the power keeps the flank and the slot has no place
+ *  (`brokenBaseIsRowPlace`). */
 function leftEdgeIsContentStart(cell: NodeJson): boolean {
   if (cell.type === 'sub') return true;
   if (cell.type !== 'pow') return false;
   const base = slotValue(cell, 'base');
-  if (base === null) return false;
+  if (base === null) return true;
   // A bare token's drawn edge is its text edge and a sub's is its base label's
   // start; a UNIT label is atomic (its text is never addressable), so it claims
   // nothing and the power keeps its own flank there. Everything else is asked
@@ -434,6 +438,14 @@ function rightEdgeIsContentEnd(cell: NodeJson): boolean {
  *  their extent is wider than the content it faces. */
 const flankIsTwin = (cell: NodeJson, side: FlankSide): boolean =>
   side === 'left' ? leftEdgeIsContentStart(cell) : rightEdgeIsContentEnd(cell);
+
+/** True iff the slot is a BROKEN base standing as a row cell. An empty row has
+ *  no width, so that box is not a box: the one place it could paint is the row
+ *  boundary in front of the POWER — the power's own left face, which the cell
+ *  and the junction already mint — so it owns neither a slot station nor a
+ *  place of its own, and the slot caret spelling reads as that face does. */
+const brokenBaseIsRowPlace = (owner: NodeJson, path: Path, slot: SlotName): boolean =>
+  slotIsBroken(owner, slot) && refOfPath(path).at === 'cell';
 
 /**
  * True iff the node's own content edge IS the boundary on `side`, so a row
@@ -1160,6 +1172,10 @@ class Builder {
   /** One fixed slot's content. */
   private buildSlot(owner: NodeJson, path: Path, slot: SlotName, v: Vertical): Ends {
     const content = slotValue(owner, slot);
+    // A broken base standing as a row cell has no box to stand in (see
+    // `brokenBaseIsRowPlace`): the row boundary in front of the power is its one
+    // place, and every other empty slot keeps its □ station.
+    if (brokenBaseIsRowPlace(owner, path, slot)) return NO_ENDS;
     if (content === null || slotIsBroken(owner, slot)) {
       const id = this.place({ k: 'slot', path, slot }, v);
       const ends: Ends = { first: id, last: id, all: [id], exits: [id], backstops: [] };
@@ -1362,8 +1378,15 @@ function resolvePlaces(env: Envelope, caret: Caret): readonly Place[] {
       const owner = nodeAt(env, caret.path);
       if (owner === null || !hasSlot(owner, caret.slot)) return [];
       // A broken slot IS the slot place (its content is an empty row standing
-      // in for the content that left), so the caret resolves there too.
+      // in for the content that left), so the caret resolves there too — but a
+      // broken BASE of a row-cell power owns no slot station: that pixel is the
+      // row boundary in front of the power, so the slot spelling reads exactly
+      // as the power's own left face reads and folds onto whichever station the
+      // row minted there (flank, left cell's exit, or the junction).
       if (slotValue(owner, caret.slot) !== null && !slotIsBroken(owner, caret.slot)) return [];
+      if (brokenBaseIsRowPlace(owner, caret.path, caret.slot)) {
+        return resolvePlaces(env, { kind: 'node', path: caret.path, side: 'left' });
+      }
       return [{ k: 'slot', path: caret.path, slot: caret.slot }];
     }
   }

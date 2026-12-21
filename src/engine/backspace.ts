@@ -331,9 +331,12 @@ function baseFenceSpill(
   } as NodeJson;
   // The deleted half is GONE: the spill is what survives beside it.
   let spilled: (NodeJson | null)[] = [...cells.slice(0, ref.index), ...cells.slice(ref.index + 1), broken];
-  // The seam the spill OPENED — the caret's landing, in front of the power whose
-  // base broke. A climb appends after it, so the landing stays on that seam.
-  const powIndex = spilled.length - 1;
+  // The caret keeps its PIXEL: the key was pressed in the gap the deleted glyph
+  // left, so the landing is that gap in the spilled run — in front of what stood
+  // after the fence (`(|a+b)²` + BS → `|a+b)⟨seam⟩²`), and at the run's end for
+  // the closing half, where the seam already is. A climb appends AFTER the run,
+  // so the landing stays on the deleted glyph's own gap.
+  const landing = ref.index;
   let outer = refOfPath(slot.path);
   // A sealed base cannot hold a ROW: when the spill's target is itself a power's
   // base, that power breaks too and the whole run climbs one level up — a base
@@ -356,7 +359,7 @@ function baseFenceSpill(
     if (enclosing.type !== 'expr') {
       // A CALL's argument is one node of its args array: the spilled cells are
       // that argument's row (an arg cell holds an expr), never a flat splice.
-      const to: Caret = { kind: 'row', path: pathOfRef(outer), index: powIndex };
+      const to: Caret = { kind: 'row', path: pathOfRef(outer), index: landing };
       return {
         ops: [
           {
@@ -375,7 +378,7 @@ function baseFenceSpill(
       ...spilled,
       ...outerCells.slice(outer.index + 1),
     ];
-    const to: Caret = { kind: 'row', path: outer.path, index: outer.index + powIndex };
+    const to: Caret = { kind: 'row', path: outer.path, index: outer.index + landing };
     // The rebuilt ROW replaces the row itself (a cell cannot hold a row).
     return {
       ops: [{ op: 'place', node: { type: 'expr', cells: next } as NodeJson, at: replacePosOfRef(refOfPath(outer.path)), to }],
@@ -383,7 +386,7 @@ function baseFenceSpill(
     };
   }
   // A slot's content / the root holds one node: the spill becomes a row there.
-  const to: Caret = { kind: 'row', path: pathOfRef(outer), index: powIndex };
+  const to: Caret = { kind: 'row', path: pathOfRef(outer), index: landing };
   return {
     ops: [{ op: 'place', node: { type: 'expr', cells: spilled } as NodeJson, at: replacePosOfRef(outer), to }],
     caret: to,

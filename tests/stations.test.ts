@@ -583,7 +583,10 @@ describe('the spots the migration fixed', () => {
     // still leaves the □ station (`5+x|²` → BS → `5+□²` → BS → `5+2`).
     const e = env(expr(num(5), glyph('+'), pow(null, num(2))));
     expect(seat(stations(e), sl([2], 'base'))).toBe('sl[2].base');
-    expect(stations(e).stations.some((s) => s.paint === 'flank')).toBe(true);
+    // … and that pixel holds ONE station. The □'s box is drawn flush with the
+    // power's own left edge, so a flank beside it would be a second state on one
+    // pixel (measured live: both at x≈71, one tall, one small). The box wins.
+    expect(stations(e).stations.some((s) => s.paint === 'flank')).toBe(false);
   });
 });
 

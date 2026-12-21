@@ -422,12 +422,13 @@ describe('criterion 7 — a flush structure has ONE left station: the content st
     // BS takes the `(`: `a+b)` spills, the `(` never survives the key
     const spilled = backspace(at(fenced(), tk([0, 'base', 1], 0)));
     expect(spilled.root?.toJSON()).toEqual(expr(sym('a'), glyph('+'), sym('b'), glyph(')'), broken()));
-    expect(spilled.caret).toEqual({ kind: 'row', path: [], index: 4 });
+    expect(spilled.caret).toEqual({ kind: 'row', path: [], index: 0 });
     expect(spilled.log.length).toBe(1);
     // the seam's left flank is the row gap in front of the broken power: an
     // operator there is the ROW's, and the operand after it FILLS the base —
-    // which is how `a+b)*x²` resolves the power again
-    const multiplied = typeToken(spilled, TOKEN.mul);
+    // which is how `a+b)*x²` resolves the power again. A user walks back to the
+    // seam to do it (the spill left the caret at the deleted glyph's gap).
+    const multiplied = typeToken({ ...spilled, caret: { kind: 'node', path: [4], side: 'left' } as Caret }, TOKEN.mul);
     expect(cellsOf(multiplied).map((c) => c.type)).toEqual(['sym', 'glyph', 'sym', 'glyph', 'glyph', 'pow']);
     expect(cellsOf(typeToken(multiplied, TOKEN.b))[5]).toEqual(pow(sym('b'), num(2)));
     // the mirror: Del takes the `)`, so what survives in front of the seam is
@@ -439,11 +440,11 @@ describe('criterion 7 — a flush structure has ONE left station: the content st
     const inRow = expr(num(5), glyph('+'), pow(expr(glyph('('), sym('a'), glyph(')')), num(2)));
     const rowSpill = backspace(at(inRow, tk([2, 'base', 1], 0)));
     expect(rowSpill.root?.toJSON()).toEqual(expr(num(5), glyph('+'), sym('a'), glyph(')'), broken()));
-    expect(rowSpill.caret).toEqual({ kind: 'row', path: [], index: 4 });
+    expect(rowSpill.caret).toEqual({ kind: 'row', path: [], index: 2 });
     // a slot's content holds the spilled cells as ONE row, the caret in it
     const inFrac: NodeJson = { type: 'frac', num: pow(expr(glyph('('), sym('a'), glyph(')')), num(2)), den: num(3) } as NodeJson;
     const fracSpill = backspace(at(inFrac, tk(['num', 'base', 1], 0)));
-    expect(fracSpill.caret).toEqual({ kind: 'row', path: ['num'], index: 2 });
+    expect(fracSpill.caret).toEqual({ kind: 'row', path: ['num'], index: 0 });
     expect(fracSpill.root?.toJSON()).toEqual({
       type: 'frac',
       num: expr(sym('a'), glyph(')'), broken()),
@@ -453,7 +454,7 @@ describe('criterion 7 — a flush structure has ONE left station: the content st
     // an expr) — never a flat splice into the args array, never a thrown op
     const inCall = expr({ type: 'fn', name: 'sin', args: [pow(expr(glyph('('), sym('a'), glyph('+'), sym('b'), glyph(')')), num(2))] } as NodeJson);
     const callSpill = backspace(at(inCall, tk([0, 0, 'base', 1], 0)));
-    expect(callSpill.caret).toEqual({ kind: 'row', path: [0, 0], index: 4 });
+    expect(callSpill.caret).toEqual({ kind: 'row', path: [0, 0], index: 0 });
     expect(callSpill.root?.toJSON()).toEqual(
       expr({ type: 'fn', name: 'sin', args: [expr(sym('a'), glyph('+'), sym('b'), glyph(')'), broken())] } as NodeJson),
     );
@@ -465,7 +466,7 @@ describe('criterion 7 — a flush structure has ONE left station: the content st
     expect(climbed.root?.toJSON()).toEqual(
       expr(sym('a'), glyph('+'), sym('b'), glyph(')'), broken(), pow({ type: 'expr', cells: [] } as NodeJson, num(9))),
     );
-    expect(climbed.caret).toEqual({ kind: 'row', path: [], index: 4 });
+    expect(climbed.caret).toEqual({ kind: 'row', path: [], index: 0 });
     expect(climbed.log.length).toBe(1);
     // an INNER paren is not the base's own pair, so THAT deletion spills nothing
     // itself — but what survives is `( a + b ) )`: one wrapped unit and a

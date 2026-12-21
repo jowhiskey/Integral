@@ -137,7 +137,7 @@ describe('the base takes back the closed span standing flush in front of it', ()
     expect(seat).toEqual({ kind: 'token', path: [0, 'base', 1], index: 0 });
     state = backspace(at(state, seat));
     expect(docOf(state)).toEqual(expr(sym('x'), glyph(')'), pow(expr(), expr(num(2)))));
-    expect(state.caret).toEqual({ kind: 'row', path: [], index: 2 });
+    expect(state.caret).toEqual({ kind: 'row', path: [], index: 0 });
     // the paren back in front of the x — one key, and the exponent is home
     state = typeToken(at(state, rowStart(state)), OPEN);
     expect(docOf(state)).toEqual(expr(pow(group(sym('x')), expr(num(2)))));
