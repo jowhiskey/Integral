@@ -31,7 +31,6 @@ import {
   sameCaret,
   setSlot,
   slotValue,
-  slotsOf,
   tokenText,
   type Caret,
   type Path,
@@ -569,21 +568,20 @@ function enteredVia(caret: Caret, path: Path, step: Step): boolean {
   );
 }
 
-/** The first empty child of a node, shallow: args cells in reading order
- *  first, then fixed slots in declaration order — but only a slot the inventory
- *  calls ACTIVE, because a place that is not drawn is not a place to pend in
- *  (a square root's omitted index owns no box, so `√2` rests after the root
- *  rather than in a slot that does not exist). The natural-continue position —
- *  the operand a freshly attached structure is waiting for. */
+/** The first empty child of a node, shallow: args cells in reading order first,
+ *  then the container's own slot FLOW — the order the caret walks, not the order
+ *  the type declares its fields. Only a slot the inventory calls ACTIVE counts,
+ *  because a place that is not drawn is not a place to pend in (a square root's
+ *  omitted index owns no box, so `√2` rests after the root instead of in a slot
+ *  that does not exist). The natural-continue position — the operand a freshly
+ *  attached structure is waiting for. */
 export function firstEmpty(node: NodeJson): { index: number } | { slot: SlotName } | null {
   if (isRowNode(node)) {
     const args = rowArgs(node);
     const index = args.findIndex((cell) => cell === null);
     return index === -1 ? null : { index };
   }
-  const active = activeSlots(node);
-  for (const slot of slotsOf(node)) {
-    if (!active.includes(slot)) continue;
+  for (const slot of activeSlots(node)) {
     if (slotValue(node, slot) === null) return { slot };
   }
   return null;

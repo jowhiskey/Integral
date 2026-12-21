@@ -461,48 +461,56 @@ function claimsEdge(node: NodeJson, side: FlankSide): boolean {
   return false;
 }
 
-/** The slot traversal order per container type. */
-const slotFlow: Readonly<Record<string, readonly SlotName[]>> = {
-  frac: ['num', 'den'],
-  pow: ['base', 'exp'],
-  root: ['index', 'radicand'],
-  assign: ['lhs', 'rhs'],
+/** One container's slot layout: four facts about the same slots, so they live in
+ *  one row and cannot drift apart.
+ *  - `flow`: the traversal order — what the caret walks and an arrival follows;
+ *  - `stacked`: the layout has two lines, so neighbouring slots are vertically,
+ *    never horizontally, adjacent (a fraction has no junction between them: ← at
+ *    the denominator's start leaves the fraction);
+ *  - `enterRight`: the slot the container's RIGHT INTERFACE rides — its right
+ *    boundary, and the line a click past the right edge enters;
+ *  - `contentEnd`: the slot whose content end is the REGION's end — what Home/End
+ *    call "the end of this region".
+ *  Absent `enterRight`/`contentEnd` mean the flow's last slot. The last two are
+ *  distinct questions, and the fraction is where they part: a reader entering
+ *  from the right meets the NUMERATOR first, while the region's content ends in
+ *  the DENOMINATOR. */
+interface SlotLayout {
+  readonly flow: readonly SlotName[];
+  readonly stacked?: boolean;
+  readonly enterRight?: SlotName;
+  readonly contentEnd?: SlotName;
+}
+
+const SLOT_LAYOUT: Readonly<Partial<Record<NodeJson['type'], SlotLayout>>> = {
+  frac: { flow: ['num', 'den'], stacked: true, enterRight: 'num' },
+  pow: { flow: ['base', 'exp'] },
+  root: { flow: ['index', 'radicand'], enterRight: 'radicand', contentEnd: 'radicand' },
+  assign: { flow: ['lhs', 'rhs'] },
 };
 
-/** The horizontal chain: each slot flows right into the next with no junction
- *  between them. A stacked layout (a fraction) has none. Exported because
- *  Home/End cross the same one visual row — one table, so the two readers can
- *  never disagree about which slots are adjacent. */
-const slotChain: Readonly<Record<string, readonly SlotName[]>> = {
-  pow: ['base', 'exp'],
-  root: ['index', 'radicand'],
-  assign: ['lhs', 'rhs'],
-};
+/** The slot layout of a container type; null for a type that owns no slot. */
+const layoutOf = (type: NodeJson['type']): SlotLayout | null => SLOT_LAYOUT[type] ?? null;
+
+/** The slot a container's right boundary rides (see `SlotLayout.enterRight`). */
+const enterRightSlotOf = (node: NodeJson, slots: readonly SlotName[]): SlotName =>
+  layoutOf(node.type)?.enterRight ?? slots[slots.length - 1];
+
+/** The slot whose content end is the whole container's content end. */
+const contentEndSlotOf = (node: NodeJson, slots: readonly SlotName[]): SlotName =>
+  layoutOf(node.type)?.contentEnd ?? slots[slots.length - 1];
 
 /** The slot next to `slot` along its container's horizontal chain, in the
  *  direction of travel (`right` = the chain's forward step, `left` = back). Null
- *  at the chain's end. */
+ *  at the chain's end, and null throughout a stacked layout, which has no
+ *  junction between its lines. */
 export function chainFrom(type: NodeJson['type'], slot: SlotName, dir: 'left' | 'right'): SlotName | null {
-  const chain = slotChain[type] ?? [];
-  const i = chain.indexOf(slot);
+  const layout = layoutOf(type);
+  if (layout === null || layout.stacked === true) return null;
+  const i = layout.flow.indexOf(slot);
   if (i < 0) return null;
-  return chain[i + (dir === 'right' ? 1 : -1)] ?? null;
+  return layout.flow[i + (dir === 'right' ? 1 : -1)] ?? null;
 }
-
-/** The slot a container's right boundary rides (its horizontal interface). A
- *  fraction's right edge is its numerator, never the geometrically adjacent
- *  denominator; a radical's right edge rides its radicand (the index is a
- *  front-top script). Absent = the flow's last slot. */
-const slotEnterRight: Readonly<Record<string, SlotName>> = {
-  frac: 'num',
-  root: 'radicand',
-};
-
-/** The slot whose content end IS the container's content end (where a
- *  vertical arrival lands). Absent = the flow's last slot. */
-const slotContentEnd: Readonly<Record<string, SlotName>> = {
-  root: 'radicand',
-};
 
 /**
  * The one boundary at which a container's own edge REPLACES its content row's
@@ -522,7 +530,7 @@ function enclosureSide(node: NodeJson, slot: SlotName): FlankSide | null {
  *  Exported because "is this slot a place" is asked by the readers that pick a
  *  slot to land in (`firstEmpty`), not only by the inventory. */
 export function activeSlots(node: NodeJson): SlotName[] {
-  const flow = slotFlow[node.type] ?? [];
+  const flow = layoutOf(node.type)?.flow ?? [];
   return flow.filter((slot) => {
     if (!hasSlot(node, slot)) return false;
     if (node.type === 'root' && slot === 'index' && slotValue(node, slot) === null) {
@@ -561,7 +569,7 @@ function edgePlace(env: Envelope, node: NodeJson, path: Path, side: FlankSide): 
   }
   const slots = activeSlots(node);
   if (slots.length === 0) return null;
-  const slot = side === 'left' ? slots[0] : (slotEnterRight[node.type] ?? slots[slots.length - 1]);
+  const slot = side === 'left' ? slots[0] : enterRightSlotOf(node, slots);
   if (!slots.includes(slot)) return null;
   const content = slotValue(node, slot);
   if (content === null || slotIsBroken(node, slot)) return { k: 'slot', path, slot };
@@ -1040,7 +1048,8 @@ class Builder {
   private buildSlots(node: NodeJson, path: Path, v: Vertical): Ends {
     const slots = activeSlots(node);
     if (slots.length === 0) return NO_ENDS;
-    const chain = (slotChain[node.type] ?? []).filter((slot) => slots.includes(slot));
+    const layout = layoutOf(node.type);
+    const chain = layout === null || layout.stacked === true ? [] : layout.flow.filter((slot) => slots.includes(slot));
     // The vertical edges are decided before a slot is built, so every station
     // is emitted carrying the edge that applies to it: a container's own edge
     // beats the continuation it inherited, and a slot's content inherits its
@@ -1123,13 +1132,14 @@ class Builder {
     for (let i = slots.length - 1; i >= 0 && exits.length === 0; i -= 1) exits = [...exitsOf(slots[i])];
     // The region's END is the flow's own content end — the slot reading order
     // finishes in, i.e. a fraction's DENOMINATOR — never the container's right
-    // INTERFACE (`slotEnterRight`, the slot a click past the right edge enters,
-    // which for a fraction is the numerator because that is the line a reader
-    // meets first at the right edge). The two questions are distinct: `last` is
-    // what Home/End call "the end of this region", so it has to be the visual
-    // end of the content, or End in a denominator jumps backwards into the
-    // numerator — left and up, the opposite of the press.
-    const endSlot = slotContentEnd[node.type] ?? slots[slots.length - 1];
+    // INTERFACE (`SlotLayout.enterRight`, the slot a click past the right edge
+    // enters, which for a fraction is the numerator because that is the line a
+    // reader meets first at the right edge). The two questions are distinct and
+    // one table answers both: `last` is what Home/End call "the end of this
+    // region", so it has to be the visual end of the content, or End in a
+    // denominator jumps backwards into the numerator — left and up, the opposite
+    // of the press.
+    const endSlot = contentEndSlotOf(node, slots);
     const first = firstOwned;
     let last = lastOf(endSlot);
     for (let i = slots.indexOf(endSlot) - 1; i >= 0 && last === null; i -= 1) last = lastOf(slots[i]);
@@ -1391,10 +1401,13 @@ function contentEndPlace(env: Envelope, owner: NodeJson, path: Path, slot: SlotN
   return content === null || slotIsBroken(owner, slot) ? { k: 'slot', path, slot } : contentEndOf(env, content, [...path, slot]);
 }
 
-/** True iff the node's extent is wider than its content end, so a region's
- *  end stops at the seam BESIDE it instead of diving inside. */
-const isFencelessStructure = (node: NodeJson): boolean =>
-  node.type === 'frac' || node.type === 'pow' || node.type === 'root' || node.type === 'sub';
+/** True iff the node's extent is wider than its content end, so a region's end
+ *  stops at the seam BESIDE it instead of diving inside. It is `isFlankable` less
+ *  the CALL, and the call is the exception for a reason of its own: a closed
+ *  call's end is its closing fence, which the row spells as a cell, while a
+ *  fraction's bar, an exponent column, a radical's bar and a script line are
+ *  drawn by the structure alone. */
+const isFencelessStructure = (node: NodeJson): boolean => isFlankable(node) && node.type !== 'fn';
 
 /** The END of a region's content: the rest position a vertical arrival lands
  *  on — diving through wrappers, never ON a structure. */
@@ -1416,7 +1429,7 @@ function contentEndOf(env: Envelope, node: NodeJson, path: Path): Place | null {
       const slots = activeSlots(node);
       // A standard powered unit ends on its BASE: the exponent owns no place, so
       // a vertical arrival lands beside the unit, never inside it.
-      const slot = isStandardPoweredUnit(node) ? 'base' : (slotContentEnd[node.type] ?? slots[slots.length - 1]);
+      const slot = isStandardPoweredUnit(node) ? 'base' : contentEndSlotOf(node, slots);
       return slot === undefined ? null : contentEndPlace(env, node, path, slot);
     }
     case 'assign': {

@@ -176,7 +176,10 @@ export function pathOfRef(ref: Ref): Path {
 
 type JsonRecord = Record<string, unknown> & { type: NodeJson['type'] };
 
-/** The fixed slots a node type owns, in declaration order. */
+/** The fixed slots a node type owns. The ORDER here is the declaration order of
+ *  the JSON fields and nothing more: the traversal order (what the caret walks,
+ *  what pends first) is the inventory's slot layout, one table in
+ *  `stations.ts`. */
 export function slotsOf(node: NodeJson): readonly SlotName[] {
   return SLOTS[node.type];
 }
