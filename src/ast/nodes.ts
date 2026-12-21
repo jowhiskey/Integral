@@ -793,12 +793,30 @@ export interface ExprGap {
   readonly paint: ExprGapPaint;
 }
 
+/** The single operand a slot-like value holds: the value itself, or the one cell
+ *  of a one-cell row (the spelling the keys mint for a structure's slot). */
+const soleOperand = (node: MathNode | null): MathNode | null => {
+  if (node === null) return null;
+  if (node.type !== 'expr') return node;
+  const cells = (node as ExprNode).cells;
+  return cells.length === 1 ? cells[0] : null;
+};
+
+/** True for an atomic UNIT EXPRESSION: a label, or a power over a label —
+ *  `mm`, `mm²`, `mm⁴`, `mm^x`. A unit is not a factor in a product, so the
+ *  value-unit bond applies to it whatever the exponent is (`5 mm²` is one
+ *  quantity, not 5 times an area), and the vocabulary's standard ²/³ squares
+ *  are only the special case whose exponent is sealed. */
+const isUnitExpression = (cell: MathNode): boolean =>
+  cell.type === 'unit' || (cell.type === 'pow' && soleOperand((cell as PowerNode).base)?.type === 'unit');
+
 /** The carrier of one no-glyph adjacency: the gate's verdict, minus the
- *  quantity bond (a unit LABEL on the right is always the value-unit space,
- *  whatever the value is, and only ever legal when the gate says so). */
-function gapPaintOf(left: ExprOperandKind, right: ExprOperandKind): ExprGapPaint {
+ *  quantity bond (a UNIT EXPRESSION on the right is always the value-unit
+ *  space, whatever the value is, and only ever legal when the gate says so).
+ *  A unit never takes the product dot: `5 mm²`, not `5 · mm²`. */
+function gapPaintOf(left: ExprOperandKind, right: ExprOperandKind, rightCell: MathNode): ExprGapPaint {
   if (!exprSeamLegal(left, right)) return 'seam';
-  return right === 'unit' ? 'space' : 'dot';
+  return isUnitExpression(rightCell) ? 'space' : 'dot';
 }
 
 /** The gaps an expr row MARKS, as rendered: every no-glyph adjacency, minus
@@ -812,7 +830,7 @@ export function exprRenderedGaps(cells: readonly MathNode[]): ExprGap[] {
   return tokenPairs(exprCellTokens(cells))
     .filter((pair) => !isOpenCall(cells[pair.index - 1]))
     .filter((pair) => !hasBrokenBase(cells[pair.index]))
-    .map((pair) => ({ index: pair.index, paint: gapPaintOf(pair.left, pair.right) }));
+    .map((pair) => ({ index: pair.index, paint: gapPaintOf(pair.left, pair.right, cells[pair.index]) }));
 }
 
 /**

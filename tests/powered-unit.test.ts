@@ -19,6 +19,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { env, expr, num, pow, sym, unit } from '../demo/builders.js';
+import { fromJSON, toMathML, type NodeJson } from '../src/ast/index.js';
 import { isLengthUnit } from '../src/ast/vocabulary.js';
 import { decideBackspace, resolveMove, stations, type Caret } from '../src/engine/index.js';
 
@@ -66,16 +67,40 @@ describe('a standard powered unit is atomic', () => {
     expect(resolveMove(bare(), right, 'left')).toEqual(left);
   });
 
-  it('deletes as ONE structure through the armed highlight', () => {
-    const right: Caret = { kind: 'node', path: [], side: 'right' };
-    const armed = decideBackspace(bare(), right);
-    expect(armed.kind).toBe('highlight');
-    expect(armed.ops).toHaveLength(0);
-    expect(armed.target).toEqual([]);
-    const dead = decideBackspace(bare(), right, { highlighted: [] });
-    expect(dead.kind).toBe('delete-structure');
-    expect(dead.ops).toHaveLength(1);
-    // The left flank has nothing to delete: a defined no-op, never a dead key.
-    expect(decideBackspace(bare(), { kind: 'node', path: [], side: 'left' }).kind).toBe('noop');
+  it('deletes as ONE structure on the FIRST press — no arming step', () => {
+    // Owner ruling 2026-12-20 (late): an atomic quantity has no interior to
+    // step into, so a highlight would ask the user to confirm what the formula
+    // already reads as one glyph. Both spellings, one press, one op.
+    for (const doc of [bare(), rowed()]) {
+      const right: Caret = { kind: 'node', path: [], side: 'right' };
+      const dead = decideBackspace(doc, right);
+      expect(dead.kind).toBe('delete-structure');
+      expect(dead.ops).toHaveLength(1);
+      // An armed highlight from an earlier press confirms it exactly as before.
+      expect(decideBackspace(doc, right, { highlighted: [] }).kind).toBe('delete-structure');
+      // The left flank has nothing to delete: a defined no-op, never a dead key.
+      expect(decideBackspace(doc, { kind: 'node', path: [], side: 'left' }).kind).toBe('noop');
+    }
+  });
+});
+
+describe('a unit never takes the product dot', () => {
+  // Owner ruling 2026-12-20 (late): a unit is not a factor. The value-unit bond
+  // covers a POWERED unit whatever its exponent — `5 mm²` is one quantity, not
+  // 5 times an area — so a unit expression paints the space, never the dot.
+  const paint = (root: NodeJson): string => toMathML(fromJSON({ v: 2, root }) as never);
+
+  it('the bond covers a powered unit, sealed or not', () => {
+    for (const exp of [num(2), num(4), sym('x')]) {
+      const mml = paint(expr(num(5), pow(unit(null, 'mm'), exp)));
+      expect(mml).toContain('integral-gap');
+      expect(mml).not.toContain('integral-dot');
+    }
+  });
+
+  it('an ordinary power is still a product', () => {
+    const mml = paint(expr(num(5), pow(sym('x'), num(2))));
+    expect(mml).toContain('integral-dot');
+    expect(mml).not.toContain('integral-gap');
   });
 });

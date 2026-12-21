@@ -120,7 +120,7 @@ import {
   symOf,
   withRefSet,
 } from './internal.js';
-import { nearestAt, stations, type Inventory, type Station } from './stations.js';
+import { isStandardPoweredUnit, nearestAt, stations, type Inventory, type Station } from './stations.js';
 
 import { applyOps, envelopeOf, type EditingState, type Op, type Position } from './ops.js';
 
@@ -263,7 +263,13 @@ function d5Gate(
   readonly caret: Caret;
   readonly target: Path;
 } {
-  if (ctx.highlighted !== undefined && ctx.highlighted !== null && samePath(ctx.highlighted, target)) {
+  const targetNode = nodeAt(env, target);
+  // A standard powered unit is ONE atomic quantity (N10). Its exponent owns no
+  // place, so there is no interior to step into: arming a highlight would ask
+  // the user to confirm a structure the formula already reads as one glyph.
+  // One press, one death — `mm²` goes, whole, immediately.
+  const atomic = targetNode !== null && isStandardPoweredUnit(targetNode);
+  if (atomic || (ctx.highlighted !== undefined && ctx.highlighted !== null && samePath(ctx.highlighted, target))) {
     // Only the structure dies — at an args cell the cell becomes the
     // PENDING NULL so the neighboring operator keeps dangling.
     const death = tokenDeath(env, target, ctx.functions ?? dfltFunctions());

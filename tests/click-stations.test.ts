@@ -180,3 +180,37 @@ describe('what a click seats is what typing acts on', () => {
     );
   });
 });
+
+describe('a standard powered unit is ONE atomic block', () => {
+  // N10: the exponent of `mm²` is part of the unit's identity and owns no place.
+  // A click anywhere on the block therefore resolves to one of its TWO places —
+  // its left flank or the boundary behind it — split by halves across the box,
+  // which is the rule the fraction bar and the fence glyphs already use. The
+  // flagged bug: a click on the right half (the exponent, or the block's right
+  // zone) fell through to the document's LAST place, and a right-zone click
+  // stepped one station too far and crossed the `+` into the next cell.
+  const doc = env(expr(pow(unit(null, 'mm'), num(2)), glyph('+'), sym('y')));
+  const left = { kind: 'node', path: [0], side: 'left' };
+  const behind = { kind: 'row', path: [], index: 1 };
+
+  it('splits the block’s own box by halves', () => {
+    expect(caretFromHit(doc, click([0], 0.2))).toEqual(left);
+    expect(caretFromHit(doc, click([0], 0.8))).toEqual(behind);
+  });
+
+  it('resolves a click on the label or the sealed exponent to the same two places', () => {
+    for (const path of [[0, 'base'], [0, 'exp']] as const) {
+      expect(caretFromHit(doc, click([...path], 0.2))).toEqual(left);
+      expect(caretFromHit(doc, click([...path], 0.8))).toEqual(behind);
+    }
+  });
+
+  it('leaves an ordinary power’s zones exactly as they were', () => {
+    const plain = env(expr(pow(sym('x'), num(2)), glyph('+'), sym('y')));
+    expect(caretFromHit(plain, click([0], 0.2))).toEqual({ kind: 'token', path: [0, 'base'], index: 0 });
+    expect(caretFromHit(plain, click([0], 0.8))).toEqual({ kind: 'row', path: [], index: 1 });
+    // and a click past a TRAILING power still means "past the formula"
+    const trailing = env(expr(num(5), glyph('*'), pow(expr(sym('x')), expr(num(2)))));
+    expect(caretFromHit(trailing, click([2], 1.4))).toEqual({ kind: 'row', path: [], index: 3 });
+  });
+});

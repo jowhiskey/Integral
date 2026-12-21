@@ -55,6 +55,7 @@ import type { Envelope } from '../ast/json.js';
 
 import {
   isRowNode,
+  isStandardPoweredUnit,
   isTokenNode,
   nodeAt,
   rowArgs,
@@ -352,8 +353,40 @@ const flankOf = (inv: Inventory, path: Path, side: 'left' | 'right'): Caret | nu
 const outsideOf = (inv: Inventory, path: Path, side: 'left' | 'right'): Caret | null => {
   const edge = inv.stationOf({ kind: 'node', path, side });
   if (edge === null) return null;
+  // A structure whose own face IS the boundary beside it (a standard powered
+  // unit: its right face is the row's junction) has nothing standing between
+  // the two — stepping one station further would cross a whole neighbouring
+  // cell, which is the measured click on `mm²` in `mm² + y` landing after the
+  // `+` instead of behind the unit.
+  if (edge.caret.kind === 'row' && edge.caret.path.length === path.length - 1) return edge.caret;
   const id = side === 'left' ? edge.prev : edge.next;
   return id === null ? null : inv.stations[id].caret;
+};
+
+/** The nearest place AROUND a candidate that names none: climbing outward from
+ *  the candidate's own path, the first ancestor whose own face on the click's
+ *  side is a station answers. This keeps a click into an interior that owns no
+ *  place (a sealed exponent, an atomic label) on the structure's flank instead
+ *  of dropping it to the document's last place. */
+const aroundSeat = (inv: Inventory, path: Path, fraction: number): Caret | null => {
+  const side: 'left' | 'right' = fraction < 0.5 ? 'left' : 'right';
+  for (let len = path.length; len > 0; len -= 1) {
+    const seat = inv.stationOf({ kind: 'node', path: path.slice(0, len), side });
+    if (seat !== null) return seat.caret;
+  }
+  return null;
+};
+
+/** The path a caret addresses (the climb's starting point). */
+const caretPathOf = (caret: Caret): Path => {
+  switch (caret.kind) {
+    case 'slot':
+      return [...caret.path, caret.slot];
+    case 'empty':
+      return [];
+    default:
+      return caret.path;
+  }
 };
 
 /**
@@ -507,6 +540,15 @@ export function caretFromHit(env: Envelope, hit: ClickHit): Caret {
           ]) ?? fallback;
         break;
       }
+      // A standard powered unit is ONE atomic quantity (a sealed exponent): its
+      // two places are its faces, split by halves across its own box — the rule
+      // the fraction bar and the fence glyphs already use. Its interior is not a
+      // place, so no zone may dive into it.
+      if (isStandardPoweredUnit(node)) {
+        const [near, far] = clickHalves(hit.fraction, edgeOf(inv, hit.path, 'left'), edgeOf(inv, hit.path, 'right'));
+        caret = first([near, far]) ?? fallback;
+        break;
+      }
       // containers (args rows, pow, root, assign) and the subscript: the
       // outer-edge zones resolve to the structure's OWN edge station (the
       // mid-row flank / slot-boundary station / lone-root border / row-border
@@ -549,6 +591,13 @@ export function caretFromHit(env: Envelope, hit: ClickHit): Caret {
   // ONE inventory with the walk: a candidate that addresses no place is never a
   // seat, and a place's own spelling is what the editor hands on — so a click
   // cannot leave the caret on a state the arrow keys cannot reach, nor on a
-  // second spelling of a spot the walk spells differently.
-  return first([caret]) ?? fallback;
+  // second spelling of a spot the walk spells differently. A candidate that
+  // addresses nothing at all (a click into a sealed interior) leans to the
+  // nearest place of the block around it; the document's own end is the last
+  // resort, never the answer for a click that told us where it was.
+  return (
+    first([caret]) ??
+    (caret.kind === 'empty' || hit.kind === 'placeholder' ? null : aroundSeat(inv, caretPathOf(caret), hit.fraction)) ??
+    fallback
+  );
 }
