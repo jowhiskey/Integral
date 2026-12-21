@@ -322,15 +322,17 @@ export function isOpenCall(node: MathNode): boolean {
  *  row). A slot holding one is a PENDING OPERAND: it paints the seam where its
  *  content belongs, never the □ (a □ is a slot waiting for a key; a broken base
  *  is a slot whose content is standing beside it), it is ONE place, and
- *  evaluation refuses it (`expr has no cells`). */
-export function isEmptyExprRow(node: MathNode | null): boolean {
+ *  evaluation refuses it (`expr has no cells`). Takes the class or the JSON
+ *  node, because the engine reads shapes as JSON and must ask the same
+ *  question — this is the one reading of "broken". */
+export function isEmptyExprRow(node: MathNode | NodeJson | null): boolean {
   return node !== null && node.type === 'expr' && (node as ExprNode).cells.length === 0;
 }
 
 /** True iff this cell is a power whose BASE is broken — the structure that
  *  paints its own seam at its leading edge, so the enclosing row must not paint
  *  a second carrier at that pixel (one carrier per pixel, like an open call). */
-export function hasBrokenBase(cell: MathNode): boolean {
+function hasBrokenBase(cell: MathNode): boolean {
   return cell.type === 'pow' && isEmptyExprRow((cell as PowerNode).base);
 }
 

@@ -45,6 +45,7 @@ import {
   sameCaret,
   slotIsBroken,
   slotValue,
+  soloBaseRowOf,
   subLabelText,
   tokenText,
   type Caret,
@@ -323,12 +324,13 @@ function sealedBaseAt(env: Envelope, path: Path): { readonly powPath: Path } | n
     return ref.slot === 'base' && nodeAt(env, ref.path)?.type === 'pow' ? { powPath: ref.path } : null;
   }
   if (ref.at !== 'cell' || ref.index !== 0) return null;
-  const row = nodeAt(env, ref.path);
-  if (row === null || row.type !== 'expr' || rowArgs(row).length !== 1) return null;
+  // The one-cell spelling of a bare base is the same place as the bare one, and
+  // it is read in ONE place (`soloBaseRowOf`) by both this module and the
+  // inventory — a second copy here is how the two came to disagree about a
+  // null cell.
+  if (soloBaseRowOf(env, ref.path) === null) return null;
   const owner = refOfPath(ref.path);
-  return owner.at === 'slot' && owner.slot === 'base' && nodeAt(env, owner.path)?.type === 'pow'
-    ? { powPath: owner.path }
-    : null;
+  return owner.at === 'slot' && owner.slot === 'base' ? { powPath: owner.path } : null;
 }
 
 /** The power whose sealed base this TOKEN sits in — the token-spot reading of
@@ -2560,9 +2562,7 @@ function brokenBaseBefore(ctx: Ctx): { readonly path: Path; readonly index: numb
     const row = nodeAt(ctx.env, path);
     if (row === null || row.type !== 'expr') return null;
     const cell = rowArgs(row)[index];
-    if (cell === null || cell === undefined || cell.type !== 'pow') return null;
-    const base = (cell as { readonly base: NodeJson | null }).base;
-    if (base === null || base.type !== 'expr' || base.cells.length !== 0) return null;
+    if (cell === null || cell === undefined || !slotIsBroken(cell, 'base')) return null;
     return { path, index };
   };
   const bounds = ctx.bounds;

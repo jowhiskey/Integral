@@ -89,6 +89,7 @@ import {
   rowArgs,
   slotIsBroken,
   slotValue,
+  soloBaseRowOf,
   subLabelText,
   tokenText,
   type Caret,
@@ -198,25 +199,6 @@ type Place =
   | { readonly k: 'empty' };
 
 const pathKey = (path: Path): string => path.map((step) => String(step)).join('/');
-
-/** The ONE cell of a row that is a power's BARE base spelled as a one-cell
- *  row — `base: expr([cell])`, the shape the `^` key mints — as opposed to the
- *  bare spelling `base: cell`. The two are ONE place: a base holds one operand
- *  and takes no second cell, so such a row is TRANSPARENT — it owns no place
- *  of its own, the inventory builds through it to the cell, and its boundaries
- *  are the power's (the enclosing row's boundary in front of the POWER, and no
- *  boundary behind it). Null for every other row. */
-function soloBaseRowOf(env: Envelope, rowPath: Path): NodeJson | null {
-  const row = nodeAt(env, rowPath);
-  if (row === null || row.type !== 'expr') return null;
-  const args = rowArgs(row);
-  if (args.length !== 1) return null;
-  const cell = args[0];
-  if (cell === null || cell === undefined) return null;
-  const owner = refOfPath(rowPath);
-  if (owner.at !== 'slot' || owner.slot !== 'base') return null;
-  return nodeAt(env, owner.path)?.type === 'pow' ? cell : null;
-}
 
 /** The ONE node a slot content is: the content itself, or the single cell of the
  *  one-cell row the keys mint (`exp: expr([num])`, `base: expr([cell])`). Null

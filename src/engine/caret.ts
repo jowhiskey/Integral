@@ -13,6 +13,7 @@
 // places (`stations(env).stationOf`) and `caretResolvesIn` is its answer.
 
 import { numText, type Envelope, type NodeJson } from '../ast/json.js';
+import { isEmptyExprRow } from '../ast/nodes.js';
 
 /** Fixed-arity child slots by their JSON field name. */
 export type SlotName = 'num' | 'den' | 'base' | 'exp' | 'radicand' | 'index' | 'lhs' | 'rhs';
@@ -185,18 +186,16 @@ export function hasSlot(node: NodeJson, slot: SlotName): boolean {
   return slotsOf(node).includes(slot);
 }
 
-/** Slot content: undefined and null are the same empty slot (the spec's
- *  empty-slot rule — root.index omitted = null = square root). */
 /** True iff the slot holds the BROKEN spelling — an empty row. A broken slot
  *  is a PENDING OPERAND: its content left, it is ONE place (the slot itself),
  *  and evaluation refuses it. The void spelling (null) is the other half of the
  *  same place: it paints a □ and fills the same way. */
 export function slotIsBroken(node: NodeJson, slot: SlotName): boolean {
-  if (node.type !== 'pow' || slot !== 'base') return false;
-  const content = slotValue(node, slot);
-  return content !== null && content.type === 'expr' && rowArgs(content).length === 0;
+  return node.type === 'pow' && slot === 'base' && isEmptyExprRow(slotValue(node, slot));
 }
 
+/** Slot content: undefined and null are the same empty slot (the spec's
+ *  empty-slot rule — root.index omitted = null = square root). */
 export function slotValue(node: NodeJson, slot: SlotName): NodeJson | null {
   const value = (node as JsonRecord)[slot];
   return value === undefined || value === null ? null : (value as NodeJson);
@@ -243,6 +242,27 @@ export function nodeAt(env: Envelope, path: Path): NodeJson | null {
     }
   }
   return current;
+}
+
+/** The ONE cell of a row that is a power's BARE base spelled as a one-cell
+ *  row — `base: expr([cell])`, the shape the `^` key mints — as opposed to the
+ *  bare spelling `base: cell`. The two are ONE place: a base holds one operand
+ *  and takes no second cell, so such a row is TRANSPARENT — it owns no place
+ *  of its own, the inventory builds through it to the cell, and its boundaries
+ *  are the power's (the enclosing row's boundary in front of the POWER, and no
+ *  boundary behind it). Null for every other row. Live here, not in the
+ *  inventory: the typing surface asks the same question, and one reading is
+ *  what keeps the two from disagreeing about which spelling it is. */
+export function soloBaseRowOf(env: Envelope, rowPath: Path): NodeJson | null {
+  const row = nodeAt(env, rowPath);
+  if (row === null || row.type !== 'expr') return null;
+  const args = rowArgs(row);
+  if (args.length !== 1) return null;
+  const cell = args[0];
+  if (cell === null || cell === undefined) return null;
+  const owner = refOfPath(rowPath);
+  if (owner.at !== 'slot' || owner.slot !== 'base') return null;
+  return nodeAt(env, owner.path)?.type === 'pow' ? cell : null;
 }
 
 // ——— Splice adjustment ———
